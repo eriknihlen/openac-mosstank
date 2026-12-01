@@ -44,6 +44,10 @@ const TAKES_EVERYTHING: &str = "Town Crier";
 /// The integer property that marks an item attuned (Attuned).
 const ATTUNED: u32 = 114;
 
+/// The server's answer to a give of an item that can't be given away (an
+/// attuned one): the client says "<name> can't be given".
+pub const CANNOT_BE_GIVEN: u32 = 0x0426;
+
 /// The words that call a run off.
 const STOP_WORDS: [&str; 4] = ["stop", "cancel", "quit", "abort"];
 
@@ -85,6 +89,9 @@ pub struct ProfileGiveController {
     end_error: String,
     /// The navigation and item-use locks are armed for the run.
     holds_locks: bool,
+    /// The items the server refused as ones that can't be given away, kept
+    /// for the session so a later give passes over them without asking.
+    refused: HashSet<u32>,
 }
 
 impl Default for ProfileGiveController {
@@ -119,6 +126,7 @@ impl ProfileGiveController {
             finished_line: String::new(),
             end_error: String::new(),
             holds_locks: false,
+            refused: HashSet::new(),
         }
     }
 
@@ -307,6 +315,9 @@ impl ProfileGiveController {
         let owned = call.host.owned_items_shared();
         self.pending.clear();
         for item in givable(&owned) {
+            if !takes_everything && self.refused.contains(&item.object_id) {
+                continue;
+            }
             let properties = call.host.properties(item.object_id).unwrap_or_default();
             if !takes_everything && is_attuned(&properties) {
                 continue;
@@ -403,12 +414,15 @@ impl ProfileGiveController {
                 continue;
             }
             // An item the target can't take is passed over before it counts
-            // against the count, so the count goes to items that can go.
+            // against the count, so the count goes to items that can go: one
+            // the client knows is attuned, or one the server already refused
+            // this session.
             if !takes_everything
-                && call
-                    .host
-                    .properties(item.object_id)
-                    .is_some_and(|properties| is_attuned(&properties))
+                && (self.refused.contains(&item.object_id)
+                    || call
+                        .host
+                        .properties(item.object_id)
+                        .is_some_and(|properties| is_attuned(&properties)))
             {
                 continue;
             }
@@ -560,14 +574,23 @@ impl ProfileGiveController {
             if still_owned && !answered {
                 return (true, true);
             }
+            let asked = self.waiting_object_id;
             self.waiting_object_id = 0;
             let succeeded = completion.revision != 0 && completion.weenie_error == 0;
             if !still_owned || succeeded {
                 self.pending.pop_front();
                 self.given += 1;
+            } else if answered && completion.weenie_error == CANNOT_BE_GIVEN {
+                // The server won't let this item go, however often it is
+                // asked: it leaves the queue without counting as given or
+                // as a failure, the next item is asked for at once on a
+                // fresh count of asks, and later gives this session pass
+                // over it.
+                self.refused.insert(asked);
+                self.pending.retain(|give| give.object_id != asked);
             }
-            // An error leaves the item in the packs and at the head of the
-            // queue, to be asked for again.
+            // Any other error leaves the item in the packs and at the head
+            // of the queue, to be asked for again.
         }
 
         self.count_items_that_left(call);
@@ -653,9 +676,11 @@ impl ProfileGiveController {
         }
     }
 
-    /// Puts down a run without a word, as a new session does.
+    /// Puts down a run without a word, as a new session does, and forgets
+    /// the items the server refused.
     pub fn reset(&mut self) {
         self.pending.clear();
+        self.refused.clear();
         self.target_object_id = 0;
         self.waiting_object_id = 0;
         self.current_object_id = 0;
