@@ -1,8 +1,8 @@
 //! What the shell keeps of a session beside its rules
 //! (`MossTankPanel.ActionHistory`, `.GameInfo`, `.Status` and the kill
 //! statistics): the action history and the macro debug log, the opt-in
-//! kill counters, the game database's update check, and the meta state
-//! published for other plugins.
+//! kill counters, the experience meters, the game database's update check,
+//! and the meta state published for other plugins.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -13,6 +13,9 @@ use ac_plugin_abi::net::{HttpReply, HttpRequest};
 use mosstank_dotnet::text::casing;
 use mosstank_meta::host::LogLevel;
 use mosstank_session::action_history::ActionHistory;
+use mosstank_session::experience_meter::{
+    AVAILABLE_LUMINANCE_PROPERTY, ExperienceMeter, ExperienceReading, TOTAL_EXPERIENCE_PROPERTY,
+};
 use mosstank_session::game_info::{
     self, GameInfoTransport, HttpGameInfoTransport, VtankGameInfoUpdater,
 };
@@ -36,6 +39,13 @@ const DEBUG_LOG_LOCATION: &str = "the session's plugin log \
 
 /// `/vt debuglog`'s syntax line.
 const DEBUG_LOG_SYNTAX: &str = "Syntax: /vt debuglog [on/off]";
+
+/// `/vt xpmeter`'s syntax line.
+const EXPERIENCE_SYNTAX: &str = "Syntax: /vt xpmeter [reset | show | hide | a | f]";
+
+/// How often the experience meters read the character, milliseconds (the
+/// rate VirindiReporter's meters were drawn at).
+const EXPERIENCE_READ_INTERVAL_MS: u64 = 1_000;
 
 /// `/vt gamedb`'s syntax line.
 pub(crate) const GAME_DB_SYNTAX: &str = "Syntax: /vt gamedb [update | interval [hours]]";
@@ -86,6 +96,9 @@ pub(crate) struct SessionParts {
     activity_elapsed: f64,
     pub(crate) action_history_visible: bool,
     pub(crate) kill_statistics: KillStatistics,
+    pub(crate) experience: ExperienceMeter,
+    pub(crate) experience_visible: bool,
+    experience_next_read_ms: u64,
     pub(crate) game_info_updater: VtankGameInfoUpdater,
     game_info_checked_this_session: bool,
     game_info_transport: HttpGameInfoTransport,
@@ -107,6 +120,9 @@ impl SessionParts {
             activity_elapsed: 0.0,
             action_history_visible: false,
             kill_statistics,
+            experience: ExperienceMeter::default(),
+            experience_visible: false,
+            experience_next_read_ms: 0,
             // The plugin hands the panel the HTTP transport.
             game_info_updater: VtankGameInfoUpdater::new(true),
             game_info_checked_this_session: false,
@@ -114,6 +130,32 @@ impl SessionParts {
             published_meta_state: None,
         }
     }
+}
+
+/// What the experience meters read of the character: none while it is not
+/// in the world.
+fn experience_reading(client: &mut dyn TankClient) -> Option<ExperienceReading> {
+    let rules = client.rules();
+    if !rules.is_available() {
+        return None;
+    }
+    let character = rules.character();
+    if character.id == 0 {
+        return None;
+    }
+    let properties = rules.item_properties(character.id)?;
+    let read = |key: u32| {
+        properties
+            .int64s
+            .iter()
+            .find(|(id, _)| *id == key)
+            .map_or(0, |(_, value)| *value)
+    };
+    Some(ExperienceReading {
+        total_experience: read(TOTAL_EXPERIENCE_PROPERTY),
+        luminance: read(AVAILABLE_LUMINANCE_PROPERTY),
+        level: character.level,
+    })
 }
 
 /// The client as the kill statistics reach it.
@@ -248,6 +290,94 @@ impl Core {
         self.session
             .kill_statistics
             .tick(&mut KillHost(client), &*clock);
+    }
+
+    /// The clock the experience meters count by.
+    fn experience_now(&self) -> u64 {
+        mosstank_session::SessionClock::monotonic_ms(&*self.clock)
+    }
+
+    /// The experience meters: the character read once a second while it
+    /// is in the world.
+    pub(crate) fn tick_experience(&mut self, client: &mut dyn TankClient) {
+        let now = self.experience_now();
+        if now < self.session.experience_next_read_ms {
+            return;
+        }
+        self.session.experience_next_read_ms = now.saturating_add(EXPERIENCE_READ_INTERVAL_MS);
+        let reading = experience_reading(client);
+        self.session.experience.tick(now, reading);
+    }
+
+    /// One of the experience meters' values, in the window's order
+    /// ([`ExperienceMeter::rows`]).
+    pub(crate) fn experience_value(&self, index: usize) -> String {
+        let now = self.experience_now();
+        let mut rows = self.session.experience.rows(now);
+        rows.get_mut(index)
+            .map(|(_, value)| std::mem::take(value))
+            .unwrap_or_default()
+    }
+
+    /// Starts the experience meters over (VirindiReporter's Reset).
+    pub(crate) fn reset_experience(&mut self, client: &mut dyn TankClient) {
+        let now = self.experience_now();
+        match experience_reading(client) {
+            Some(reading) => self.session.experience.reset(now, reading),
+            None => self.session.experience.restart(),
+        }
+    }
+
+    /// The experience report, the character read now; none before the
+    /// meters started.
+    fn experience_report(&mut self, client: &mut dyn TankClient) -> Option<String> {
+        let now = self.experience_now();
+        let reading = experience_reading(client);
+        self.session.experience.tick(now, reading);
+        self.session
+            .experience
+            .started()
+            .then(|| self.session.experience.report(now))
+    }
+
+    /// Says the experience report: to the player alone, or as a line typed
+    /// to a channel (`/a`, `/f`).
+    pub(crate) fn say_experience_report(
+        &mut self,
+        client: &mut dyn TankClient,
+        channel: Option<&str>,
+    ) {
+        let Some(report) = self.experience_report(client) else {
+            Core::write_vtank(
+                client,
+                "The experience meters start once a character is in the world.",
+            );
+            return;
+        };
+        match channel {
+            Some(channel) => {
+                if !client.meta().chat_submit(&format!("{channel} {report}")) {
+                    Core::write_vtank(client, "The client did not take the experience report.");
+                }
+            }
+            None => Core::write_vtank(client, &report),
+        }
+    }
+
+    /// `/vt xpmeter [reset | show | hide | a | f]`.
+    pub(crate) fn experience_command(&mut self, client: &mut dyn TankClient, arguments: &str) {
+        match casing::to_lower_invariant(arguments.trim()).as_str() {
+            "" => self.say_experience_report(client, None),
+            "reset" => {
+                self.reset_experience(client);
+                Core::write_vtank(client, "Experience meters reset.");
+            }
+            "show" => self.session.experience_visible = true,
+            "hide" => self.session.experience_visible = false,
+            "a" | "/a" => self.say_experience_report(client, Some("/a")),
+            "f" | "/f" => self.say_experience_report(client, Some("/f")),
+            _ => Core::write_vtank(client, EXPERIENCE_SYNTAX),
+        }
     }
 
     /// `TickGameInfoUpdate`, the frame's part: a check under way is
@@ -712,6 +842,9 @@ impl Core {
     /// new login does in the reference client.
     pub(crate) fn end_session_records(&mut self) {
         self.session.game_info_checked_this_session = false;
+        // The next character in the world starts the meters over, as a
+        // login does for VirindiReporter.
+        self.session.experience.restart();
     }
 
     /// The plugin stops (`Dispose`, the session's part): the debug log's

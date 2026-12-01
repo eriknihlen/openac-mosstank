@@ -1,0 +1,415 @@
+//! The experience and luminance meters VirindiReporter (shipped with the
+//! VTank suite) keeps beside VTank: what was earned since the last reset,
+//! the rate over that whole time and over the last five minutes, and when
+//! the next level comes at that rate.
+//!
+//! Its counting, read for interoperability: the meter starts over at each
+//! login and at a reset; it reads the character's total experience
+//! (int64 property 1) and available luminance (int64 property 6) as they
+//! are now. Once a minute from the reset it records both in a ring of six,
+//! so the five-minute rate is twelve times the difference between the
+//! newest record and the one five minutes before it, shown once the ring
+//! has gone round. The next level's experience is
+//! `ceil(((level + 5)^5 - 6^5) / 9)`, its own formula.
+//!
+//! The lines are MossTank's own words. Nothing here calls the client: the
+//! shell hands the meter the character's numbers and the clock.
+
+use openac_plugin_compat::number;
+
+/// The character's total experience (int64 property 1).
+pub const TOTAL_EXPERIENCE_PROPERTY: u32 = 1;
+/// The character's available luminance (int64 property 6).
+pub const AVAILABLE_LUMINANCE_PROPERTY: u32 = 6;
+
+/// How often a record goes in the ring, milliseconds.
+const SAMPLE_INTERVAL_MS: u64 = 60_000;
+/// The ring's size: six records, five minutes apart end to end.
+const RING: usize = 6;
+/// Milliseconds in an hour.
+const MS_PER_HOUR: f64 = 3_600_000.0;
+/// Milliseconds in a day.
+const MS_PER_DAY: i64 = 86_400_000;
+/// The longest time a clock line shows (`TimeSpan.MaxValue`, milliseconds).
+const LONGEST_MS: f64 = 922_337_203_685_477.0;
+
+/// What the character shows now.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExperienceReading {
+    /// Total experience.
+    pub total_experience: i64,
+    /// Available luminance.
+    pub luminance: i64,
+    /// Level.
+    pub level: i32,
+}
+
+/// The meters' numbers at one moment.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct ExperienceRates {
+    /// Milliseconds since the reset.
+    pub elapsed_ms: u64,
+    /// Experience earned since the reset.
+    pub experience: i64,
+    /// Experience an hour since the reset.
+    pub experience_per_hour: f64,
+    /// Experience an hour over the last five minutes, once known.
+    pub experience_per_hour_5min: Option<f64>,
+    /// Luminance gained since the reset (spent luminance takes from it).
+    pub luminance: i64,
+    /// Luminance an hour since the reset.
+    pub luminance_per_hour: f64,
+    /// Luminance an hour over the last five minutes, once known.
+    pub luminance_per_hour_5min: Option<f64>,
+}
+
+/// The meters.
+#[derive(Debug, Clone, Default)]
+pub struct ExperienceMeter {
+    started: bool,
+    start_ms: u64,
+    start_experience: i64,
+    start_luminance: i64,
+    current: ExperienceReading,
+    ring: [Option<(i64, i64)>; RING],
+    newest: usize,
+    next_sample_ms: u64,
+}
+
+/// The experience the level after `level` begins at (VirindiReporter's
+/// own formula).
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn experience_for_level(level: i32) -> i64 {
+    ((f64::from(level + 5).powi(5) - 6f64.powi(5)) / 9.0).ceil() as i64
+}
+
+impl ExperienceMeter {
+    /// Whether the meters count (after a login or a reset).
+    #[must_use]
+    pub fn started(&self) -> bool {
+        self.started
+    }
+
+    /// Starts over from what the character shows now.
+    pub fn reset(&mut self, now_ms: u64, reading: ExperienceReading) {
+        self.started = true;
+        self.start_ms = now_ms;
+        self.start_experience = reading.total_experience;
+        self.start_luminance = reading.luminance;
+        self.current = reading;
+        self.ring = [None; RING];
+        self.newest = 0;
+        self.record(now_ms);
+    }
+
+    /// A reset the next reading starts from: the character logged in,
+    /// or the player asked for one with no character to read.
+    pub fn restart(&mut self) {
+        self.started = false;
+    }
+
+    /// One frame: what the character shows now (none while out of the
+    /// world). The first reading after a login or a restart starts the
+    /// meters; each minute after that one is recorded.
+    pub fn tick(&mut self, now_ms: u64, reading: Option<ExperienceReading>) {
+        let Some(reading) = reading else {
+            return;
+        };
+        if !self.started {
+            self.reset(now_ms, reading);
+            return;
+        }
+        self.current = reading;
+        if now_ms >= self.next_sample_ms {
+            self.newest = (self.newest + 1) % RING;
+            self.record(now_ms);
+        }
+    }
+
+    /// The newest ring record, and the minute after it.
+    fn record(&mut self, now_ms: u64) {
+        self.ring[self.newest] = Some((self.current.total_experience, self.current.luminance));
+        self.next_sample_ms = now_ms.saturating_add(SAMPLE_INTERVAL_MS);
+    }
+
+    /// The character as last read.
+    #[must_use]
+    pub fn current(&self) -> ExperienceReading {
+        self.current
+    }
+
+    /// The meters' numbers now; all zero before they start.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)]
+    pub fn rates(&self, now_ms: u64) -> ExperienceRates {
+        if !self.started {
+            return ExperienceRates::default();
+        }
+        let elapsed_ms = now_ms.saturating_sub(self.start_ms);
+        let hours = elapsed_ms as f64 / MS_PER_HOUR;
+        let per_hour = |amount: i64| {
+            if hours > 0.0 {
+                amount as f64 / hours
+            } else {
+                0.0
+            }
+        };
+        let experience = self.current.total_experience - self.start_experience;
+        let luminance = self.current.luminance - self.start_luminance;
+        let oldest = (self.newest + 1) % RING;
+        let five = match (self.ring[self.newest], self.ring[oldest]) {
+            (Some(newest), Some(oldest)) => Some((
+                12.0 * (newest.0 - oldest.0) as f64,
+                12.0 * (newest.1 - oldest.1) as f64,
+            )),
+            _ => None,
+        };
+        ExperienceRates {
+            elapsed_ms,
+            experience,
+            experience_per_hour: per_hour(experience),
+            experience_per_hour_5min: five.map(|(xp, _)| xp),
+            luminance,
+            luminance_per_hour: per_hour(luminance),
+            luminance_per_hour_5min: five.map(|(_, lum)| lum),
+        }
+    }
+
+    /// The experience still needed for the next level.
+    #[must_use]
+    pub fn experience_to_level(&self) -> i64 {
+        experience_for_level(self.current.level + 1) - self.current.total_experience
+    }
+
+    /// How long the next level takes at the rate since the reset: a clock
+    /// line, or "never" with no experience coming in.
+    #[must_use]
+    pub fn level_eta(&self, rates: &ExperienceRates) -> String {
+        if rates.experience_per_hour <= 0.0 {
+            return "never".to_owned();
+        }
+        #[allow(clippy::cast_precision_loss)]
+        let needed = self.experience_to_level() as f64;
+        let ms = (needed / rates.experience_per_hour * MS_PER_HOUR).round();
+        if !ms.is_finite() || ms.abs() > LONGEST_MS {
+            return "never".to_owned();
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        duration_text(ms as i64)
+    }
+
+    /// The meters as the window lists them: each row's name and value.
+    #[must_use]
+    pub fn rows(&self, now_ms: u64) -> [(&'static str, String); 8] {
+        let rates = self.rates(now_ms);
+        let five = |rate: Option<f64>, unit: &str| {
+            rate.map_or_else(|| "---".to_owned(), |rate| format!("{} {unit}", n0(rate)))
+        };
+        [
+            ("XP earned", whole(rates.experience)),
+            ("Luminance earned", whole(rates.luminance)),
+            ("XP/hour", format!("{} xp/h", n0(rates.experience_per_hour))),
+            (
+                "Lum/hour",
+                format!("{} lum/h", n0(rates.luminance_per_hour)),
+            ),
+            (
+                "XP/hour (5 min)",
+                five(rates.experience_per_hour_5min, "xp/h"),
+            ),
+            (
+                "Lum/hour (5 min)",
+                five(rates.luminance_per_hour_5min, "lum/h"),
+            ),
+            (
+                "Time since reset",
+                duration_text(i64::try_from(rates.elapsed_ms).unwrap_or(i64::MAX)),
+            ),
+            ("Level ETA", self.level_eta(&rates)),
+        ]
+    }
+
+    /// The meters as one line, for the player or for a channel.
+    #[must_use]
+    pub fn report(&self, now_ms: u64) -> String {
+        let rates = self.rates(now_ms);
+        let mut line = format!(
+            "Earned {} XP in {}, {} XP/h",
+            whole(rates.experience),
+            duration_text(i64::try_from(rates.elapsed_ms).unwrap_or(i64::MAX)),
+            n0(rates.experience_per_hour)
+        );
+        if let Some(rate) = rates.experience_per_hour_5min {
+            line += &format!(" (last 5 min {} XP/h)", n0(rate));
+        }
+        line += &format!(
+            ". {} XP to level {}, ETA {}.",
+            whole(self.experience_to_level()),
+            self.current.level + 1,
+            self.level_eta(&rates)
+        );
+        if rates.luminance > 0 {
+            line += &format!(
+                " Luminance {} at {} lum/h",
+                whole(rates.luminance),
+                n0(rates.luminance_per_hour)
+            );
+            if let Some(rate) = rates.luminance_per_hour_5min {
+                line += &format!(" (last 5 min {} lum/h)", n0(rate));
+            }
+            line.push('.');
+        }
+        line
+    }
+}
+
+/// A rate with thousands separators and no decimals.
+fn n0(value: f64) -> String {
+    number::format_f64(value, "N0").unwrap_or_default()
+}
+
+/// A count with thousands separators.
+fn whole(value: i64) -> String {
+    number::format_i64(value, "N0").unwrap_or_default()
+}
+
+/// A length of time as `hh:mm:ss`, or `N days, hh:mm:ss` from a day on.
+#[must_use]
+pub fn duration_text(ms: i64) -> String {
+    let two = |value: i64| {
+        if value < 0 {
+            format!("-{:02}", -value)
+        } else {
+            format!("{value:02}")
+        }
+    };
+    let hours = two(ms / 3_600_000 % 24);
+    let minutes = two(ms / 60_000 % 60);
+    let seconds = two(ms / 1000 % 60);
+    if ms >= MS_PER_DAY {
+        format!("{} days, {hours}:{minutes}:{seconds}", ms / MS_PER_DAY)
+    } else {
+        format!("{hours}:{minutes}:{seconds}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reading(total_experience: i64, luminance: i64, level: i32) -> Option<ExperienceReading> {
+        Some(ExperienceReading {
+            total_experience,
+            luminance,
+            level,
+        })
+    }
+
+    #[test]
+    fn the_level_formula_is_virindi_reporters() {
+        assert_eq!(experience_for_level(1), 0);
+        assert_eq!(experience_for_level(2), 1004);
+        assert_eq!(experience_for_level(275), 191_226_310_248);
+    }
+
+    #[test]
+    fn nothing_counts_before_the_first_reading() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(1_000, None);
+        assert!(!meter.started());
+        assert_eq!(meter.rates(5_000), ExperienceRates::default());
+    }
+
+    #[test]
+    fn the_first_reading_starts_and_later_ones_count() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(10_000, reading(1_000_000, 50, 100));
+        meter.tick(10_000 + 1_800_000, reading(1_500_000, 150, 100));
+        let rates = meter.rates(10_000 + 1_800_000);
+        assert_eq!(rates.experience, 500_000);
+        assert_eq!(rates.luminance, 100);
+        assert!((rates.experience_per_hour - 1_000_000.0).abs() < 1e-6);
+        assert!((rates.luminance_per_hour - 200.0).abs() < 1e-6);
+        assert_eq!(rates.elapsed_ms, 1_800_000);
+    }
+
+    #[test]
+    fn the_five_minute_rate_waits_for_the_ring_to_fill() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, reading(0, 0, 10));
+        for minute in 1..=4u64 {
+            meter.tick(minute * 60_000, reading((minute * 1_000) as i64, 0, 10));
+            assert_eq!(meter.rates(minute * 60_000).experience_per_hour_5min, None);
+        }
+        meter.tick(5 * 60_000, reading(5_000, 10, 10));
+        let rates = meter.rates(5 * 60_000);
+        assert_eq!(rates.experience_per_hour_5min, Some(60_000.0));
+        assert_eq!(rates.luminance_per_hour_5min, Some(120.0));
+        // Between records the rate holds; the newest record moves it.
+        meter.tick(5 * 60_000 + 30_000, reading(9_000, 10, 10));
+        assert_eq!(
+            meter.rates(5 * 60_000 + 30_000).experience_per_hour_5min,
+            Some(60_000.0)
+        );
+        meter.tick(6 * 60_000, reading(10_000, 10, 10));
+        assert_eq!(
+            meter.rates(6 * 60_000).experience_per_hour_5min,
+            Some(12.0 * 9_000.0)
+        );
+    }
+
+    #[test]
+    fn a_reset_starts_over_from_now() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, reading(0, 0, 10));
+        meter.tick(60_000, reading(1_000, 0, 10));
+        meter.reset(60_000, reading(1_000, 0, 10).unwrap());
+        assert_eq!(meter.rates(60_000).experience, 0);
+        meter.restart();
+        meter.tick(90_000, reading(7_000, 0, 10));
+        assert_eq!(meter.rates(90_000).experience, 0);
+        assert_eq!(meter.rates(90_000).elapsed_ms, 0);
+    }
+
+    #[test]
+    fn the_rows_and_the_report_say_the_numbers() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, reading(1_000, 0, 1));
+        meter.tick(3_600_000, reading(1_002, 0, 1));
+        let rows = meter.rows(3_600_000);
+        assert_eq!(rows[0], ("XP earned", "2".to_owned()));
+        assert_eq!(rows[2], ("XP/hour", "2 xp/h".to_owned()));
+        assert_eq!(rows[4], ("XP/hour (5 min)", "---".to_owned()));
+        assert_eq!(rows[6], ("Time since reset", "01:00:00".to_owned()));
+        // 1004 - 1002 = 2 XP at 2 XP/h.
+        assert_eq!(rows[7], ("Level ETA", "01:00:00".to_owned()));
+        assert_eq!(
+            meter.report(3_600_000),
+            "Earned 2 XP in 01:00:00, 2 XP/h. 2 XP to level 2, ETA 01:00:00."
+        );
+
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, reading(0, 0, 274));
+        meter.tick(90_000_000, reading(2_500_000_000, 1_250, 274));
+        let report = meter.report(90_000_000);
+        assert!(
+            report.starts_with("Earned 2,500,000,000 XP in 1 days, 01:00:00, 100,000,000 XP/h")
+        );
+        assert!(report.ends_with(" Luminance 1,250 at 50 lum/h."));
+    }
+
+    #[test]
+    fn no_experience_never_levels() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, reading(5, 0, 1));
+        assert_eq!(meter.rows(60_000)[7].1, "never");
+    }
+
+    #[test]
+    fn durations_read_as_clocks() {
+        assert_eq!(duration_text(0), "00:00:00");
+        assert_eq!(duration_text(3_723_000), "01:02:03");
+        assert_eq!(duration_text(2 * MS_PER_DAY + 5_000), "2 days, 00:00:05");
+    }
+}

@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The experience and luminance meters VirindiReporter keeps beside VTank:
+  earned since the reset, the rate over that time and over the last five
+  minutes, and the next level's ETA at that rate. Reset starts over; Report
+  says the line to you alone, Report /a and Report /f to the allegiance and
+  the fellowship. Opened from the Options page or /vt xpmeter show.
+-->
+<panel theme="plugin" x="253" y="325" w="300" h="236" title="MossTank Experience"
+       visible="{ExperienceVisible}" resize="none">
+  <button x="277" y="3" w="18" h="18" text="X" onclick="{HideExperience}"
+          tooltip="Close the experience meters" />
+  <label x="8" y="28" w="130" h="18" text="XP earned" color="theme:muted|#FFC7B98F" />
+  <label x="140" y="28" w="152" h="18" text="{ExperienceEarned}" color="theme:text|#FFE8DEC3" />
+  <label x="8" y="47" w="130" h="18" text="Luminance earned" color="theme:muted|#FFC7B98F" />
+  <label x="140" y="47" w="152" h="18" text="{LuminanceEarned}" color="theme:text|#FFE8DEC3" />
+  <label x="8" y="66" w="130" h="18" text="XP/hour" color="theme:muted|#FFC7B98F" />
+  <label x="140" y="66" w="152" h="18" text="{ExperiencePerHour}" color="theme:text|#FFE8DEC3" />
+  <label x="8" y="85" w="130" h="18" text="Lum/hour" color="theme:muted|#FFC7B98F" />
+  <label x="140" y="85" w="152" h="18" text="{LuminancePerHour}" color="theme:text|#FFE8DEC3" />
+  <label x="8" y="104" w="130" h="18" text="XP/hour (5 min)" color="theme:muted|#FFC7B98F" />
+  <label x="140" y="104" w="152" h="18" text="{ExperiencePerHourFiveMinutes}" color="theme:text|#FFE8DEC3" />
+  <label x="8" y="123" w="130" h="18" text="Lum/hour (5 min)" color="theme:muted|#FFC7B98F" />
+  <label x="140" y="123" w="152" h="18" text="{LuminancePerHourFiveMinutes}" color="theme:text|#FFE8DEC3" />
+  <label x="8" y="142" w="130" h="18" text="Time since reset" color="theme:muted|#FFC7B98F" />
+  <label x="140" y="142" w="152" h="18" text="{ExperienceRunTime}" color="theme:text|#FFE8DEC3" />
+  <label x="8" y="161" w="130" h="18" text="Level ETA" color="theme:muted|#FFC7B98F" />
+  <label x="140" y="161" w="152" h="18" text="{LevelEta}" color="theme:text|#FFE8DEC3" />
+  <button x="8" y="184" w="138" h="20" text="Reset" onclick="{ResetExperience}"
+          tooltip="Start the meters over from now." />
+  <button x="154" y="184" w="138" h="20" text="Report" onclick="{ReportExperience}"
+          tooltip="Say the meters to yourself in chat." />
+  <button x="8" y="208" w="138" h="20" text="Report /a" onclick="{ReportExperienceAllegiance}"
+          tooltip="Say the meters to your allegiance." />
+  <button x="154" y="208" w="138" h="20" text="Report /f" onclick="{ReportExperienceFellowship}"
+          tooltip="Say the meters to your fellowship." />
+</panel>

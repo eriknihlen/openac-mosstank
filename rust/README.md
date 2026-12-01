@@ -148,6 +148,27 @@ a button for what it does.
   said in the log; it is written again only when that copy was made, and
   otherwise left as it is for the session.
 
+## The experience meters
+
+The experience and luminance meters VirindiReporter kept beside VTank.
+**Experience** on the Options page (or `/vt xpmeter show`) opens them:
+experience and luminance earned since the last reset, each an hour over
+that whole time and over the last five minutes, how long since the reset,
+and when the next level comes at the rate so far. They start over at each
+login.
+
+- The five-minute rates show `---` until five minutes have passed: the
+  character's experience and luminance are recorded once a minute, and the
+  rate is the difference between the newest record and the one five
+  minutes before it.
+- Spent luminance takes from the luminance earned, as it did in
+  VirindiReporter. The next level's experience is VirindiReporter's own
+  formula, `ceil(((level + 5)^5 - 6^5) / 9)`.
+- **Reset** (or `/vt xpmeter reset`) starts over from now. **Report** says
+  the meters in one line to you alone (`/vt xpmeter`); **Report /a** and
+  **Report /f** say it to your allegiance and your fellowship
+  (`/vt xpmeter a`, `/vt xpmeter f`).
+
 ## Item info
 
 After UtilityBelt's ItemInfo: select an item (in your packs, on a corpse or
