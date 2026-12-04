@@ -311,13 +311,9 @@ impl Core {
     }
 
     /// One of the experience meters' values, in the window's order
-    /// ([`ExperienceMeter::rows`]).
+    /// ([`ExperienceMeter::rows`]), worked out alone.
     pub(crate) fn experience_value(&self, index: usize) -> String {
-        let now = self.experience_now();
-        let mut rows = self.session.experience.rows(now);
-        rows.get_mut(index)
-            .map(|(_, value)| std::mem::take(value))
-            .unwrap_or_default()
+        self.session.experience.row(self.experience_now(), index)
     }
 
     /// Starts the experience meters over (the window's Reset).

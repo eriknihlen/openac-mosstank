@@ -32,6 +32,18 @@ const MS_PER_DAY: i64 = 86_400_000;
 /// The longest time a clock line shows (`TimeSpan.MaxValue`, milliseconds).
 const LONGEST_MS: f64 = 922_337_203_685_477.0;
 
+/// The window's rows, in order.
+const ROW_NAMES: [&str; 8] = [
+    "XP earned",
+    "Luminance earned",
+    "XP/hour",
+    "Lum/hour",
+    "XP/hour (5 min)",
+    "Lum/hour (5 min)",
+    "Time since reset",
+    "Level ETA",
+];
+
 /// What the character shows now.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ExperienceReading {
@@ -215,31 +227,34 @@ impl ExperienceMeter {
     #[must_use]
     pub fn rows(&self, now_ms: u64) -> [(&'static str, String); 8] {
         let rates = self.rates(now_ms);
+        std::array::from_fn(|index| (ROW_NAMES[index], self.row_value(&rates, index)))
+    }
+
+    /// One row's value as [`Self::rows`] lists it, worked out alone (the
+    /// window asks for each value by itself); empty past the last row.
+    #[must_use]
+    pub fn row(&self, now_ms: u64, index: usize) -> String {
+        if index >= ROW_NAMES.len() {
+            return String::new();
+        }
+        self.row_value(&self.rates(now_ms), index)
+    }
+
+    /// Row `index`'s value from `rates`.
+    fn row_value(&self, rates: &ExperienceRates, index: usize) -> String {
         let five = |rate: Option<f64>, unit: &str| {
             rate.map_or_else(|| "---".to_owned(), |rate| format!("{} {unit}", n0(rate)))
         };
-        [
-            ("XP earned", whole(rates.experience)),
-            ("Luminance earned", whole(rates.luminance)),
-            ("XP/hour", format!("{} xp/h", n0(rates.experience_per_hour))),
-            (
-                "Lum/hour",
-                format!("{} lum/h", n0(rates.luminance_per_hour)),
-            ),
-            (
-                "XP/hour (5 min)",
-                five(rates.experience_per_hour_5min, "xp/h"),
-            ),
-            (
-                "Lum/hour (5 min)",
-                five(rates.luminance_per_hour_5min, "lum/h"),
-            ),
-            (
-                "Time since reset",
-                duration_text(i64::try_from(rates.elapsed_ms).unwrap_or(i64::MAX)),
-            ),
-            ("Level ETA", self.level_eta(&rates)),
-        ]
+        match index {
+            0 => whole(rates.experience),
+            1 => whole(rates.luminance),
+            2 => format!("{} xp/h", n0(rates.experience_per_hour)),
+            3 => format!("{} lum/h", n0(rates.luminance_per_hour)),
+            4 => five(rates.experience_per_hour_5min, "xp/h"),
+            5 => five(rates.luminance_per_hour_5min, "lum/h"),
+            6 => duration_text(i64::try_from(rates.elapsed_ms).unwrap_or(i64::MAX)),
+            _ => self.level_eta(rates),
+        }
     }
 
     /// The meters as one line, for the player or for a channel.
@@ -427,6 +442,28 @@ mod tests {
             "{}",
             meter.report(3_600_000)
         );
+    }
+
+    #[test]
+    fn each_row_is_worked_out_alone_as_the_window_lists_it() {
+        let mut meter = ExperienceMeter::default();
+        let check = |meter: &ExperienceMeter, now: u64| {
+            let rows = meter.rows(now);
+            for (index, (_, value)) in rows.iter().enumerate() {
+                assert_eq!(&meter.row(now, index), value, "row {index} at {now}");
+            }
+            assert_eq!(meter.row(now, rows.len()), "");
+        };
+        check(&meter, 0);
+        meter.tick(0, reading(1_000, 500, 20));
+        check(&meter, 0);
+        for minute in 1..=7u64 {
+            meter.tick(
+                minute * 60_000,
+                reading(1_000 + 7_000 * minute as i64, 480, 20),
+            );
+            check(&meter, minute * 60_000 + 5_000);
+        }
     }
 
     #[test]
