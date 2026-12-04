@@ -10,7 +10,7 @@ use ac_plugin_abi::world::{ItemProperties, ObjectClass, Position, WorldObject};
 use common::Rig;
 use mosstank_formats::utl::{LootAction, LootRule};
 use mosstank_ub::commands::GiveNameMatch;
-use mosstank_ub::tools::give::ProfileGiveController;
+use mosstank_ub::tools::give::{CANNOT_BE_GIVEN, ProfileGiveController};
 
 const MULE: u32 = 100;
 
@@ -911,4 +911,227 @@ fn a_player_named_town_crier_takes_no_attuned_item() {
         false
     ));
     assert_eq!(vec![11], queued(&mut rig));
+}
+
+// An item the client never appraised carries no Attuned property, so the
+// server's refusal is what marks it: it leaves the run at once and later
+// gives this session pass over it, except to the Town Crier.
+
+/// Starts a name give of every "Prismatic Taper" to `target`.
+fn give_tapers(rig: &mut Rig, target: &str) {
+    assert!(by_name(
+        rig,
+        "prismatic taper",
+        GiveNameMatch::Exact,
+        0,
+        target,
+        false
+    ));
+}
+
+/// Runs a refusal of item 10, then hands item 11 over: the give asks for 10
+/// once, is refused, asks for 11 on the next frame and finishes when it
+/// leaves the packs.
+fn refuse_ten_then_give_eleven(rig: &mut Rig) {
+    tick(rig, 0.1);
+    complete(rig, 1, 10, CANNOT_BE_GIVEN);
+    tick(rig, 0.1);
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 11);
+    tick(rig, 0.1);
+}
+
+#[test]
+fn an_item_the_server_refuses_leaves_the_run_and_the_next_one_goes() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    rig.live.give_busy_retry_limit.set(4);
+    rig.live.give_failure_limit.set(0);
+
+    give_tapers(&mut rig, "Mule");
+    refuse_ten_then_give_eleven(&mut rig);
+
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(vec![10, 11], gives(&rig));
+    assert!(give(&mut rig).status().contains("finished"));
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 1 item(s). 1")
+    );
+}
+
+#[test]
+fn a_later_give_passes_over_an_item_the_server_refused() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    give_tapers(&mut rig, "Mule");
+    refuse_ten_then_give_eleven(&mut rig);
+    assert!(!give(&mut rig).is_running());
+
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(12, "Prismatic Taper")],
+    );
+    give_tapers(&mut rig, "Mule");
+    assert_eq!(vec![12], queued(&mut rig));
+
+    // A counted give spends its count on an item that can go.
+    assert!(by_name(
+        &mut rig,
+        "prismatic taper",
+        GiveNameMatch::Exact,
+        1,
+        "Mule",
+        false
+    ));
+    assert_eq!(vec![12], queued(&mut rig));
+
+    // A profile give passes over it too.
+    owned(
+        &mut rig,
+        vec![item(10, "Trade Pyreal"), item(12, "Trade Note")],
+    );
+    rig.services
+        .loot_profiles
+        .push(("Mule Items".to_owned(), trade_profile()));
+    assert!(by_profile(&mut rig, "Mule Items", "Mule", false));
+    assert_eq!(vec![12], queued(&mut rig));
+}
+
+#[test]
+fn the_town_crier_still_gets_an_item_the_server_refused() {
+    let mut rig = nearby("Mule", 1.0);
+    rig.host
+        .meta
+        .objects
+        .push(standing("Town Crier", MULE + 1, 2.0 / 240.0, 0.0));
+    rig.host.meta.objects[1].object_class = ObjectClass::Npc;
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    give_tapers(&mut rig, "Mule");
+    refuse_ten_then_give_eleven(&mut rig);
+    assert!(!give(&mut rig).is_running());
+
+    owned(&mut rig, vec![item(10, "Prismatic Taper")]);
+    give_tapers(&mut rig, "Town Crier");
+    assert_eq!(vec![10], queued(&mut rig));
+}
+
+#[test]
+fn a_new_session_forgets_the_items_the_server_refused() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    give_tapers(&mut rig, "Mule");
+    refuse_ten_then_give_eleven(&mut rig);
+    give(&mut rig).reset();
+
+    owned(&mut rig, vec![item(10, "Prismatic Taper")]);
+    give_tapers(&mut rig, "Mule");
+    assert_eq!(vec![10], queued(&mut rig));
+}
+
+#[test]
+fn a_refusal_that_answers_another_ask_leaves_the_item_waited_on() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    // A refusal of item 10 left over from before the run.
+    complete(&mut rig, 1, 10, CANNOT_BE_GIVEN);
+    give_tapers(&mut rig, "Mule");
+    tick(&mut rig, 0.1);
+    tick(&mut rig, 0.1);
+    // Another item's refusal, then a refusal of item 10 for another command.
+    complete(&mut rig, 2, 11, CANNOT_BE_GIVEN);
+    tick(&mut rig, 0.1);
+    rig.host.meta.item_state.last_inventory_completion = InventoryCompletion {
+        revision: 3,
+        kind: InventoryCommandKind::Move,
+        source_id: 10,
+        weenie_error: CANNOT_BE_GIVEN,
+    };
+    tick(&mut rig, 0.1);
+    assert!(give(&mut rig).is_running());
+    assert_eq!(vec![10], gives(&rig));
+
+    // Item 10 is still the one waited on, and a later give still asks for it.
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 10);
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10, 11], gives(&rig));
+    rig.host.meta.owned_items.clear();
+    tick(&mut rig, 0.1);
+    assert!(!give(&mut rig).is_running());
+
+    owned(&mut rig, vec![item(10, "Prismatic Taper")]);
+    give_tapers(&mut rig, "Mule");
+    assert_eq!(vec![10], queued(&mut rig));
+}
+
+// The server answers a give of a pet device whose pet is out with the same
+// refusal as an attuned item, right after a status-line notice. That item can
+// go once the pet is put away, so it leaves this run only.
+
+const PET_OUT: &str = "You must unsummon your pet before you can transfer this item!";
+
+#[test]
+fn a_pet_device_refused_while_its_pet_is_out_leaves_this_run_only() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    give_tapers(&mut rig, "Mule");
+    tick(&mut rig, 0.1);
+    give(&mut rig).observe_status_text(PET_OUT);
+    complete(&mut rig, 1, 10, CANNOT_BE_GIVEN);
+    tick(&mut rig, 0.1);
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 11);
+    tick(&mut rig, 0.1);
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(vec![10, 11], gives(&rig));
+
+    owned(&mut rig, vec![item(10, "Prismatic Taper")]);
+    give_tapers(&mut rig, "Mule");
+    assert_eq!(vec![10], queued(&mut rig));
+}
+
+#[test]
+fn a_pet_notice_heard_before_the_ask_does_not_spare_an_attuned_refusal() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    give(&mut rig).observe_status_text(PET_OUT);
+    give_tapers(&mut rig, "Mule");
+    refuse_ten_then_give_eleven(&mut rig);
+    assert!(!give(&mut rig).is_running());
+
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(12, "Prismatic Taper")],
+    );
+    give_tapers(&mut rig, "Mule");
+    assert_eq!(vec![12], queued(&mut rig));
 }
