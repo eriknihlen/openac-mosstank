@@ -32,8 +32,8 @@ The SDK crates (`openac-plugin`, `openac-plugin-compat`, `ac-plugin-abi`)
 come from the OpenAC repository by git, pinned to a commit in
 `Cargo.toml`: OpenAC `main` at 83a7ca33, plugin API 1.15 (a tell to an
 object by its id; 1.11: who changed the selection; 1.10: every enchantment
-on the character, right-aligned list columns), and MossTank needs OpenAC client 0.2.4 or later: its nav
-lines ask to follow the ground indoors too, which 0.2.4 fits to the floors.
+on the character, right-aligned list columns), and MossTank needs OpenAC client 0.2.22 or later, the first with plugin
+API 1.15 (older clients refuse the plugin).
 
 `scripts/check.ps1` (or `scripts/check.sh`) runs the full check: formatting,
 clippy, the tests, the WebAssembly build, the module's imports, and the

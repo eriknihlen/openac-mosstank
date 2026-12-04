@@ -4,7 +4,7 @@
   "version": "0.8.8",
   "entry": "mosstank.wasm",
   "apiVersion": "1.15",
-  "minHostVersion": "0.2.4",
+  "minHostVersion": "0.2.22",
   "permissionsVersion": 1,
   "permissions": [
     { "name": "chat", "note": "Reads chat to follow combat and loot results, and posts its own status lines." },
