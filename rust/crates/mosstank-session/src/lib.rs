@@ -5,8 +5,7 @@
 //!   (`ActionHistory`);
 //! - [`kill_statistics`]: the optional per-session kill counters
 //!   (`KillStatistics`);
-//! - [`experience_meter`]: the experience and luminance meters
-//!   VirindiReporter keeps beside VTank;
+//! - [`experience_meter`]: the experience and luminance meters;
 //! - [`game_info`]: the check that keeps the player's game database current
 //!   from openac-gamedata (`VtankGameInfoUpdater`), and the HTTP request it
 //!   sends and how it reads the answer (`HttpVtankGameInfoTransport`).

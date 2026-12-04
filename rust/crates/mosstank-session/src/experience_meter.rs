@@ -1,9 +1,8 @@
-//! The experience and luminance meters VirindiReporter (shipped with the
-//! VTank suite) keeps beside VTank: what was earned since the last reset,
-//! the rate over that whole time and over the last five minutes, and when
-//! the next level comes at that rate.
+//! The experience and luminance meters: what was earned since the last
+//! reset, the rate over that whole time and over the last five minutes,
+//! and when the next level comes at that rate.
 //!
-//! Its counting, read for interoperability: the meter starts over at each
+//! How it counts: the meter starts over at each
 //! login and at a reset; it reads the character's total experience
 //! (int64 property 1) and available luminance (int64 property 6) as they
 //! are now. Once a minute from the reset it records both in a ring of six,
@@ -76,8 +75,7 @@ pub struct ExperienceMeter {
     next_sample_ms: u64,
 }
 
-/// The experience the level after `level` begins at (VirindiReporter's
-/// own formula).
+/// The experience the level after `level` begins at.
 #[must_use]
 #[allow(clippy::cast_possible_truncation)]
 pub fn experience_for_level(level: i32) -> i64 {

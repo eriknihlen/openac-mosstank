@@ -43,8 +43,7 @@ const DEBUG_LOG_SYNTAX: &str = "Syntax: /vt debuglog [on/off]";
 /// `/vt xpmeter`'s syntax line.
 const EXPERIENCE_SYNTAX: &str = "Syntax: /vt xpmeter [reset | show | hide | a | f]";
 
-/// How often the experience meters read the character, milliseconds (the
-/// rate VirindiReporter's meters were drawn at).
+/// How often the experience meters read the character, milliseconds.
 const EXPERIENCE_READ_INTERVAL_MS: u64 = 1_000;
 
 /// `/vt gamedb`'s syntax line.
@@ -321,7 +320,7 @@ impl Core {
             .unwrap_or_default()
     }
 
-    /// Starts the experience meters over (VirindiReporter's Reset).
+    /// Starts the experience meters over (the window's Reset).
     pub(crate) fn reset_experience(&mut self, client: &mut dyn TankClient) {
         let now = self.experience_now();
         match experience_reading(client) {
@@ -844,8 +843,7 @@ impl Core {
     /// new login does in the reference client.
     pub(crate) fn end_session_records(&mut self) {
         self.session.game_info_checked_this_session = false;
-        // The next character in the world starts the meters over, as a
-        // login does for VirindiReporter.
+        // The next character in the world starts the meters over.
         self.session.experience.restart();
     }
 

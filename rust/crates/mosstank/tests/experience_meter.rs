@@ -1,5 +1,4 @@
-//! The experience and luminance meters (VirindiReporter's, beside VTank):
-//! the window's values, its buttons and `/vt xpmeter`.
+//! The experience and luminance meters: the window's values, its buttons and `/vt xpmeter`.
 
 mod common;
 

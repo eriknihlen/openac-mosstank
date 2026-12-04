@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  The experience and luminance meters VirindiReporter keeps beside VTank:
+  The experience and luminance meters:
   earned since the reset, the rate over that time and over the last five
   minutes, and the next level's ETA at that rate. Reset starts over; Report
   says the line to you alone, Report /a and Report /f to the allegiance and
