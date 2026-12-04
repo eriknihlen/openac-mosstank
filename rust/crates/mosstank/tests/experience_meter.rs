@@ -67,6 +67,48 @@ fn the_window_counts_from_the_login() {
     assert!(!world.ui_bool(&mut plugin, "ExperienceVisible"));
 }
 
+/// Every text the windows were handed for binding `name`.
+fn pushed_texts(world: &World, name: &str) -> Vec<String> {
+    world
+        .requests::<calls::UiPanelSet>()
+        .into_iter()
+        .flat_map(|set| set.values)
+        .filter(|value| value.name == name)
+        .filter_map(|value| match value.value {
+            ac_plugin_abi::ui::UiValue::Text(text) => Some(text),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_meters_are_worked_out_only_while_their_window_is_shown() {
+    let (mut world, mut plugin) = in_world();
+    for _ in 0..30 {
+        wait(&mut world, &mut plugin, 1);
+    }
+    // Hidden, the window is handed its empty values once and nothing more.
+    assert!(
+        pushed_texts(&world, "ExperienceRunTime")
+            .iter()
+            .all(String::is_empty),
+        "{:?}",
+        pushed_texts(&world, "ExperienceRunTime")
+    );
+
+    world.act(&mut plugin, "ShowExperience");
+    for _ in 0..10 {
+        wait(&mut world, &mut plugin, 1);
+    }
+    assert!(
+        pushed_texts(&world, "ExperienceRunTime")
+            .iter()
+            .any(|text| text.starts_with("00:00:")),
+        "{:?}",
+        pushed_texts(&world, "ExperienceRunTime")
+    );
+}
+
 #[test]
 fn the_five_minute_rate_follows_the_last_five_minutes() {
     let (mut world, mut plugin) = in_world();
