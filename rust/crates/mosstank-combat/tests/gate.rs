@@ -886,6 +886,39 @@ fn gate_thrown_secondary_precedes_primary_after_removal() {
     );
 }
 
+// Issue #52: the rule's weapon is already worn in the off hand. Equipping a
+// worn item is refused, so it comes off first and then goes to the main hand.
+#[test]
+fn gate_moves_weapon_worn_in_off_hand_before_equipping_it() {
+    let mut rig = Rig::new(FakeAutomation {
+        combat_snapshot: in_mode(CombatMode::Peace),
+        equipment_items: vec![
+            Gear::new(100, "Axe", 1)
+                .valid(0x0010_0000 | 0x0020_0000)
+                .equipped(0x0020_0000)
+                .build(),
+        ],
+        ..FakeAutomation::default()
+    });
+    let request = Prepare {
+        override_item_id: 100,
+        auto_select: false,
+        secondary_item_id: Some(0),
+        ..Prepare::mode(CombatMode::Melee)
+    };
+
+    assert!(!rig.prepare_with(request));
+    assert_eq!(calls(&rig.surface), ["Move:00000064"]);
+    for _ in 0..20 {
+        rig.advance(0.1);
+        rig.prepare_with(request);
+    }
+    assert_eq!(
+        calls(&rig.surface)[..2],
+        ["Move:00000064", "Equip:00000064"]
+    );
+}
+
 // Source: tests/AcDream.Plugins.MossTank.Tests/CombatControllerTests.cs :: OncePerRunWarningLatchClearsAtTheMacroStartEdge
 #[test]
 fn once_per_run_warning_latch_clears_at_the_macro_start_edge() {
