@@ -331,7 +331,7 @@ fn whole(value: i64) -> String {
     number::format_i64(value, "N0").unwrap_or_default()
 }
 
-/// A length of time as `hh:mm:ss`, or `N days, hh:mm:ss` from a day on.
+/// A length of time as `hh:mm:ss`, or `N days, hh:mm:ss` from a day on (`1 day`).
 #[must_use]
 pub fn duration_text(ms: i64) -> String {
     let two = |value: i64| {
@@ -345,7 +345,9 @@ pub fn duration_text(ms: i64) -> String {
     let minutes = two(ms / 60_000 % 60);
     let seconds = two(ms / 1000 % 60);
     if ms >= MS_PER_DAY {
-        format!("{} days, {hours}:{minutes}:{seconds}", ms / MS_PER_DAY)
+        let days = ms / MS_PER_DAY;
+        let unit = if days == 1 { "day" } else { "days" };
+        format!("{days} {unit}, {hours}:{minutes}:{seconds}")
     } else {
         format!("{hours}:{minutes}:{seconds}")
     }
@@ -480,9 +482,7 @@ mod tests {
         meter.tick(0, reading(0, 0, 274));
         meter.tick(90_000_000, reading(2_500_000_000, 1_250, 274));
         let report = meter.report(90_000_000);
-        assert!(
-            report.starts_with("Earned 2,500,000,000 XP in 1 days, 01:00:00, 100,000,000 XP/h")
-        );
+        assert!(report.starts_with("Earned 2,500,000,000 XP in 1 day, 01:00:00, 100,000,000 XP/h"));
         assert!(report.ends_with(" Luminance 1,250 at 50 lum/h."));
     }
 
@@ -658,6 +658,7 @@ mod tests {
     fn durations_read_as_clocks() {
         assert_eq!(duration_text(0), "00:00:00");
         assert_eq!(duration_text(3_723_000), "01:02:03");
+        assert_eq!(duration_text(MS_PER_DAY + 3_723_000), "1 day, 01:02:03");
         assert_eq!(duration_text(2 * MS_PER_DAY + 5_000), "2 days, 00:00:05");
     }
 }
