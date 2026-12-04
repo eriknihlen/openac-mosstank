@@ -182,21 +182,27 @@ impl ExperienceMeter {
         }
     }
 
-    /// The experience still needed for the next level.
+    /// The experience still needed for the next level: 0 once it is
+    /// earned, while the server has yet to send the new level.
     #[must_use]
     pub fn experience_to_level(&self) -> i64 {
-        experience_for_level(self.current.level + 1) - self.current.total_experience
+        (experience_for_level(self.current.level + 1) - self.current.total_experience).max(0)
     }
 
     /// How long the next level takes at the rate since the reset: a clock
-    /// line, or "never" with no experience coming in.
+    /// line, "never" with no experience coming in, or `---` while a level
+    /// already earned waits for the server.
     #[must_use]
     pub fn level_eta(&self, rates: &ExperienceRates) -> String {
+        let needed = self.experience_to_level();
+        if needed == 0 {
+            return "---".to_owned();
+        }
         if rates.experience_per_hour <= 0.0 {
             return "never".to_owned();
         }
         #[allow(clippy::cast_precision_loss)]
-        let needed = self.experience_to_level() as f64;
+        let needed = needed as f64;
         let ms = (needed / rates.experience_per_hour * MS_PER_HOUR).round();
         if !ms.is_finite() || ms.abs() > LONGEST_MS {
             return "never".to_owned();
@@ -403,6 +409,24 @@ mod tests {
             report.starts_with("Earned 2,500,000,000 XP in 1 days, 01:00:00, 100,000,000 XP/h")
         );
         assert!(report.ends_with(" Luminance 1,250 at 50 lum/h."));
+    }
+
+    #[test]
+    fn a_level_earned_but_not_yet_sent_has_no_time_to_it() {
+        // Level 2 begins at 1,004 XP. The experience has passed it but the
+        // level is still 1 until the server sends the new one.
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, reading(900, 0, 1));
+        meter.tick(3_600_000, reading(1_100, 0, 1));
+        assert_eq!(meter.experience_to_level(), 0);
+        assert_eq!(meter.rows(3_600_000)[7].1, "---");
+        assert!(
+            meter
+                .report(3_600_000)
+                .ends_with(". 0 XP to level 2, ETA ---."),
+            "{}",
+            meter.report(3_600_000)
+        );
     }
 
     #[test]
