@@ -407,6 +407,67 @@ mod tests {
     }
 
     #[test]
+    fn the_five_minute_rate_keeps_to_the_last_five_minutes_lap_after_lap() {
+        // 1,000 XP a minute for the first ten minutes, then 3,000 a minute:
+        // after three laps of the ring the rate is the newest five minutes'.
+        let mut meter = ExperienceMeter::default();
+        let mut total = 0i64;
+        meter.tick(0, reading(total, 0, 50));
+        for minute in 1..=18u64 {
+            total += if minute <= 10 { 1_000 } else { 3_000 };
+            meter.tick(minute * 60_000, reading(total, 0, 50));
+            if minute >= 5 {
+                let expected = if minute <= 10 {
+                    60_000.0
+                } else if minute >= 15 {
+                    180_000.0
+                } else {
+                    // Some minutes at each rate.
+                    let fast = (minute - 10) as f64;
+                    12.0 * (fast * 3_000.0 + (5.0 - fast) * 1_000.0)
+                };
+                assert_eq!(
+                    meter.rates(minute * 60_000).experience_per_hour_5min,
+                    Some(expected),
+                    "minute {minute}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn spent_luminance_takes_from_the_luminance_earned() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, reading(0, 10_000, 200));
+        meter.tick(3_600_000, reading(0, 4_000, 200));
+        let rates = meter.rates(3_600_000);
+        assert_eq!(rates.luminance, -6_000);
+        assert!((rates.luminance_per_hour + 6_000.0).abs() < 1e-6);
+        // The report says luminance only when some was gained.
+        assert!(!meter.report(3_600_000).contains("Luminance"));
+    }
+
+    #[test]
+    fn the_level_eta_is_the_experience_still_needed_at_the_rate_so_far() {
+        let mut meter = ExperienceMeter::default();
+        // Level 10 to 11: 11 begins at ceil((16^5 - 6^5) / 9) = 115,645.
+        assert_eq!(experience_for_level(11), 115_645);
+        meter.tick(0, reading(100_000, 0, 10));
+        meter.tick(1_800_000, reading(105_645, 0, 10));
+        assert_eq!(meter.experience_to_level(), 10_000);
+        // 5,645 XP in half an hour is 11,290 XP/h: 10,000 XP more takes
+        // 10,000 / 11,290 h = 3,188.66 s.
+        let rates = meter.rates(1_800_000);
+        assert_eq!(meter.level_eta(&rates), "00:53:08");
+        // A rate too slow for any clock never comes.
+        let crawl = ExperienceRates {
+            experience_per_hour: 1e-9,
+            ..rates
+        };
+        assert_eq!(meter.level_eta(&crawl), "never");
+    }
+
+    #[test]
     fn durations_read_as_clocks() {
         assert_eq!(duration_text(0), "00:00:00");
         assert_eq!(duration_text(3_723_000), "01:02:03");
