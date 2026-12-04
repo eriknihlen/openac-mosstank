@@ -1581,6 +1581,7 @@ Jumper.Attempts|Int|Profile|Jumper|"3"|"3"|"Jumper.Attempts (Profile) = 3"|"How 
 Plugin.PortalThink|Bool|Profile|Plugin|"False"|"False"|"Plugin.PortalThink (Profile) = False"|"Think to yourself when portal use success/fail."|
 Plugin.PortalTimeout|Int|Profile|Plugin|"5000"|"5000"|"Plugin.PortalTimeout (Profile) = 5000"|"Timeout to retry portal use, in milliseconds."|
 Plugin.PortalAttempts|Int|Profile|Plugin|"3"|"3"|"Plugin.PortalAttempts (Profile) = 3"|"Attempts to retry using a portal."|
+Spells.Timeout|Int|Profile|Spells|"600"|"600"|"Spells.Timeout (Profile) = 600"|"Spell Professors timeout in seconds."|
 Networking.ReceiveCommands|Bool|Character|Networking|"True"|"True"|"Networking.ReceiveCommands (State) = True"|"Receive broadcast commands from trusted local clients in the same world."|
 Mag.ItemInfoOnIdent.Enabled|Bool|Global|Mag|"True"|"True"|"Mag.ItemInfoOnIdent.Enabled (Profile) = True"|"Show Item Info On Ident."|
 Mag.ItemInfoOnIdent.ShowBuffedValues|Bool|Global|Mag|"True"|"True"|"Mag.ItemInfoOnIdent.ShowBuffedValues (Profile) = True"|"Show Item Info Buffed* Values."|
@@ -1610,7 +1611,7 @@ ItemInfo.ShowRetailComparison|Bool|Profile|ItemInfo|"False"|"False"|"ItemInfo.Sh
 ItemInfo.ShowRetailMax|Bool|Profile|ItemInfo|"False"|"False"|"ItemInfo.ShowRetailMax (Profile) = False"|"Kept for macros; the retail maximums are not worked out here."|
 Plugin.VideoPatch|Bool|Profile|Plugin|"False"|"False"|"Plugin.VideoPatch (Profile) = False"|"Kept for macros; the world is always drawn."|
 Plugin.VideoPatchFocus|Bool|Profile|Plugin|"False"|"False"|"Plugin.VideoPatchFocus (Profile) = False"|"Kept for macros; the world is always drawn."|
-categories Aliases,AutoTinker,AutoVendor,AutoXp,DungeonMaps,EquipmentManager,GameEvents,ItemGiver,ItemInfo,Jumper,LandscapeMaps,Looter,Mag,Nametags,NetworkUI,Networking,Plugin
+categories Aliases,AutoTinker,AutoVendor,AutoXp,DungeonMaps,EquipmentManager,GameEvents,ItemGiver,ItemInfo,Jumper,LandscapeMaps,Looter,Mag,Nametags,NetworkUI,Networking,Plugin,Spells
 alias VTank.VitalSharing -> Sharing.Vitals
 alias InventoryManager.IGThink -> ItemGiver.Think
 alias InventoryManager.IGFailure -> ItemGiver.FailureLimit

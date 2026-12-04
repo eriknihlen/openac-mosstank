@@ -413,6 +413,9 @@ impl UbHost for ClientProxy<'_, '_> {
     fn chat_remove_interceptor(&mut self, handle: u32) -> bool {
         ub!(self.chat_remove_interceptor(handle))
     }
+    fn chat_tell_object(&mut self, object_id: u32, text: &str) -> bool {
+        ub!(self.chat_tell_object(object_id, text))
+    }
     fn face_heading(&mut self, heading_degrees: f32) -> NavigationStatus {
         ub!(self.face_heading(heading_degrees))
     }

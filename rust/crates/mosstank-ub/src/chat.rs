@@ -188,6 +188,8 @@ pub mod tools {
     pub const PREP_CLICK: &str = "PrepClick";
     /// The quest tracker.
     pub const QUEST_TRACKER: &str = "QuestTracker";
+    /// The spell professors (`/ub professor`).
+    pub const SPELLS: &str = "Spells";
     /// The route tools.
     pub const VTANK: &str = "VTank";
 }

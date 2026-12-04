@@ -177,6 +177,30 @@ The Mag tab's item info (`Mag.ItemInfoOnIdent.Enabled`, on by default) is
 a port of a separate plugin and writes its own line for the same item, so
 with both on one click prints both lines; turn one off if you want one.
 
+## Spell professors
+
+A port of UtilityBelt's `/ub professor`: it asks a spell professor (the
+non-player characters named `Professor of <School> Magic`) to teach you a
+level of a school's spells.
+
+- `/ub professor <creature|item|life|war|void> <level>` finds the nearest
+  professor of that school and tells it `level <level>` (one digit), again
+  every 15 seconds until it answers. The professor's offer ("I can teach
+  you ...") is answered Yes for you. The request ends when you hand over
+  the fee, or when the professor says you lack the funds or the skill; one
+  left unanswered for `Spells.Timeout` seconds (600) is given up:
+  `[UB] Error: Spells: Professor command timed out`.
+- Another `/ub professor` while one runs waits its turn; when none is left:
+  `[UB] Spells: Finished`. With no professor of that school in sight:
+  `[UB] Error: Spells: Unable to find object with name: Professor of Void Magic`,
+  and nothing is queued.
+- `/ub professor cancel` drops every request and stops.
+
+It needs OpenAC's plugin API 1.15, which lets a plugin speak to a
+non-player character by its object id. UtilityBelt also echoes every chat
+line it sees while it runs; this port does not (`docs/divergences.md`,
+UB-16).
+
 ## The Mag tab and the Inventory window
 
 The **Mag** tab holds Mag-Tools' tracker pages (Combat, Mana and Inv. Items),

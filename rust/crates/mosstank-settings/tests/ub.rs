@@ -148,6 +148,7 @@ fn every_category_is_one_of_the_in_scope_tools() {
             "NetworkUI",
             "Networking",
             "Plugin",
+            "Spells",
         ]
     );
 }
@@ -198,7 +199,7 @@ fn every_row_is_written_to_the_tier_its_scope_declares_and_to_no_other() {
             .count()
     };
     assert_eq!(count(UbSettingScope::Global), 17);
-    assert_eq!(count(UbSettingScope::Profile), 175);
+    assert_eq!(count(UbSettingScope::Profile), 176);
     assert_eq!(count(UbSettingScope::Character), 8);
 }
 
@@ -390,9 +391,9 @@ fn require_refuses_an_unknown_name() {
 #[test]
 fn categories_come_back_in_order_with_their_rows() {
     let catalog = catalog();
-    assert_eq!(catalog.categories().len(), 17);
+    assert_eq!(catalog.categories().len(), 18);
     assert_eq!(catalog.categories()[0], "Aliases");
-    assert_eq!(catalog.settings().len(), 200);
+    assert_eq!(catalog.settings().len(), 201);
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/UbSettingValueTests.cs :: EachShapeKeepsItsOwnKindAndPayload
@@ -635,6 +636,7 @@ const FLAT_SETTINGS: &[(&str, &str)] = &[
     ("Plugin", "PortalThink"),
     ("Plugin", "PortalTimeout"),
     ("Plugin", "PortalAttempts"),
+    ("Spells", "Timeout"),
     ("ItemInfo", "Enabled"),
     ("ItemInfo", "DescribeOnSelect"),
     ("ItemInfo", "DescribeOnRightClick"),
@@ -972,6 +974,7 @@ const FLAT_DEFAULTS: &[(&str, &str)] = &[
     ("Plugin.PortalThink", "False"),
     ("Plugin.PortalTimeout", "5000"),
     ("Plugin.PortalAttempts", "3"),
+    ("Spells.Timeout", "600"),
     ("Networking.ReceiveCommands", "True"),
     ("Looter.Enabled", "False"),
     ("Looter.EnableChests", "False"),
@@ -1128,11 +1131,12 @@ fn on_the_tab() -> HashSet<String> {
 // Source: tests/AcDream.Plugins.MossTank.Tests/UbSettingCoverageTests.cs :: TheInventoryIsTheOneHundredAndEightyFiveLeafValuesTheToolsDeclare
 // (renamed TheInventoryIsTheOneHundredAndEightyEightLeafValuesTheToolsDeclare on main: the three portal rows)
 // (and TheInventoryIsTheTwoHundredAndOneLeafValuesTheToolsDeclare here: the looter's thirteen rows)
-// (and 214 with ItemInfo's thirteen, 215 with AutoVendor.AutoStack)
+// (and 214 with ItemInfo's thirteen, 215 with AutoVendor.AutoStack, 216
+// with Spells.Timeout)
 #[test]
-fn the_inventory_is_the_two_hundred_and_fifteen_leaf_values_the_tools_declare() {
+fn the_inventory_is_the_two_hundred_and_sixteen_leaf_values_the_tools_declare() {
     let keys = inventory_keys();
-    assert_eq!(keys.len(), 215);
+    assert_eq!(keys.len(), 216);
     assert_eq!(keys.iter().collect::<HashSet<_>>().len(), keys.len());
     assert!(keys.iter().all(|key| key.contains('.')));
 }
@@ -1181,7 +1185,7 @@ fn every_setting_the_in_scope_tools_declare_is_on_the_tab_or_excluded_with_a_rea
 
     // 214 declared, 29 excluded, our own additions: the arithmetic is stated.
     assert_eq!(excluded.len(), 29);
-    assert_eq!(should_be_on_the_tab.len(), 186);
+    assert_eq!(should_be_on_the_tab.len(), 187);
     assert_eq!(
         should_be_on_the_tab.len() + added_here.len(),
         on_the_tab.len()
