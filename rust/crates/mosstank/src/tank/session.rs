@@ -13,9 +13,7 @@ use ac_plugin_abi::net::{HttpReply, HttpRequest};
 use mosstank_dotnet::text::casing;
 use mosstank_meta::host::LogLevel;
 use mosstank_session::action_history::ActionHistory;
-use mosstank_session::experience_meter::{
-    AVAILABLE_LUMINANCE_PROPERTY, ExperienceMeter, ExperienceReading, TOTAL_EXPERIENCE_PROPERTY,
-};
+use mosstank_session::experience_meter::{ExperienceMeter, ExperienceReading};
 use mosstank_session::game_info::{
     self, GameInfoTransport, HttpGameInfoTransport, VtankGameInfoUpdater,
 };
@@ -142,20 +140,14 @@ fn experience_reading(client: &mut dyn TankClient) -> Option<ExperienceReading> 
     if character.id == 0 {
         return None;
     }
-    // The character's own properties are read as a world object's: the
-    // owned-items read answers only for what the character carries.
-    let properties = client.meta().properties(character.id)?;
-    let read = |key: u32| {
-        properties
-            .int64s
-            .iter()
-            .find(|(id, _)| *id == key)
-            .map_or(0, |(_, value)| *value)
-    };
+    // The client's own count of the character's experience: the next
+    // level is measured on the game's level table.
+    let experience = client.character_experience()?;
     Some(ExperienceReading {
-        total_experience: read(TOTAL_EXPERIENCE_PROPERTY),
-        luminance: read(AVAILABLE_LUMINANCE_PROPERTY),
+        total_experience: experience.total,
+        luminance: experience.available_luminance,
         level: character.level,
+        to_next_level: experience.to_next_level,
     })
 }
 

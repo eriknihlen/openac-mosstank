@@ -161,8 +161,10 @@ login.
   character's experience and luminance are recorded once a minute, and the
   rate is the difference between the newest record and the one five
   minutes before it.
-- Spent luminance takes from the luminance earned. The next level's
-  experience is the formula `ceil(((level + 5)^5 - 6^5) / 9)`.
+- Spent luminance takes from the luminance earned. What the next level
+  still needs is the client's own count, on the game's level table; at the
+  top of the table the ETA says `no next level`, and while a level
+  already earned waits for the server it shows `---`.
 - **Reset** (or `/vt xpmeter reset`) starts over from now. **Report** says
   the meters in one line to you alone (`/vt xpmeter`); **Report /a** and
   **Report /f** say it to your allegiance and your fellowship

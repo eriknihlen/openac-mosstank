@@ -3,23 +3,17 @@
 //! and when the next level comes at that rate.
 //!
 //! How it counts: the meter starts over at each
-//! login and at a reset; it reads the character's total experience
-//! (int64 property 1) and available luminance (int64 property 6) as they
-//! are now. Once a minute from the reset it records both in a ring of six,
-//! so the five-minute rate is twelve times the difference between the
-//! newest record and the one five minutes before it, shown once the ring
-//! has gone round. The next level's experience is
-//! `ceil(((level + 5)^5 - 6^5) / 9)`, its own formula.
+//! login and at a reset; it reads the character's total experience and
+//! available luminance as they are now. Once a minute from the reset it
+//! records both in a ring of six, so the five-minute rate is twelve times
+//! the difference between the newest record and the one five minutes
+//! before it, shown once the ring has gone round. What the next level
+//! still needs is the client's own count, on the game's level table.
 //!
 //! The lines are MossTank's own words. Nothing here calls the client: the
 //! shell hands the meter the character's numbers and the clock.
 
 use openac_plugin_compat::number;
-
-/// The character's total experience (int64 property 1).
-pub const TOTAL_EXPERIENCE_PROPERTY: u32 = 1;
-/// The character's available luminance (int64 property 6).
-pub const AVAILABLE_LUMINANCE_PROPERTY: u32 = 6;
 
 /// How often a record goes in the ring, milliseconds.
 const SAMPLE_INTERVAL_MS: u64 = 60_000;
@@ -31,6 +25,9 @@ const MS_PER_HOUR: f64 = 3_600_000.0;
 const MS_PER_DAY: i64 = 86_400_000;
 /// The longest time a clock line shows (`TimeSpan.MaxValue`, milliseconds).
 const LONGEST_MS: f64 = 922_337_203_685_477.0;
+
+/// The level ETA at the top of the level table.
+const NO_NEXT_LEVEL: &str = "no next level";
 
 /// The window's rows, in order.
 const ROW_NAMES: [&str; 8] = [
@@ -53,6 +50,9 @@ pub struct ExperienceReading {
     pub luminance: i64,
     /// Level.
     pub level: i32,
+    /// The experience the next level still needs, as the client counts it
+    /// on the game's level table; none at the top of the table.
+    pub to_next_level: Option<i64>,
 }
 
 /// The meters' numbers at one moment.
@@ -85,13 +85,6 @@ pub struct ExperienceMeter {
     ring: [Option<(i64, i64)>; RING],
     newest: usize,
     next_sample_ms: u64,
-}
-
-/// The experience the level after `level` begins at.
-#[must_use]
-#[allow(clippy::cast_possible_truncation)]
-pub fn experience_for_level(level: i32) -> i64 {
-    ((f64::from(level + 5).powi(5) - 6f64.powi(5)) / 9.0).ceil() as i64
 }
 
 impl ExperienceMeter {
@@ -197,16 +190,19 @@ impl ExperienceMeter {
     /// The experience still needed for the next level: 0 once it is
     /// earned, while the server has yet to send the new level.
     #[must_use]
-    pub fn experience_to_level(&self) -> i64 {
-        (experience_for_level(self.current.level + 1) - self.current.total_experience).max(0)
+    pub fn experience_to_level(&self) -> Option<i64> {
+        self.current.to_next_level.map(|needed| needed.max(0))
     }
 
     /// How long the next level takes at the rate since the reset: a clock
-    /// line, "never" with no experience coming in, or `---` while a level
-    /// already earned waits for the server.
+    /// line, "never" with no experience coming in, `---` while a level
+    /// already earned waits for the server, or "no next level" at the top
+    /// of the level table.
     #[must_use]
     pub fn level_eta(&self, rates: &ExperienceRates) -> String {
-        let needed = self.experience_to_level();
+        let Some(needed) = self.experience_to_level() else {
+            return NO_NEXT_LEVEL.to_owned();
+        };
         if needed == 0 {
             return "---".to_owned();
         }
@@ -270,12 +266,17 @@ impl ExperienceMeter {
         if let Some(rate) = rates.experience_per_hour_5min {
             line += &format!(" (last 5 min {} XP/h)", n0(rate));
         }
-        line += &format!(
-            ". {} XP to level {}, ETA {}.",
-            whole(self.experience_to_level()),
-            self.current.level + 1,
-            self.level_eta(&rates)
-        );
+        match self.experience_to_level() {
+            Some(needed) => {
+                line += &format!(
+                    ". {} XP to level {}, ETA {}.",
+                    whole(needed),
+                    self.current.level + 1,
+                    self.level_eta(&rates)
+                );
+            }
+            None => line += ". No next level.",
+        }
         if rates.luminance > 0 {
             line += &format!(
                 " Luminance {} at {} lum/h",
@@ -325,19 +326,49 @@ pub fn duration_text(ms: i64) -> String {
 mod tests {
     use super::*;
 
+    /// The total experience the tests' next level begins at, unless a test
+    /// says what the next level still needs.
+    const NEXT_LEVEL_AT: i64 = 1_000_000_000_000;
+
     fn reading(total_experience: i64, luminance: i64, level: i32) -> Option<ExperienceReading> {
+        toward(
+            total_experience,
+            luminance,
+            level,
+            Some(NEXT_LEVEL_AT - total_experience),
+        )
+    }
+
+    /// A reading with what the next level still needs as the client counts
+    /// it (none at the top of the level table).
+    fn toward(
+        total_experience: i64,
+        luminance: i64,
+        level: i32,
+        to_next_level: Option<i64>,
+    ) -> Option<ExperienceReading> {
         Some(ExperienceReading {
             total_experience,
             luminance,
             level,
+            to_next_level,
         })
     }
 
     #[test]
-    fn the_level_formula_gives_each_levels_start() {
-        assert_eq!(experience_for_level(1), 0);
-        assert_eq!(experience_for_level(2), 1004);
-        assert_eq!(experience_for_level(275), 191_226_310_248);
+    fn the_next_level_is_the_clients_count_and_the_top_has_none() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, toward(100_000, 0, 10, Some(500)));
+        assert_eq!(meter.experience_to_level(), Some(500));
+
+        meter.tick(0, toward(100_000, 0, 275, None));
+        meter.tick(3_600_000, toward(102_000, 0, 275, None));
+        assert_eq!(meter.experience_to_level(), None);
+        assert_eq!(meter.rows(3_600_000)[7].1, "no next level");
+        assert_eq!(
+            meter.report(3_600_000),
+            "Earned 2,000 XP in 01:00:00, 2,000 XP/h. No next level."
+        );
     }
 
     #[test]
@@ -403,13 +434,13 @@ mod tests {
     fn the_rows_and_the_report_say_the_numbers() {
         let mut meter = ExperienceMeter::default();
         meter.tick(0, reading(1_000, 0, 1));
-        meter.tick(3_600_000, reading(1_002, 0, 1));
+        meter.tick(3_600_000, toward(1_002, 0, 1, Some(2)));
         let rows = meter.rows(3_600_000);
         assert_eq!(rows[0], ("XP earned", "2".to_owned()));
         assert_eq!(rows[2], ("XP/hour", "2 xp/h".to_owned()));
         assert_eq!(rows[4], ("XP/hour (5 min)", "---".to_owned()));
         assert_eq!(rows[6], ("Time since reset", "01:00:00".to_owned()));
-        // 1004 - 1002 = 2 XP at 2 XP/h.
+        // 2 XP still needed at 2 XP/h.
         assert_eq!(rows[7], ("Level ETA", "01:00:00".to_owned()));
         assert_eq!(
             meter.report(3_600_000),
@@ -428,12 +459,12 @@ mod tests {
 
     #[test]
     fn a_level_earned_but_not_yet_sent_has_no_time_to_it() {
-        // Level 2 begins at 1,004 XP. The experience has passed it but the
-        // level is still 1 until the server sends the new one.
+        // The experience has reached level 2 but the level is still 1 until
+        // the server sends the new one: the client counts 0 still needed.
         let mut meter = ExperienceMeter::default();
-        meter.tick(0, reading(900, 0, 1));
-        meter.tick(3_600_000, reading(1_100, 0, 1));
-        assert_eq!(meter.experience_to_level(), 0);
+        meter.tick(0, toward(900, 0, 1, Some(104)));
+        meter.tick(3_600_000, toward(1_100, 0, 1, Some(0)));
+        assert_eq!(meter.experience_to_level(), Some(0));
         assert_eq!(meter.rows(3_600_000)[7].1, "---");
         assert!(
             meter
@@ -536,11 +567,9 @@ mod tests {
     #[test]
     fn the_level_eta_is_the_experience_still_needed_at_the_rate_so_far() {
         let mut meter = ExperienceMeter::default();
-        // Level 10 to 11: 11 begins at ceil((16^5 - 6^5) / 9) = 115,645.
-        assert_eq!(experience_for_level(11), 115_645);
-        meter.tick(0, reading(100_000, 0, 10));
-        meter.tick(1_800_000, reading(105_645, 0, 10));
-        assert_eq!(meter.experience_to_level(), 10_000);
+        meter.tick(0, toward(100_000, 0, 10, Some(15_645)));
+        meter.tick(1_800_000, toward(105_645, 0, 10, Some(10_000)));
+        assert_eq!(meter.experience_to_level(), Some(10_000));
         // 5,645 XP in half an hour is 11,290 XP/h: 10,000 XP more takes
         // 10,000 / 11,290 h = 3,188.66 s.
         let rates = meter.rates(1_800_000);

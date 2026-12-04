@@ -3,19 +3,41 @@
 mod common;
 
 use ac_plugin_abi::calls;
-use ac_plugin_abi::world::ItemProperties;
+use ac_plugin_abi::character::CharacterExperience;
 use common::World;
 use mosstank::MossTank;
 
+/// The total experience the tests' character reaches its next level at.
+const NEXT_LEVEL_AT: i64 = 6_000_000;
+
 /// The character shows `experience` total experience, `luminance`
-/// available luminance and level `level`. As in the client, the
-/// character's own properties are the world's: the owned-items read
-/// answers only for what the character carries, never the character.
+/// available luminance and level `level`, with the next level at
+/// [`NEXT_LEVEL_AT`]. The client counts what the next level still needs
+/// on the game's own level table.
 fn show(world: &mut World, experience: i64, luminance: i64, level: i32) {
-    world.set_reply::<calls::ItemsProperties>(&None);
-    world.set_reply::<calls::WorldProperties>(&Some(ItemProperties {
-        int64s: vec![(1, experience), (6, luminance)],
-        ..ItemProperties::default()
+    show_toward(
+        world,
+        experience,
+        luminance,
+        level,
+        Some(NEXT_LEVEL_AT - experience),
+    );
+}
+
+/// The same, with the experience the next level still needs as the client
+/// counts it (none at the top of the level table).
+fn show_toward(
+    world: &mut World,
+    experience: i64,
+    luminance: i64,
+    level: i32,
+    to_next_level: Option<i64>,
+) {
+    world.set_reply::<calls::CharacterExperience>(&Some(CharacterExperience {
+        total: experience,
+        to_next_level,
+        available_luminance: luminance,
+        ..CharacterExperience::default()
     }));
     if let Some(character) = world.fake.character.as_mut() {
         character.level = level;
@@ -108,6 +130,34 @@ fn the_meters_are_worked_out_only_while_their_window_is_shown() {
     );
 }
 
+#[test]
+fn the_next_level_is_the_clients_own_count() {
+    let (mut world, mut plugin) = in_world();
+    show_toward(&mut world, 1_002_000, 500, 100, Some(4_000));
+    wait(&mut world, &mut plugin, 3_600);
+    // 2,000 XP an hour; 4,000 more is two hours.
+    assert_eq!(world.ui_text(&mut plugin, "LevelEta"), "02:00:00");
+    world.clear_chat();
+    world.act(&mut plugin, "ReportExperience");
+    let said = world.chat().join("\n");
+    assert!(
+        said.contains(". 4,000 XP to level 101, ETA 02:00:00."),
+        "{said}"
+    );
+}
+
+#[test]
+fn the_top_of_the_level_table_has_no_next_level() {
+    let (mut world, mut plugin) = in_world();
+    show_toward(&mut world, 1_002_000, 500, 275, None);
+    wait(&mut world, &mut plugin, 3_600);
+    assert_eq!(world.ui_text(&mut plugin, "LevelEta"), "no next level");
+    world.clear_chat();
+    world.act(&mut plugin, "ReportExperience");
+    let said = world.chat().join("\n");
+    assert!(said.contains(", 2,000 XP/h. No next level."), "{said}");
+    assert!(!said.contains("to level"), "{said}");
+}
 #[test]
 fn the_five_minute_rate_follows_the_last_five_minutes() {
     let (mut world, mut plugin) = in_world();
