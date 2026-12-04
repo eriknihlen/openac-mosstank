@@ -360,8 +360,21 @@ impl TankCx<'_> {
         }
     }
 
-    /// `ItemDisplayName`.
+    /// `ItemDisplayName`, except that an object the character holds reads
+    /// as the Items page names it, with its material in front, so two items
+    /// the game names alike can be told apart; the rule keeps the name it
+    /// stored.
     pub(crate) fn item_display_name(&mut self, object_id: u32, durable_name: &str) -> String {
+        let items = &self.core.panel.items;
+        if object_id != 0
+            && let Some(shown) = items
+                .object_ids
+                .iter()
+                .position(|listed| *listed == Some(object_id))
+                .and_then(|at| items.held_names.get(at).cloned().flatten())
+        {
+            return shown;
+        }
         if !mosstank_dotnet::text::casing::is_white_space_only(durable_name) {
             return durable_name.to_owned();
         }
