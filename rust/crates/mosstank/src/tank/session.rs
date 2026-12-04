@@ -143,7 +143,9 @@ fn experience_reading(client: &mut dyn TankClient) -> Option<ExperienceReading> 
     if character.id == 0 {
         return None;
     }
-    let properties = rules.item_properties(character.id)?;
+    // The character's own properties are read as a world object's: the
+    // owned-items read answers only for what the character carries.
+    let properties = client.meta().properties(character.id)?;
     let read = |key: u32| {
         properties
             .int64s

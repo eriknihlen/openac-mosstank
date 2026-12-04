@@ -9,9 +9,12 @@ use common::World;
 use mosstank::MossTank;
 
 /// The character shows `experience` total experience, `luminance`
-/// available luminance and level `level`.
+/// available luminance and level `level`. As in the client, the
+/// character's own properties are the world's: the owned-items read
+/// answers only for what the character carries, never the character.
 fn show(world: &mut World, experience: i64, luminance: i64, level: i32) {
-    world.set_reply::<calls::ItemsProperties>(&Some(ItemProperties {
+    world.set_reply::<calls::ItemsProperties>(&None);
+    world.set_reply::<calls::WorldProperties>(&Some(ItemProperties {
         int64s: vec![(1, experience), (6, luminance)],
         ..ItemProperties::default()
     }));
