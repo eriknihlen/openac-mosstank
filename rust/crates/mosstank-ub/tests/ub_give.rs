@@ -1043,3 +1043,44 @@ fn a_new_session_forgets_the_items_the_server_refused() {
     give_tapers(&mut rig, "Mule");
     assert_eq!(vec![10], queued(&mut rig));
 }
+
+#[test]
+fn a_refusal_that_answers_another_ask_leaves_the_item_waited_on() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    // A refusal of item 10 left over from before the run.
+    complete(&mut rig, 1, 10, CANNOT_BE_GIVEN);
+    give_tapers(&mut rig, "Mule");
+    tick(&mut rig, 0.1);
+    tick(&mut rig, 0.1);
+    // Another item's refusal, then a refusal of item 10 for another command.
+    complete(&mut rig, 2, 11, CANNOT_BE_GIVEN);
+    tick(&mut rig, 0.1);
+    rig.host.meta.item_state.last_inventory_completion = InventoryCompletion {
+        revision: 3,
+        kind: InventoryCommandKind::Move,
+        source_id: 10,
+        weenie_error: CANNOT_BE_GIVEN,
+    };
+    tick(&mut rig, 0.1);
+    assert!(give(&mut rig).is_running());
+    assert_eq!(vec![10], gives(&rig));
+
+    // Item 10 is still the one waited on, and a later give still asks for it.
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 10);
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10, 11], gives(&rig));
+    rig.host.meta.owned_items.clear();
+    tick(&mut rig, 0.1);
+    assert!(!give(&mut rig).is_running());
+
+    owned(&mut rig, vec![item(10, "Prismatic Taper")]);
+    give_tapers(&mut rig, "Mule");
+    assert_eq!(vec![10], queued(&mut rig));
+}
