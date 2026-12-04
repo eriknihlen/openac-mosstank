@@ -334,7 +334,7 @@ mod tests {
     }
 
     #[test]
-    fn the_level_formula_is_virindi_reporters() {
+    fn the_level_formula_gives_each_levels_start() {
         assert_eq!(experience_for_level(1), 0);
         assert_eq!(experience_for_level(2), 1004);
         assert_eq!(experience_for_level(275), 191_226_310_248);
