@@ -907,6 +907,8 @@ impl CombatController {
             step_distance: cx.settings.collision_step_distance as f32,
             maximum_collision_checks: cx.settings.collision_sample_budget,
             diagnostics: cx.settings.show_collision_debug,
+            // The probe flies as it did before API 1.12.
+            launch_speed: None,
         };
         let mut result = cx.automation.evaluate_projectile_path(&query);
         if cx.settings.show_collision_debug && !result.debug_samples.is_empty() {

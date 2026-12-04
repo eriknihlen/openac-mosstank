@@ -3,7 +3,7 @@
   "displayName": "MossTank",
   "version": "0.8.8",
   "entry": "mosstank.wasm",
-  "apiVersion": "1.11",
+  "apiVersion": "1.15",
   "minHostVersion": "0.2.4",
   "permissionsVersion": 1,
   "permissions": [
