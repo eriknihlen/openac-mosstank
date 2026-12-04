@@ -1084,3 +1084,54 @@ fn a_refusal_that_answers_another_ask_leaves_the_item_waited_on() {
     give_tapers(&mut rig, "Mule");
     assert_eq!(vec![10], queued(&mut rig));
 }
+
+// The server answers a give of a pet device whose pet is out with the same
+// refusal as an attuned item, right after a status-line notice. That item can
+// go once the pet is put away, so it leaves this run only.
+
+const PET_OUT: &str = "You must unsummon your pet before you can transfer this item!";
+
+#[test]
+fn a_pet_device_refused_while_its_pet_is_out_leaves_this_run_only() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    give_tapers(&mut rig, "Mule");
+    tick(&mut rig, 0.1);
+    give(&mut rig).observe_status_text(PET_OUT);
+    complete(&mut rig, 1, 10, CANNOT_BE_GIVEN);
+    tick(&mut rig, 0.1);
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 11);
+    tick(&mut rig, 0.1);
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(vec![10, 11], gives(&rig));
+
+    owned(&mut rig, vec![item(10, "Prismatic Taper")]);
+    give_tapers(&mut rig, "Mule");
+    assert_eq!(vec![10], queued(&mut rig));
+}
+
+#[test]
+fn a_pet_notice_heard_before_the_ask_does_not_spare_an_attuned_refusal() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(11, "Prismatic Taper")],
+    );
+    give(&mut rig).observe_status_text(PET_OUT);
+    give_tapers(&mut rig, "Mule");
+    refuse_ten_then_give_eleven(&mut rig);
+    assert!(!give(&mut rig).is_running());
+
+    owned(
+        &mut rig,
+        vec![item(10, "Prismatic Taper"), item(12, "Prismatic Taper")],
+    );
+    give_tapers(&mut rig, "Mule");
+    assert_eq!(vec![12], queued(&mut rig));
+}

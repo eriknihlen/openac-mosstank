@@ -44,9 +44,14 @@ const TAKES_EVERYTHING: &str = "Town Crier";
 /// The integer property that marks an item attuned (Attuned).
 const ATTUNED: u32 = 114;
 
-/// The server's answer to a give of an item that can't be given away (an
-/// attuned one): the client says "<name> can't be given".
+/// The server's answer to a give of an item that can't be given away: one
+/// that is attuned or holds an attuned item, or a pet device whose pet is
+/// out. The client says "<name> can't be given".
 pub const CANNOT_BE_GIVEN: u32 = 0x0426;
+
+/// The status-line notice the server sends just before refusing a pet
+/// device whose pet is out: that item can go once the pet is put away.
+const PET_IS_OUT: &str = "You must unsummon your pet before you can transfer this item!";
 
 /// The words that call a run off.
 const STOP_WORDS: [&str; 4] = ["stop", "cancel", "quit", "abort"];
@@ -92,6 +97,8 @@ pub struct ProfileGiveController {
     /// The items the server refused as ones that can't be given away, kept
     /// for the session so a later give passes over them without asking.
     refused: HashSet<u32>,
+    /// The pet-is-out notice came while the last ask waited for its answer.
+    heard_pet_is_out: bool,
 }
 
 impl Default for ProfileGiveController {
@@ -127,6 +134,7 @@ impl ProfileGiveController {
             end_error: String::new(),
             holds_locks: false,
             refused: HashSet::new(),
+            heard_pet_is_out: false,
         }
     }
 
@@ -583,12 +591,16 @@ impl ProfileGiveController {
             } else if answered && completion.weenie_error == CANNOT_BE_GIVEN {
                 // The server won't let this item go, however often it is
                 // asked: it leaves the queue without counting as given or
-                // as a failure, the next item is asked for at once on a
-                // fresh count of asks, and later gives this session pass
-                // over it.
-                self.refused.insert(asked);
+                // as a failure, and the next item is asked for at once on a
+                // fresh count of asks. Later gives this session pass over
+                // it, unless it is a pet device refused only while its pet
+                // is out.
+                if !self.heard_pet_is_out {
+                    self.refused.insert(asked);
+                }
                 self.pending.retain(|give| give.object_id != asked);
             }
+            self.heard_pet_is_out = false;
             // Any other error leaves the item in the packs and at the head
             // of the queue, to be asked for again.
         }
@@ -643,6 +655,7 @@ impl ProfileGiveController {
         self.give_calls += 1;
 
         let baseline = call.host.item_state().last_inventory_completion.revision;
+        self.heard_pet_is_out = false;
         let result = call
             .host
             .give_item(next.object_id, self.target_object_id, next.amount);
@@ -676,11 +689,21 @@ impl ProfileGiveController {
         }
     }
 
+    /// A status-line notice the client heard. The server sends the
+    /// pet-is-out notice just before its refusal of the give, so it is kept
+    /// only while an ask waits for its answer.
+    pub fn observe_status_text(&mut self, text: &str) {
+        if self.waiting_object_id != 0 && text.trim() == PET_IS_OUT {
+            self.heard_pet_is_out = true;
+        }
+    }
+
     /// Puts down a run without a word, as a new session does, and forgets
     /// the items the server refused.
     pub fn reset(&mut self) {
         self.pending.clear();
         self.refused.clear();
+        self.heard_pet_is_out = false;
         self.target_object_id = 0;
         self.waiting_object_id = 0;
         self.current_object_id = 0;
@@ -795,6 +818,7 @@ impl ProfileGiveController {
         self.pending.clear();
         self.target_object_id = 0;
         self.waiting_object_id = 0;
+        self.heard_pet_is_out = false;
         self.completion_revision = 0;
         self.since_give = f64::MAX;
         self.attempts = 0;

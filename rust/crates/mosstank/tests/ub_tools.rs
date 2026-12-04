@@ -209,3 +209,67 @@ fn a_running_autostack_does_not_pause_the_macro() {
         "{lines:?}"
     );
 }
+
+// Not a port of a C# test: the plugin hands the give the status-line notice
+// that comes just before the server refuses a pet device whose pet is out,
+// so that item is asked for again by a later give.
+
+#[test]
+fn a_pet_device_refused_while_its_pet_is_out_is_asked_for_again_later() {
+    use ac_plugin_abi::Event;
+    use ac_plugin_abi::items::{InventoryCommandKind, InventoryCompletion, ItemState};
+    use ac_plugin_abi::navigation::NavigationSnapshot;
+    use ac_plugin_abi::world::{ObjectClass, Position, WorldObject};
+
+    let mut world = World::with_character("Barris");
+    let here = Position {
+        cell_id: 0x0001_0001,
+        is_outdoor: true,
+        ..Position::default()
+    };
+    world.set_reply::<calls::NavigationSnapshot>(&NavigationSnapshot {
+        is_available: true,
+        local_object_id: 1,
+        position: here.clone(),
+        ..NavigationSnapshot::default()
+    });
+    let mule = WorldObject {
+        object_id: 0x5000_0ABC,
+        name: "Mule".to_owned(),
+        object_class: ObjectClass::Player,
+        position: Some(here),
+        ..WorldObject::default()
+    };
+    world.set_reply::<calls::WorldObjects>(&vec![mule.clone()]);
+    world.set_reply::<calls::WorldObject>(&Some(mule));
+    world.set_reply::<calls::ItemsOwned>(&vec![bare(0x8000_0010, "Golem Essence")]);
+    world.set_reply::<calls::ItemsGive>(&ItemResult::of(ItemStatus::Started));
+    let mut plugin = world.enable();
+    world.tick(&mut plugin);
+
+    world.command(&mut plugin, "ub", "give Golem Essence to Mule");
+    world.ticks(&mut plugin, ticks_for(0.3));
+    assert_eq!(1, world.requests::<calls::ItemsGive>().len());
+    world.send(
+        &mut plugin,
+        Event::StatusTextReceived(
+            "You must unsummon your pet before you can transfer this item!".to_owned(),
+        ),
+    );
+    world.set_reply::<calls::ItemsState>(&ItemState {
+        is_available: true,
+        last_inventory_completion: InventoryCompletion {
+            revision: 1,
+            kind: InventoryCommandKind::Give,
+            source_id: 0x8000_0010,
+            weenie_error: 0x0426,
+        },
+        ..ItemState::default()
+    });
+    world.ticks(&mut plugin, ticks_for(0.3));
+    assert_eq!(1, world.requests::<calls::ItemsGive>().len());
+
+    world.command(&mut plugin, "ub", "give Golem Essence to Mule");
+    world.ticks(&mut plugin, ticks_for(0.3));
+    assert_eq!(2, world.requests::<calls::ItemsGive>().len());
+}
