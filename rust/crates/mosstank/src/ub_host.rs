@@ -24,6 +24,10 @@ impl UbHost for HostAutomation<'_, '_> {
         self.host.chat_remove_interceptor(handle)
     }
 
+    fn chat_tell_object(&mut self, object_id: u32, text: &str) -> bool {
+        self.host.chat_tell_object(object_id, text)
+    }
+
     fn face_heading(&mut self, heading_degrees: f32) -> NavigationStatus {
         self.host.face_heading(heading_degrees)
     }

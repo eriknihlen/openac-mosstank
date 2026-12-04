@@ -36,6 +36,10 @@ pub trait UbHost: MetaHost {
     fn chat_add_interceptor(&mut self) -> Result<u32, String>;
     /// Removes one.
     fn chat_remove_interceptor(&mut self, handle: u32) -> bool;
+    /// Speaks `text` to one object by its id, as the chat window does to a
+    /// listener picked in the world: it reaches a non-player character,
+    /// which a tell by name cannot. False when nothing was sent.
+    fn chat_tell_object(&mut self, object_id: u32, text: &str) -> bool;
 
     // ---- navigation ----
 

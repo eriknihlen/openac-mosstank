@@ -47,6 +47,10 @@ pub struct FakeUbHost {
     pub interceptors: Vec<u32>,
     /// How many were removed.
     pub interceptors_removed: usize,
+    /// Every tell to an object by its id: object and text.
+    pub tells: Vec<(u32, String)>,
+    /// What a tell to an object answers.
+    pub tell_result: bool,
     next_interceptor: u32,
     /// Every heading the client was asked to face.
     pub faced_headings: Vec<f32>,
@@ -186,6 +190,8 @@ impl FakeUbHost {
             refuse_submits: false,
             interceptors: Vec::new(),
             interceptors_removed: 0,
+            tells: Vec::new(),
+            tell_result: true,
             next_interceptor: 1,
             faced_headings: Vec::new(),
             face_status: NavigationStatus::Accepted,
@@ -568,6 +574,11 @@ impl UbHost for FakeUbHost {
             self.interceptors_removed += 1;
         }
         removed
+    }
+
+    fn chat_tell_object(&mut self, object_id: u32, text: &str) -> bool {
+        self.tells.push((object_id, text.to_owned()));
+        self.tell_result
     }
 
     fn face_heading(&mut self, heading_degrees: f32) -> NavigationStatus {

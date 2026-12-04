@@ -954,6 +954,14 @@ fn add_behaviour_tools(rows: &mut Vec<UbSettingDefinition>) {
         3,
     ));
 
+    // The spell professors (`/ub professor`; UtilityBelt's tool is named
+    // Spells), in its own words.
+    rows.push(whole(
+        "Spells.Timeout",
+        "Spell Professors timeout in seconds.",
+        600,
+    ));
+
     rows.push(switch_in(
         "Networking.ReceiveCommands",
         "Receive broadcast commands from trusted local clients in the same world.",

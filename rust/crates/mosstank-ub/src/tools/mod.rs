@@ -16,6 +16,8 @@
 //!   corpse, the key looter and `/ub keyloot` (UtilityBelt's `Looter`).
 //! - [`item_info`]: the description of what is selected (UtilityBelt's
 //!   `ItemInfo`).
+//! - [`professor`]: `/ub professor`, learning spells from a spell
+//!   professor (UtilityBelt's `Professors`).
 //!
 //! [`UbTools`] holds the ones a command reaches; the commands
 //! ([`crate::commands::UbCommands`]) own it, and the plugin drives each
@@ -29,6 +31,7 @@ pub mod item_info;
 pub mod looter;
 pub mod nametags;
 pub mod pack;
+pub mod professor;
 pub mod stack_cram;
 pub mod tinker;
 pub mod tinker_page;
@@ -46,6 +49,7 @@ use item_info::ItemInfoController;
 use looter::ChestLooter;
 use nametags::{CatalogNametagSettings, NametagController};
 use pack::InventoryPacker;
+use professor::ProfessorController;
 use stack_cram::StackCramCommandRun;
 use tinker_page::TinkerPage;
 use xp::ExperienceSpendController;
@@ -115,6 +119,8 @@ pub struct UbTools {
     pub looter: ChestLooter,
     /// The description of what is selected.
     pub item_info: ItemInfoController,
+    /// `/ub professor`.
+    pub professor: ProfessorController,
 }
 
 impl UbTools {
@@ -182,12 +188,14 @@ impl UbTools {
     /// experience spender (it refuses to run while the macro is on),
     /// `/ub clearbugged` (it only asks for descriptions) and the looter (the
     /// reference's holds the macro's slots instead, while it loots the own
-    /// corpse), then the description of what is selected.
+    /// corpse), then the description of what is selected and the spell
+    /// professors (it only speaks to them; UtilityBelt takes no lock).
     pub fn tick_after_prologue(&mut self, call: &mut UbCall<'_>, elapsed_seconds: f64) {
         self.xp.tick(call, elapsed_seconds);
         self.tick_clear_bugged(call, elapsed_seconds);
         self.looter.tick(call, elapsed_seconds);
         self.item_info.tick(call, elapsed_seconds);
+        self.professor.tick(call, elapsed_seconds);
     }
 
     /// The tool running now, named by the command that starts it, or none:
@@ -231,6 +239,7 @@ impl UbTools {
         self.xp.reset();
         self.looter.reset(call);
         self.item_info.reset();
+        self.professor.reset();
     }
 }
 

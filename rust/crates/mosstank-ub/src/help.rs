@@ -641,6 +641,25 @@ pub static ENTRIES: &[UbCommandUsage] = &[
         }],
     },
     UbCommandUsage {
+        name: "professor",
+        usage: "/ub professor <creature|item|life|war|void> <level>",
+        summary: "Attempts to talk to a nearby spell professor to learn a certain school/level of spells",
+        examples: &[
+            UbCommandExample {
+                command: "/ub professor creature 1",
+                description: "Attempts to learn level 1 creature spells",
+            },
+            UbCommandExample {
+                command: "/ub professor void 7",
+                description: "Attempts to learn level 7 void spells",
+            },
+            UbCommandExample {
+                command: "/ub professor cancel",
+                description: "Cancels all current attempts to use spell professors",
+            },
+        ],
+    },
+    UbCommandUsage {
         name: "propertydump",
         usage: "/ub propertydump",
         summary: "Prints information for the currently selected object.",

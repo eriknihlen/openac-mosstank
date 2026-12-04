@@ -412,6 +412,7 @@ impl UbCommands {
             "tinkcalc" => self.tools.tinker.print_calculation(call),
             "clearbugged" => self.tools.start_clear_bugged(call),
             "keyloot" => self.tools.looter.keyloot_command(call, &arguments),
+            "professor" => self.tools.professor.command(call, &arguments),
             _ => {
                 // The flagged verbs (jumpsw, igp, usepi, ...) are matched by
                 // name and flag set rather than spelled out.
@@ -809,6 +810,8 @@ impl UbCommands {
             .tinker
             .manager_mut()
             .on_confirmation(call, confirmation);
+        // A spell professor's offer is taken while `/ub professor` runs.
+        self.tools.professor.on_confirmation(call, confirmation);
     }
 
     /// The session ended: a line scheduled before it must not arrive after
