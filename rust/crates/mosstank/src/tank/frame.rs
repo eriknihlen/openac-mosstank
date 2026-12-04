@@ -86,6 +86,7 @@ impl Tank {
             cx.core.automation_was_available = true;
             cx.handle_session_started();
         }
+        cx.core.tick_experience(cx.client);
         cx.update_peer_subscriptions();
         // The Mag features' cheap work (their work a tick's worth at a time
         // waits for the end of a tick MossTank's own work left light:

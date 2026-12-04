@@ -1,6 +1,6 @@
 //! The main window's frame (title, tabs, debug-log and remote buttons), the
-//! Options and Vitals pages, the compact remote and the action history
-//! window.
+//! Options and Vitals pages, the compact remote, the action history
+//! window and the experience meters' window.
 
 use ac_plugin_abi::ui::UiValue;
 use mosstank_buffs::recharge_controller::IDLE_STATUS;
@@ -174,6 +174,17 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
             cx.core.session.history.borrow().history.first_index(),
         )
         .unwrap_or(i32::MAX)),
+
+        // The experience meters' window.
+        "ExperienceVisible" => b(cx.core.session.experience_visible),
+        "ExperienceEarned" => t(cx.core.experience_value(0)),
+        "LuminanceEarned" => t(cx.core.experience_value(1)),
+        "ExperiencePerHour" => t(cx.core.experience_value(2)),
+        "LuminancePerHour" => t(cx.core.experience_value(3)),
+        "ExperiencePerHourFiveMinutes" => t(cx.core.experience_value(4)),
+        "LuminancePerHourFiveMinutes" => t(cx.core.experience_value(5)),
+        "ExperienceRunTime" => t(cx.core.experience_value(6)),
+        "LevelEta" => t(cx.core.experience_value(7)),
         _ => None,
     }
 }
@@ -250,6 +261,12 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         "ShowActionHistory" => cx.core.session.action_history_visible = true,
         "HideActionHistory" => cx.core.session.action_history_visible = false,
         "ClearActionHistory" => cx.core.session.history.borrow_mut().history.clear(),
+        "ShowExperience" => cx.core.session.experience_visible = true,
+        "HideExperience" => cx.core.session.experience_visible = false,
+        "ResetExperience" => cx.core.reset_experience(cx.client),
+        "ReportExperience" => cx.core.say_experience_report(cx.client, None),
+        "ReportExperienceAllegiance" => cx.core.say_experience_report(cx.client, Some("/a")),
+        "ReportExperienceFellowship" => cx.core.say_experience_report(cx.client, Some("/f")),
 
         "ForceBuff" => cx.core.force_buff(cx.client),
         "CancelForceBuff" => cx.core.cancel_force_buff(cx.client),

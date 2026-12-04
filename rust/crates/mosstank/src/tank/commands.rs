@@ -36,7 +36,7 @@ pub(crate) const UNKNOWN_VTANK_COMMAND: &str = "Unknown /vt command. Use /vt hel
 
 /// The macro's verb lists (`VtankHelp`).
 const VTANK_HELP: [&str; 4] = [
-    "MossTank /vt \u{2014} profiles: settings nav navaf loot meta metaaf opt team testitem propertydump addnavpt refresh getdb gamedb compshud addnavjump addnavcheckpoint",
+    "MossTank /vt \u{2014} profiles: settings nav navaf loot meta metaaf opt team testitem propertydump addnavpt refresh getdb gamedb compshud xpmeter addnavjump addnavcheckpoint",
     "MossTank /vt \u{2014} actions: start stop forcebuff cancelforcebuff setmetastate fakedeath deathrestore deletemonster reverseroute reverseroutequery equipitemsfor mexec metainterval nextwp prevwp echo tapjump jump setattackbar",
     "MossTank /vt \u{2014} game info: dumpspells dumpspecies dumpmats dumpskills",
     "MossTank /vt \u{2014} debug: log testmonster lockdump dumptracker clearlocks clearbusy listmonstervariables dumpmetavars listmetafunctions metafunchelp fakeimp pscount testspell testpet",
@@ -156,6 +156,7 @@ pub(crate) fn execute_vtank(cx: &mut TankCx<'_>, input: &str) {
         "gamedb" => cx.core.game_db_command(cx.client, &arguments),
         "debuglog" => cx.debug_log_command(&arguments),
         "compshud" => cx.component_hud_command(&arguments),
+        "xpmeter" => cx.core.experience_command(cx.client, &arguments),
         "log" => log_command(cx, &arguments),
         "lockdump" => {
             let automation = cx.client.rules();

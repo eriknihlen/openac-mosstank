@@ -147,6 +147,8 @@
             checked="{AdvancedOptionsVisible}" onclick="{ToggleAdvancedOptionsVisible}" />
     <toggle x="673" y="148" w="175" h="20" text="Run Macro"
             checked="{CombatMacroRunning}" onclick="{ToggleCombat}" />
+    <button x="860" y="138" w="104" h="24" text="Experience" onclick="{ShowExperience}"
+            tooltip="Show the experience and luminance meters" anchor="right top" />
     <button x="860" y="166" w="104" h="24" text="History" onclick="{ShowActionHistory}"
             tooltip="Show current and past macro actions" anchor="right top" />
     <field x="673" y="170" w="175" h="18" text="{CombatStatus}" color="theme:muted|#FFC7B98F"

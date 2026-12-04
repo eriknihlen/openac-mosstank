@@ -105,6 +105,10 @@ pub trait SessionClient {
     fn clock(&mut self) -> ac_plugin_abi::host::Clock;
     /// The plugin's session settings (autostart reads them).
     fn session_settings(&mut self) -> Vec<(String, String)>;
+    /// The character's experience and luminance as the client counts
+    /// them, with what the next level still needs on the game's level
+    /// table; none before the character is described or out of the world.
+    fn character_experience(&mut self) -> Option<ac_plugin_abi::character::CharacterExperience>;
     /// How each kind of UB line is shown, from the UB settings (the four
     /// kinds in `UbLineKind` order).
     fn set_ub_displays(&mut self, displays: [mosstank_meta::host::UbDisplay; 4]);
@@ -191,6 +195,10 @@ impl SessionClient for crate::automation::HostAutomation<'_, '_> {
 
     fn session_settings(&mut self) -> Vec<(String, String)> {
         self.service().settings()
+    }
+
+    fn character_experience(&mut self) -> Option<ac_plugin_abi::character::CharacterExperience> {
+        self.reader().experience()
     }
 
     fn set_ub_displays(&mut self, displays: [mosstank_meta::host::UbDisplay; 4]) {
