@@ -258,6 +258,38 @@ fn the_tell_is_said_in_the_debug_output_while_debug_is_on() {
     );
 }
 
+/// A tell the client did not send is not said to have gone; it is tried
+/// again 15 seconds later, and the request's clock runs on regardless.
+#[test]
+fn a_tell_the_client_did_not_send_is_not_claimed_and_is_tried_again() {
+    let mut rig = rig();
+    rig.host.tell_result = false;
+    rig.ub("opt set Plugin.Debug true");
+    rig.ub("opt set Spells.Timeout 30");
+    rig.clear_messages();
+    rig.ub("professor creature 1");
+    assert_eq!(vec![tell(CREATURE, "level 1")], tells(&rig));
+    assert_eq!(
+        vec![
+            "[UB] Could not send tell to 80001234, level 1.  Will try again in 15 seconds. `/ub professor cancel` to cancel"
+        ],
+        rig.messages()
+    );
+    frame(&mut rig, 15.0);
+    assert_eq!(1, tells(&rig).len());
+    frame(&mut rig, 0.1);
+    assert_eq!(2, tells(&rig).len());
+    rig.clear_messages();
+    frame(&mut rig, 15.0);
+    assert_eq!(
+        vec![
+            "[UB] Error: Spells: Professor command timed out",
+            "[UB] Spells: Finished"
+        ],
+        rig.messages()
+    );
+}
+
 #[test]
 fn a_second_command_waits_behind_the_first() {
     let mut rig = rig();
@@ -325,12 +357,21 @@ fn an_answer_in_another_class_or_from_before_the_start_ends_nothing() {
     let mut rig = rig();
     professor_says(&mut rig, "I'm afraid you're lacking in funds.");
     rig.ub("professor creature 1");
-    // The words, but not as a tell; and the hand-over, but as a tell.
+    // The words, but not as a tell; and a line that reads as the
+    // hand-over, but in the tell class.
     server_says(
         &mut rig,
         "Professor of Creature Magic tells you, \"I'm afraid you're lacking in funds.\"",
     );
-    professor_says(&mut rig, "You hand over 10,000 of your Pyreals.");
+    rig.host.meta.add_chat(ChatLine {
+        kind: 3,
+        log_text_type: 3,
+        sender: CREATURE_NAME.to_owned(),
+        sender_id: CREATURE,
+        text: "You hand over 10,000 of your Pyreals.".to_owned(),
+        display_text: "You hand over 10,000 of your Pyreals.".to_owned(),
+        ..ChatLine::default()
+    });
     frame(&mut rig, 0.1);
     assert!(running(&rig));
     assert!(rig.messages().is_empty(), "{:?}", rig.messages());

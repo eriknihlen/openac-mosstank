@@ -219,12 +219,22 @@ impl ProfessorController {
             let Some(request) = self.current.clone() else {
                 return;
             };
-            call.host
-                .chat_tell_object(request.object_id, &request.command);
-            call.write_ub_debug(&format!(
-                "Sending tell to {:08X}, {}.  Will try again in 15 seconds if no response. `/ub professor cancel` to cancel",
-                request.object_id, request.command
-            ));
+            // A tell the client did not send is tried again on the same
+            // 15-second beat; only the debug line says which it was.
+            if call
+                .host
+                .chat_tell_object(request.object_id, &request.command)
+            {
+                call.write_ub_debug(&format!(
+                    "Sending tell to {:08X}, {}.  Will try again in 15 seconds if no response. `/ub professor cancel` to cancel",
+                    request.object_id, request.command
+                ));
+            } else {
+                call.write_ub_debug(&format!(
+                    "Could not send tell to {:08X}, {}.  Will try again in 15 seconds. `/ub professor cancel` to cancel",
+                    request.object_id, request.command
+                ));
+            }
         }
     }
 
@@ -232,14 +242,18 @@ impl ProfessorController {
     /// the request under way. Once the queue runs out the tool stops
     /// listening, so the rest of the batch is not read.
     fn observe_chat(&mut self, call: &mut UbCall<'_>) {
-        let (own_id, own_name) = call
-            .host
-            .character()
-            .map(|character| (character.id, character.name))
-            .unwrap_or_default();
+        // Who the character is, read once a batch and only for a batch
+        // that has lines in it.
+        let mut own: Option<(u32, String)> = None;
         for message in call.host.chat_captured(self.chat_sequence) {
             self.chat_sequence = self.chat_sequence.max(message.sequence);
-            let line = compose_line(&message, own_id, &own_name);
+            let (own_id, own_name) = own.get_or_insert_with(|| {
+                call.host
+                    .character()
+                    .map(|character| (character.id, character.name))
+                    .unwrap_or_default()
+            });
+            let line = compose_line(&message, *own_id, own_name);
             let answered = match message.log_text_type {
                 TELL_LOG_TEXT_TYPE => line.contains(LACKING_FUNDS) || line.contains(NOT_SKILLED),
                 BROADCAST_LOG_TEXT_TYPE => line.starts_with(HAND_OVER),
