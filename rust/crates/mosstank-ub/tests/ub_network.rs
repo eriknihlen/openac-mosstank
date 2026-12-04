@@ -90,6 +90,25 @@ fn a_broadcast_names_every_client_it_reaches() {
     );
 }
 
+/// A character another computer's client handed in (marked remote) is in
+/// the peer list, but the broadcast reaches only the clients on this
+/// computer, so it is not named (issue #51).
+#[test]
+fn a_broadcast_does_not_name_a_client_on_another_computer() {
+    let mut rig = network_rig();
+    let mut remote = net_client(4, "Elsewhere", &[]);
+    remote.is_remote = true;
+    rig.host.meta.peers = vec![net_client(2, "Horan", &[]), remote];
+    rig.ub("bc 250 /say hello");
+    assert_eq!(
+        vec![
+            "[UB] Broadcasting command to all clients: \"/say hello\" with delay inbetween of 250ms",
+            "[UB] Sending Horan: \"/say hello\" with delay inbetween of 250ms",
+        ],
+        rig.messages()
+    );
+}
+
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.UbNetwork.cs :: TheSenderRunsItsOwnBroadcastLocally
 #[test]
 fn the_sender_runs_its_own_broadcast_locally() {

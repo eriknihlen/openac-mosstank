@@ -686,7 +686,11 @@ impl UbCommands {
             call.write_ub_error("Unable to broadcast command to the other clients.");
             return;
         }
+        // The client delivers the line to the clients on this computer only;
+        // a character imported from another computer (remote) is in the
+        // peer list but never gets it, so it is not named.
         let mut clients = call.host.peer_clients();
+        clients.retain(|client| !client.is_remote);
         clients.sort_by_key(|client| client.client_id);
         for client in clients {
             call.write_ub(&format!(
