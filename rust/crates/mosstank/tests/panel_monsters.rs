@@ -5,7 +5,7 @@ mod common;
 
 use ac_plugin_abi::calls;
 use ac_plugin_abi::combat::CombatTarget;
-use ac_plugin_abi::world::{ObjectClass, WorldObject};
+use ac_plugin_abi::world::{ItemProperties, ObjectClass, WorldObject};
 use common::automation::FakeAutomation;
 use common::{World, item};
 use mosstank::MossTank;
@@ -400,6 +400,62 @@ fn the_weapon_column_cycles_the_items_an_imported_profile_lists_by_id() {
     assert_eq!(cell(&mut world, p, "MonsterWeaponColumn", 0), "<AUTO>");
     world.act_int(p, "CycleMonsterOffhandAt", 0);
     assert_eq!(cell(&mut world, p, "MonsterOffhandColumn", 0), "Fire Sword");
+}
+
+/// Two staffs the game names alike ("Fire Staff") read in the Weapon and
+/// Offhand cells as the Items page shows them, with their material in
+/// front, so the player can tell which one a rule uses (issue #50).
+/// Mutation: show the rule's stored name, and both cells read "Fire Staff".
+#[test]
+fn the_weapon_cells_name_an_item_with_its_material_as_the_items_page_does() {
+    const IVORY: i32 = 51;
+    const GOLD: i32 = 60;
+    let mut automation = FakeAutomation::default();
+    "Rule Maker".clone_into(&mut automation.name);
+    automation.item_entries = vec![
+        item(10, "Fire Staff", 0x8000),
+        item(11, "Fire Staff", 0x8000),
+    ];
+    for (object_id, material) in [(10, IVORY), (11, GOLD)] {
+        automation.properties.insert(
+            object_id,
+            ItemProperties {
+                ints: vec![(131, material)],
+                ..ItemProperties::default()
+            },
+        );
+    }
+    let mut world = World::with_automation(automation);
+    let mut plugin = world.enable();
+    let p = &mut plugin;
+    for object_id in [10, 11] {
+        world.select_object(object_id);
+        world.act(p, "AddSelectedItem");
+    }
+    assert_eq!(
+        world.ui_list(p, "ItemRows"),
+        ["Ivory Fire Staff (NO BUFFS)", "Gold Fire Staff (NO BUFFS)"]
+    );
+
+    world.act_int(p, "CycleMonsterWeaponAt", 0);
+    assert_eq!(
+        cell(&mut world, p, "MonsterWeaponColumn", 0),
+        "Ivory Fire Staff"
+    );
+    world.act_int(p, "CycleMonsterWeaponAt", 0);
+    assert_eq!(
+        cell(&mut world, p, "MonsterWeaponColumn", 0),
+        "Gold Fire Staff"
+    );
+    world.act_int(p, "CycleMonsterOffhandAt", 0);
+    assert_eq!(
+        cell(&mut world, p, "MonsterOffhandColumn", 0),
+        "Ivory Fire Staff"
+    );
+    assert_eq!(
+        world.ui_text(p, "MonsterEquipmentText"),
+        "Weapon Gold Fire Staff   Offhand Ivory Fire Staff"
+    );
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.cs :: AMonsterWeaponCellNamingAnUnlistedItemReadsInvalid

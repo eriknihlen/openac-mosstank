@@ -96,6 +96,10 @@ pub(crate) struct ItemRows {
     pub(crate) rows: Vec<String>,
     /// Each row's name alone.
     pub(crate) names: Vec<String>,
+    /// Each row's name as the page shows it (its material in front),
+    /// without the " (NO BUFFS)" mark; none for an item the character does
+    /// not hold.
+    pub(crate) held_names: Vec<Option<String>>,
     /// Each row's name colour.
     pub(crate) name_colors: Vec<u32>,
     /// Each row's item; none for an item the profile lists by name alone.
@@ -113,6 +117,7 @@ pub(crate) struct ItemRows {
 struct ItemPage {
     rows: Vec<String>,
     names: Vec<String>,
+    held_names: Vec<Option<String>>,
     colors: Vec<u32>,
     object_ids: Vec<Option<u32>>,
     hands: Vec<String>,
@@ -445,6 +450,7 @@ impl TankCx<'_> {
         panel.items = ItemRows {
             rows: page.rows,
             names: page.names,
+            held_names: page.held_names,
             name_colors: page.colors,
             object_ids: page.object_ids,
             hands: page.hands,
@@ -473,6 +479,7 @@ impl TankCx<'_> {
                 continue;
             }
             listed.push(object_id);
+            let held = owned.iter().any(|item| item.object_id == object_id);
             let (name, shown, show_hands) = match self.known_item(owned, object_id) {
                 Some((name, valid_locations)) => {
                     self.core
@@ -504,6 +511,7 @@ impl TankCx<'_> {
                 .iter()
                 .find(|row| row.is_profiled_item_row() && row.object_id == Some(object_id))
                 .is_some_and(|row| row.spell_id == Some(u32::MAX));
+            page.held_names.push(held.then(|| shown.clone()));
             page.rows.push(if no_buffs {
                 format!("{shown} (NO BUFFS)")
             } else {
@@ -531,6 +539,7 @@ impl TankCx<'_> {
             for name in names {
                 page.rows.push(name.clone());
                 page.names.push(name);
+                page.held_names.push(None);
                 page.colors.push(ITEM_NAME_COLOR);
                 page.object_ids.push(None);
                 page.hands.push(String::new());
