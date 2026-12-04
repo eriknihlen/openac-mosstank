@@ -213,9 +213,10 @@ impl ExperienceMeter {
     }
 
     /// How long the next level takes at the rate since the reset: a clock
-    /// line, "never" with no experience coming in, `---` before the meters
-    /// start or while a level already earned waits for the server, or "no
-    /// next level" at the top of the level table.
+    /// line, "never" when a minute or more has brought no experience, `---`
+    /// before the meters start, before there is a rate to judge by, or while
+    /// a level already earned waits for the server, or "no next level" at
+    /// the top of the level table.
     #[must_use]
     pub fn level_eta(&self, rates: &ExperienceRates) -> String {
         // Before a start, the character last read may be gone.
@@ -229,7 +230,13 @@ impl ExperienceMeter {
             return "---".to_owned();
         }
         if rates.experience_per_hour <= 0.0 {
-            return "never".to_owned();
+            // No experience yet: "never" only once a minute has gone by
+            // with none, before that there is no rate to judge by.
+            return if rates.elapsed_ms < SAMPLE_INTERVAL_MS {
+                "---".to_owned()
+            } else {
+                "never".to_owned()
+            };
         }
         #[allow(clippy::cast_precision_loss)]
         let needed = needed as f64;
@@ -530,6 +537,22 @@ mod tests {
         assert_eq!(meter.rows(3_600_000)[7].1, "01:00:00");
         meter.restart();
         assert_eq!(meter.rows(3_700_000)[7].1, "---");
+    }
+
+    #[test]
+    fn the_eta_waits_for_a_rate_to_judge_by() {
+        let mut meter = ExperienceMeter::default();
+        meter.tick(0, reading(5, 0, 1));
+        // Just started: no time has passed, so there is no rate yet.
+        assert_eq!(meter.rows(0)[7].1, "---");
+        // Half a minute with no experience is not yet "never".
+        meter.tick(30_000, reading(5, 0, 1));
+        assert_eq!(meter.rows(30_000)[7].1, "---");
+        // Experience coming in gives a time at once.
+        let mut quick = ExperienceMeter::default();
+        quick.tick(0, toward(0, 0, 1, Some(1_000)));
+        quick.tick(30_000, toward(500, 0, 1, Some(500)));
+        assert_eq!(quick.rows(30_000)[7].1, "00:00:30");
     }
 
     #[test]

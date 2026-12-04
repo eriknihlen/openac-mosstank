@@ -183,11 +183,15 @@ fn reset_starts_over_from_now() {
     world.act(&mut plugin, "ResetExperience");
     assert_eq!(world.ui_text(&mut plugin, "ExperienceEarned"), "0");
     assert_eq!(world.ui_text(&mut plugin, "ExperienceRunTime"), "00:00:00");
-    assert_eq!(world.ui_text(&mut plugin, "LevelEta"), "never");
+    // No time since the reset: no rate to judge the next level by yet.
+    assert_eq!(world.ui_text(&mut plugin, "LevelEta"), "---");
 
     show(&mut world, 1_150_000, 500, 100);
     wait(&mut world, &mut plugin, 10);
     assert_eq!(world.ui_text(&mut plugin, "ExperienceEarned"), "50,000");
+    // 50,000 XP in 10 seconds is 18,000,000 XP/h; 4,850,000 XP more takes
+    // 970 seconds.
+    assert_eq!(world.ui_text(&mut plugin, "LevelEta"), "00:16:10");
 }
 
 #[test]
