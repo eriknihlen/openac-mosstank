@@ -5,9 +5,10 @@
 //! How it counts: the meter starts over at each
 //! login and at a reset; it reads the character's total experience and
 //! available luminance as they are now. Once a minute from the reset it
-//! records both in a ring of six, so the five-minute rate is twelve times
-//! the difference between the newest record and the one five minutes
-//! before it, shown once the ring has gone round. What the next level
+//! records both in a ring of six, so the five-minute rate is the difference
+//! between the newest record and the one five records before it over the
+//! time between them (five minutes, unless minutes went by with no reading),
+//! shown once the ring has gone round. What the next level
 //! still needs is the client's own count, on the game's level table.
 //!
 //! The lines are MossTank's own words. Nothing here calls the client: the
@@ -74,6 +75,14 @@ pub struct ExperienceRates {
     pub luminance_per_hour_5min: Option<f64>,
 }
 
+/// One minute's record: when it was taken, total experience, luminance.
+#[derive(Debug, Clone, Copy)]
+struct Record {
+    at_ms: u64,
+    experience: i64,
+    luminance: i64,
+}
+
 /// The meters.
 #[derive(Debug, Clone, Default)]
 pub struct ExperienceMeter {
@@ -82,7 +91,7 @@ pub struct ExperienceMeter {
     start_experience: i64,
     start_luminance: i64,
     current: ExperienceReading,
-    ring: [Option<(i64, i64)>; RING],
+    ring: [Option<Record>; RING],
     newest: usize,
     next_sample_ms: u64,
 }
@@ -103,7 +112,7 @@ impl ExperienceMeter {
         self.current = reading;
         self.ring = [None; RING];
         self.newest = 0;
-        self.record();
+        self.record(now_ms);
         self.next_sample_ms = now_ms.saturating_add(SAMPLE_INTERVAL_MS);
     }
 
@@ -127,7 +136,7 @@ impl ExperienceMeter {
         self.current = reading;
         if now_ms >= self.next_sample_ms {
             self.newest = (self.newest + 1) % RING;
-            self.record();
+            self.record(now_ms);
             // The next record is due a whole minute from the reset, not a
             // minute after this one was taken (a read comes a little after
             // its minute, and that lateness would add up); minutes no read
@@ -140,8 +149,12 @@ impl ExperienceMeter {
     }
 
     /// The character as read now, as the newest ring record.
-    fn record(&mut self) {
-        self.ring[self.newest] = Some((self.current.total_experience, self.current.luminance));
+    fn record(&mut self, now_ms: u64) {
+        self.ring[self.newest] = Some(Record {
+            at_ms: now_ms,
+            experience: self.current.total_experience,
+            luminance: self.current.luminance,
+        });
     }
 
     /// The character as last read.
@@ -169,11 +182,16 @@ impl ExperienceMeter {
         let experience = self.current.total_experience - self.start_experience;
         let luminance = self.current.luminance - self.start_luminance;
         let oldest = (self.newest + 1) % RING;
+        // Over the time between the two records, which is more than five
+        // minutes when minutes went by with no reading.
         let five = match (self.ring[self.newest], self.ring[oldest]) {
-            (Some(newest), Some(oldest)) => Some((
-                12.0 * (newest.0 - oldest.0) as f64,
-                12.0 * (newest.1 - oldest.1) as f64,
-            )),
+            (Some(newest), Some(oldest)) if newest.at_ms > oldest.at_ms => {
+                let span_hours = (newest.at_ms - oldest.at_ms) as f64 / MS_PER_HOUR;
+                Some((
+                    (newest.experience - oldest.experience) as f64 / span_hours,
+                    (newest.luminance - oldest.luminance) as f64 / span_hours,
+                ))
+            }
             _ => None,
         };
         ExperienceRates {
@@ -531,6 +549,20 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn minutes_with_no_reading_do_not_inflate_the_five_minute_rate() {
+        // 1,000 XP a minute; the reads stop after minute 5 and come back at
+        // 8:30. The two records the rate is taken over are 7.5 minutes
+        // apart, not five: the rate is still 60,000 XP/h.
+        let mut meter = ExperienceMeter::default();
+        for minute in 0..=5u64 {
+            meter.tick(minute * 60_000, reading(1_000 * minute as i64, 0, 50));
+        }
+        meter.tick(510_000, reading(8_500, 0, 50));
+        let rate = meter.rates(510_000).experience_per_hour_5min.unwrap();
+        assert!((rate - 60_000.0).abs() < 1e-6, "{rate} XP/h");
     }
 
     #[test]
