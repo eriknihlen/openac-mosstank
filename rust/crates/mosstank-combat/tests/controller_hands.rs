@@ -515,6 +515,66 @@ fn caster_selection_ignores_weapon_hand_restrictions() {
     );
 }
 
+/// Issue #49: a rule named after a monster whose name has a hyphen
+/// (`Mu-miyah Lord`) matched nothing, so the default row's "no weapon"
+/// kept the wand in hand instead of the rule's staff.
+#[test]
+fn a_hyphenated_monster_name_rule_equips_its_weapon_over_the_wielded_wand() {
+    const OTHER_WAND: u32 = 0x8000_0B0B;
+    const FIRE_STAFF: u32 = 0x8000_0F1E;
+    let surface = FakeAutomation {
+        combat_snapshot: peaceful(),
+        equipment_items: vec![
+            equipment(OTHER_WAND, "Other Wand", 0)
+                .item_type(0x8000)
+                .equipped(0x0100_0000)
+                .build(),
+            equipment(FIRE_STAFF, "Fire Staff", 0x0010)
+                .item_type(0x8000)
+                .build(),
+        ],
+        ..FakeAutomation::default()
+    };
+    let attack = MonsterRuleActions {
+        flags: MonsterActionFlags::ATTACK,
+        damage_type: MonsterDamageType::Fire,
+        ..MonsterRuleActions::default()
+    };
+    let mut settings = CombatSettings {
+        rules: vec![
+            rule_with(
+                "Mu-miyah Lord",
+                MonsterRuleActions {
+                    weapon_to_use_raw: FIRE_STAFF.cast_signed(),
+                    weapon_object_id: FIRE_STAFF,
+                    ..attack.clone()
+                },
+            ),
+            rule_with(
+                "DEFAULT",
+                MonsterRuleActions {
+                    weapon_to_use_raw: 0,
+                    ..attack
+                },
+            ),
+        ],
+        ..CombatSettings::default()
+    };
+    for id in [OTHER_WAND, FIRE_STAFF] {
+        settings.combat_item_object_ids.insert(id);
+        settings.combat_item_order_ids.push(id);
+    }
+    let mut fight = Fight::new(surface, settings);
+
+    fight.equip_one_step("Mu-miyah Lord");
+
+    assert!(
+        has(&fight.surface.call_log, "Equip:80000F1E"),
+        "{:?}",
+        fight.surface.call_log
+    );
+}
+
 // ---- Peace when idle ----
 
 /// The rule's view of the client: the scheduler's fake host and the
