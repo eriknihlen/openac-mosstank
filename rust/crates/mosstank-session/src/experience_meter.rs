@@ -213,11 +213,15 @@ impl ExperienceMeter {
     }
 
     /// How long the next level takes at the rate since the reset: a clock
-    /// line, "never" with no experience coming in, `---` while a level
-    /// already earned waits for the server, or "no next level" at the top
-    /// of the level table.
+    /// line, "never" with no experience coming in, `---` before the meters
+    /// start or while a level already earned waits for the server, or "no
+    /// next level" at the top of the level table.
     #[must_use]
     pub fn level_eta(&self, rates: &ExperienceRates) -> String {
+        // Before a start, the character last read may be gone.
+        if !self.started {
+            return "---".to_owned();
+        }
         let Some(needed) = self.experience_to_level() else {
             return NO_NEXT_LEVEL.to_owned();
         };
@@ -513,6 +517,19 @@ mod tests {
             );
             check(&meter, minute * 60_000 + 5_000);
         }
+    }
+
+    #[test]
+    fn no_eta_is_shown_before_the_meters_start() {
+        let mut meter = ExperienceMeter::default();
+        assert_eq!(meter.rows(0)[7].1, "---");
+        // A character counted, then gone (logged out, or a reset with no
+        // character to read): nothing of it is shown.
+        meter.tick(0, toward(1_000, 0, 10, Some(500)));
+        meter.tick(3_600_000, toward(1_250, 0, 10, Some(250)));
+        assert_eq!(meter.rows(3_600_000)[7].1, "01:00:00");
+        meter.restart();
+        assert_eq!(meter.rows(3_700_000)[7].1, "---");
     }
 
     #[test]
