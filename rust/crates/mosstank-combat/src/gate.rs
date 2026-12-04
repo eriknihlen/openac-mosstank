@@ -437,6 +437,21 @@ impl CombatModeGate {
                     "Waiting for equipment".clone_into(&mut self.status);
                     return false;
                 }
+                // Worn in another slot (e.g. the off hand): the server refuses
+                // to equip a worn item, so take it off first; a later pass
+                // equips it to the weapon slot.
+                if self
+                    .tracker(automation)
+                    .equipped_ids(automation)
+                    .contains(&primary)
+                {
+                    let character = automation.character().id;
+                    let moved = automation.move_item(primary, character);
+                    self.status = moved
+                        .notice
+                        .unwrap_or_else(|| format!("Removing {name} from its slot"));
+                    return false;
+                }
                 self.log_line(MacroLogChannel::BusyState, &format!("(FCM) equip {name}"));
                 let equip = automation.equip(primary);
                 // Only a started switch is progress.
