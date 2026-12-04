@@ -3,7 +3,8 @@
 //!
 //! Its precedence is VTank's own and not the usual one: from loosest to
 //! tightest, `||`, `&&`, the comparisons, `#` (regex), `-`, `+`, `*`, `/`,
-//! `%`. Digits and operator characters in text must be escaped with `\`.
+//! `%`. Digits and operator characters in text must be escaped with `\`,
+//! except a hyphen between two words, which `-` joins back into one text.
 
 use std::cmp::Ordering;
 use std::sync::Arc;
@@ -288,6 +289,14 @@ fn evaluate_binary(
             }
         }
         TokenKind::Subtract => {
+            // Between two texts the minus is kept as a hyphen, so a bare
+            // name such as `Mu-miyah Lord` names that monster.
+            if lhs.kind == MonsterValueKind::Text && rhs.kind == MonsterValueKind::Text {
+                return Ok(MonsterValue::from_text(&format!(
+                    "{}-{}",
+                    lhs.text, rhs.text
+                )));
+            }
             let a = require_number(&lhs, "-")?;
             let b = require_number(&rhs, "-")?;
             Ok(MonsterValue::from_number(a - b))
@@ -768,6 +777,27 @@ mod tests {
         let expression = MonsterExpression::compile("name==Prototype \\#\\2").unwrap();
         assert!(expression.is_match(&context("Prototype #2", None)).unwrap());
         assert!(MonsterExpression::compile("name==Prototype 2").is_err());
+    }
+
+    #[test]
+    fn a_hyphen_between_words_stays_part_of_the_name() {
+        let bare = MonsterExpression::compile("Mu-miyah Lord").unwrap();
+        assert_eq!(bare.is_match(&context("Mu-miyah Lord", None)), Ok(true));
+        assert_eq!(
+            bare.is_match(&context("Mu-miyah Sentinel", None)),
+            Ok(false)
+        );
+        let compared = MonsterExpression::compile("name==Mu - miyah Lord").unwrap();
+        assert_eq!(compared.is_match(&context("mu-miyah lord", None)), Ok(true));
+        // Numbers still subtract; a number and a text still do not mix.
+        let numbers = MonsterExpression::compile("10-3==7").unwrap();
+        assert_eq!(numbers.is_match(&context(LURKER, None)), Ok(true));
+        assert!(
+            MonsterExpression::compile("name-1")
+                .unwrap()
+                .is_match(&context(LURKER, None))
+                .is_err()
+        );
     }
 
     // Source: tests/AcDream.Plugins.MossTank.Tests/MonsterExpressionTests.cs :: UsesVtankDocumentedNonstandardPrecedence
