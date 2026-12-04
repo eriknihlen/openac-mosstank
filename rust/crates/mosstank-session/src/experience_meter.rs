@@ -98,7 +98,8 @@ impl ExperienceMeter {
         self.current = reading;
         self.ring = [None; RING];
         self.newest = 0;
-        self.record(now_ms);
+        self.record();
+        self.next_sample_ms = now_ms.saturating_add(SAMPLE_INTERVAL_MS);
     }
 
     /// A reset the next reading starts from: the character logged in,
@@ -121,14 +122,21 @@ impl ExperienceMeter {
         self.current = reading;
         if now_ms >= self.next_sample_ms {
             self.newest = (self.newest + 1) % RING;
-            self.record(now_ms);
+            self.record();
+            // The next record is due a whole minute from the reset, not a
+            // minute after this one was taken (a read comes a little after
+            // its minute, and that lateness would add up); minutes no read
+            // came in are passed over.
+            let missed = (now_ms - self.next_sample_ms) / SAMPLE_INTERVAL_MS;
+            self.next_sample_ms = self
+                .next_sample_ms
+                .saturating_add((missed + 1).saturating_mul(SAMPLE_INTERVAL_MS));
         }
     }
 
-    /// The newest ring record, and the minute after it.
-    fn record(&mut self, now_ms: u64) {
+    /// The character as read now, as the newest ring record.
+    fn record(&mut self) {
         self.ring[self.newest] = Some((self.current.total_experience, self.current.luminance));
-        self.next_sample_ms = now_ms.saturating_add(SAMPLE_INTERVAL_MS);
     }
 
     /// The character as last read.
@@ -431,6 +439,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_minute_records_keep_to_the_resets_clock() {
+        // Read a little over once a second, as the shell does, at one XP
+        // a millisecond (3,600,000 XP/h). A record taken late must not push
+        // the next one later: the five minutes stay five minutes.
+        let mut meter = ExperienceMeter::default();
+        let mut now = 0u64;
+        while now <= 30 * 60_000 {
+            meter.tick(now, reading(i64::try_from(now).unwrap(), 0, 50));
+            now += 1_010;
+        }
+        let rate = meter
+            .rates(now)
+            .experience_per_hour_5min
+            .expect("the ring has gone round");
+        let error = (rate - 3_600_000.0).abs() / 3_600_000.0;
+        assert!(error < 0.005, "{rate} XP/h is {:.2}% off", error * 100.0);
     }
 
     #[test]
