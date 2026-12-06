@@ -38,10 +38,10 @@ mosstank = { path = "crates/mosstank" }
 # pinned to a commit. `openac-plugin-compat` is its .NET
 # compatibility kit: number formats, the seeded Random, text decoding, JSON
 # writers, regex.
-openac-plugin = { git = "https://github.com/eriknihlen/OpenAC", rev = "83a7ca33d599b10b0932ec16195ee7617131f39b" }
-openac-plugin-compat = { git = "https://github.com/eriknihlen/OpenAC", rev = "83a7ca33d599b10b0932ec16195ee7617131f39b" }
+openac-plugin = { git = "https://github.com/eriknihlen/OpenAC", rev = "b5fb5d630a922f22e2351e282d76702aa029972f" }
+openac-plugin-compat = { git = "https://github.com/eriknihlen/OpenAC", rev = "b5fb5d630a922f22e2351e282d76702aa029972f" }
 # The plugin ABI types (world positions and the like) without the SDK's host side.
-ac-plugin-abi = { git = "https://github.com/eriknihlen/OpenAC", rev = "83a7ca33d599b10b0932ec16195ee7617131f39b" }
+ac-plugin-abi = { git = "https://github.com/eriknihlen/OpenAC", rev = "b5fb5d630a922f22e2351e282d76702aa029972f" }
 
 thiserror = "2.0"
 # SHA-256 for the recovery copies' and old profiles' names and the global

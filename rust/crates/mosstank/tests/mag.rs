@@ -57,6 +57,7 @@ fn every_enchantment_is_the_clients_every_enchantment_call() {
         family: 5,
         tier: 7,
         seconds_remaining: 3600.0,
+        ..Default::default()
     };
     world.set_reply::<calls::CharacterAllEnchantments>(&vec![buff.clone()]);
     assert_eq!(mag(&mut world, |host| host.all_enchantments()), vec![buff]);
@@ -832,6 +833,7 @@ fn wearing_a_test_ring() -> (World, mosstank::MossTank) {
         family: 5,
         tier: 1,
         seconds_remaining: f64::INFINITY,
+        ..Default::default()
     }]);
     let mut plugin = world.enable();
     world.tick(&mut plugin);

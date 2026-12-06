@@ -129,6 +129,7 @@ impl Surface {
             family,
             tier: 1,
             seconds_remaining: 3000.0,
+            ..Default::default()
         });
     }
 

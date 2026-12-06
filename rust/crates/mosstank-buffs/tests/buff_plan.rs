@@ -80,6 +80,7 @@ fn active(spell_id: u32, family: u32, tier: i32, seconds: f64) -> ActiveEnchantm
         family,
         tier,
         seconds_remaining: seconds,
+        ..Default::default()
     }
 }
 

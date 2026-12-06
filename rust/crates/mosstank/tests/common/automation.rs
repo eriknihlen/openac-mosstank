@@ -350,6 +350,7 @@ pub fn active(spell_id: u32, family: u32, tier: i32, seconds_remaining: f64) -> 
         family,
         tier,
         seconds_remaining,
+        ..Default::default()
     }
 }
 
@@ -650,6 +651,7 @@ impl FakeAutomation {
             family: spell.family,
             tier: spell.tier,
             seconds_remaining: self.enchantment_duration_seconds,
+            ..Default::default()
         });
     }
 }
@@ -1314,6 +1316,7 @@ impl World {
                 family: spell.family,
                 tier: spell.tier,
                 seconds_remaining: 600.0,
+                ..Default::default()
             });
         }
         if error == 0 {

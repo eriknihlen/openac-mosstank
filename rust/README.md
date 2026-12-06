@@ -30,10 +30,11 @@ cargo build --workspace --target wasm32-unknown-unknown --release
 
 The SDK crates (`openac-plugin`, `openac-plugin-compat`, `ac-plugin-abi`)
 come from the OpenAC repository by git, pinned to a commit in
-`Cargo.toml`: OpenAC `main` at 83a7ca33, plugin API 1.15 (a tell to an
-object by its id; 1.11: who changed the selection; 1.10: every enchantment
-on the character, right-aligned list columns), and MossTank needs OpenAC client 0.2.22 or later, the first with plugin
-API 1.15 (older clients refuse the plugin).
+`Cargo.toml`: OpenAC at b5fb5d63, plugin API 1.17 (a world object's pet
+owner; 1.15: a tell to an object by its id; 1.11: who changed the
+selection; 1.10: every enchantment on the character, right-aligned list
+columns), and MossTank needs OpenAC client 0.2.24 or later, the first with
+plugin API 1.17 (older clients refuse the plugin).
 
 `scripts/check.ps1` (or `scripts/check.sh`) runs the full check: formatting,
 clippy, the tests, the WebAssembly build, the module's imports, and the

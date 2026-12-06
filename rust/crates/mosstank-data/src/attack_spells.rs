@@ -620,6 +620,7 @@ mod tests {
             family: 1,
             tier: 1,
             seconds_remaining: 60.0,
+            ..Default::default()
         };
         assert_eq!(
             resolve_magic_damage_mode(MonsterDamageType::Fists, &[]),

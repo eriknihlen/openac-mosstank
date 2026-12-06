@@ -617,6 +617,7 @@ pub fn enchantments(table: &[SpellInfo]) -> Vec<ActiveEnchantment> {
             family: spell.family,
             tier: spell.tier,
             seconds_remaining: 600.0 + index as f64 * 30.0,
+            ..Default::default()
         })
         .collect()
 }

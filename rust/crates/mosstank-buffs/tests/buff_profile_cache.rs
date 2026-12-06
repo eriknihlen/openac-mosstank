@@ -141,6 +141,7 @@ fn enchantment(seconds_remaining: f64) -> ActiveEnchantment {
         family: 1,
         tier: 1,
         seconds_remaining,
+        ..Default::default()
     }
 }
 

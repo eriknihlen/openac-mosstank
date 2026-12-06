@@ -46,6 +46,7 @@ fn enchantment(spell_id: u32, family: u32, seconds_remaining: f64) -> ActiveEnch
         family,
         tier: 1,
         seconds_remaining,
+        ..Default::default()
     }
 }
 

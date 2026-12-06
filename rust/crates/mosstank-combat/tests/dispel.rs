@@ -213,6 +213,7 @@ fn vulnerable() -> Vec<ActiveEnchantment> {
         family: vulnerability(100, 0).family,
         tier: 7,
         seconds_remaining: 120.0,
+        ..Default::default()
     }]
 }
 

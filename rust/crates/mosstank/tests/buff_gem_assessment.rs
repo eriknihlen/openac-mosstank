@@ -64,6 +64,7 @@ fn world_with_an_unappraised_gem(buff_on: bool) -> (World, MossTank) {
             family: GEM_FAMILY,
             tier: 1,
             seconds_remaining: 3000.0,
+            ..Default::default()
         });
     }
     let mut world = World::with_automation(automation);

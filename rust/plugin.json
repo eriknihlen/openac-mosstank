@@ -3,8 +3,8 @@
   "displayName": "MossTank",
   "version": "0.8.9",
   "entry": "mosstank.wasm",
-  "apiVersion": "1.15",
-  "minHostVersion": "0.2.22",
+  "apiVersion": "1.17",
+  "minHostVersion": "0.2.24",
   "permissionsVersion": 1,
   "permissions": [
     { "name": "chat", "note": "Reads chat to follow combat and loot results, and posts its own status lines." },
