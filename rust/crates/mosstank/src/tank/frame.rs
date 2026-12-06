@@ -450,6 +450,8 @@ impl TankCx<'_> {
         // Essences the server refused for another mastery are the gone
         // character's; the next one learns its own.
         self.core.summon_pet.forget_session();
+        // The pets whose kills were the gone character's are forgotten.
+        self.core.loot.forget_own_pets();
     }
 
     /// `HandleSessionStarted`.

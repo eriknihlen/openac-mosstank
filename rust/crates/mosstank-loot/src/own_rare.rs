@@ -81,16 +81,22 @@ impl LootController {
         corpse.is_identified && is_rare(corpse) && self.is_own_kill(host, corpse)
     }
 
-    /// Whether the corpse's description names this character as its killer.
-    /// The local server writes the killer's name without the plus sign an
-    /// admin character carries, so the character's own plus is not part of
-    /// the comparison.
+    /// Whether the corpse's description names this character as its
+    /// killer, or one of this character's pets (a pet's kill is its
+    /// owner's). The local server writes the killer's name without the plus
+    /// sign an admin character carries, so the character's own plus is not
+    /// part of the comparison.
     pub(crate) fn is_own_kill(&self, host: &mut dyn LootHost, corpse: &LootCorpse) -> bool {
         let killer = killer_name(&corpse.long_description);
-        let name = host.character().name;
-        let character = name.trim_start_matches('+');
-        !killer.is_empty()
-            && !character.is_empty()
-            && ordinal::equals_ignore_case(&killer, character)
+        if killer.is_empty() {
+            return false;
+        }
+        let character = host.character();
+        let name = character.name.trim_start_matches('+');
+        if name.is_empty() {
+            return false;
+        }
+        ordinal::equals_ignore_case(&killer, name)
+            || self.is_own_pet_name(host, character.id, &killer)
     }
 }

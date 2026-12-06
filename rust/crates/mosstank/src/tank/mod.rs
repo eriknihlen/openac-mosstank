@@ -1373,6 +1373,12 @@ impl Tank {
                 if changes_item_rows(&cx.core.settings.combat, change) {
                     cx.core.panel.items_stale = true;
                 }
+                // A pet of this character, learned as it appears: its
+                // kills are the character's (the looter's own kills).
+                if let Some(object) = change.current.as_ref().filter(|o| o.pet_owner_id != 0) {
+                    let character_id = cx.client.rules().character().id;
+                    cx.core.loot.observe_object(character_id, object);
+                }
                 cx.with_ub(|commands, call| {
                     commands
                         .tools_mut()

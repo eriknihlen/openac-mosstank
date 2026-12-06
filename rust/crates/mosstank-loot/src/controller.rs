@@ -4,6 +4,7 @@
 //! combining bags, draining donors into stones). The corpse half is in
 //! [`crate::corpse_scan`], this character's own rare in [`crate::own_rare`].
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use ac_plugin_abi::items::{InventoryItem, ItemStatus, LootContext, LootedItem};
@@ -20,6 +21,7 @@ use openac_plugin_compat::number;
 use crate::donors::{DonorStore, ManaDonorJournal};
 use crate::host::{LootHost, status_name};
 use crate::mana::{self, ManaFillOutcome, ManaStoneTransferPlan, TransferChecks};
+use crate::pet_kills::OwnPets;
 use crate::rules::{self, LootDecision, LootRefusal, LootRefusalKind};
 use crate::salvage::{self, SalvageBagCombinePlan};
 use crate::scroll;
@@ -198,6 +200,10 @@ pub struct LootController {
     /// address and length, which change when a profile is loaded or
     /// edited) and the next rule in it.
     pub(crate) pattern_warmup: (usize, usize, usize),
+    /// The names of this character's pets seen this session, whose kills
+    /// are this character's. Learned while a corpse is judged, which reads
+    /// the controller shared, hence the cell.
+    pub(crate) own_pets: RefCell<OwnPets>,
 }
 
 impl std::fmt::Debug for LootController {
@@ -355,6 +361,7 @@ impl LootController {
             since_identify_request: IDENTIFY_REQUEST_INTERVAL_SECONDS,
             mana_donors: ManaDonorJournal::new(),
             pattern_warmup: (0, 0, 0),
+            own_pets: RefCell::new(OwnPets::default()),
         }
     }
 

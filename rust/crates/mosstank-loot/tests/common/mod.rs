@@ -294,6 +294,12 @@ pub struct World {
     pub presented_object_id: u32,
     pub classifier: Option<ClassifierRegistry>,
     pub infos: Vec<String>,
+    /// Objects in the world beside the owned items (creatures, pets).
+    pub creatures: Vec<WorldObject>,
+    /// How often the whole object table was read.
+    pub object_table_reads: usize,
+    /// The character's object id.
+    pub character_id: u32,
 }
 
 impl Default for World {
@@ -346,6 +352,9 @@ impl Default for World {
             presented_object_id: 0,
             classifier: None,
             infos: Vec::new(),
+            creatures: Vec::new(),
+            object_table_reads: 0,
+            character_id: PLAYER,
         }
     }
 }
@@ -467,7 +476,7 @@ impl Automation for World {
 
     fn character(&mut self) -> CharacterInfo {
         CharacterInfo {
-            id: PLAYER,
+            id: self.character_id,
             name: self.name.clone(),
             level: self.character_level,
             main_pack_free_slots: self.main_pack_slots,
@@ -755,6 +764,8 @@ impl LootHost for World {
     }
 
     fn objects(&mut self) -> Vec<WorldObject> {
+        self.object_table_reads += 1;
+        let creatures = self.creatures.iter().cloned();
         self.owned
             .iter()
             .map(|item| WorldObject {
@@ -767,6 +778,7 @@ impl LootHost for World {
                 wielder_id: item.wielder_id,
                 ..WorldObject::default()
             })
+            .chain(creatures)
             .collect()
     }
 

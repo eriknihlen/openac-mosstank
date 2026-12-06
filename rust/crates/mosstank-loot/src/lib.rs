@@ -12,7 +12,8 @@
 //! - [`mana`] and [`donors`]: draining donors into mana stones, and the
 //!   journal that permits it.
 //! - [`host`]: what the looter asks of the client ([`LootHost`]).
-//! - [`controller`], [`corpse_scan`], [`own_rare`]: the looter itself.
+//! - [`controller`], [`corpse_scan`], [`own_rare`], [`pet_kills`]: the
+//!   looter itself.
 //! - [`corpse_approach`]: the walk to a corpse the looter cannot reach.
 //! - [`scroll`]: reading the scrolls it picked up.
 //! - [`classifier`]: the loot classifier other plugins can ask.
@@ -29,6 +30,7 @@ pub mod host;
 pub mod mana;
 pub mod od;
 pub mod own_rare;
+pub mod pet_kills;
 pub mod requirements;
 pub mod rules;
 pub mod salvage;
