@@ -9,10 +9,8 @@
 //! blacklist's time. With the option off everything is as the reference
 //! has it.
 
-use mosstank_dotnet::text::ordinal;
-
 use crate::controller::LootController;
-use crate::corpse_scan::{CORPSE_OPEN_RANGE_METERS, is_rare, killer_name};
+use crate::corpse_scan::{CORPSE_OPEN_RANGE_METERS, is_kill_credited_to, is_rare, killer_name};
 use crate::host::{LootCorpse, LootHost};
 
 /// How far this character's own rare is walked to: the longest corpse
@@ -81,16 +79,11 @@ impl LootController {
         corpse.is_identified && is_rare(corpse) && self.is_own_kill(host, corpse)
     }
 
-    /// Whether the corpse's description names this character as its killer.
-    /// The local server writes the killer's name without the plus sign an
-    /// admin character carries, so the character's own plus is not part of
-    /// the comparison.
+    /// Whether the corpse's description names this character as its killer,
+    /// or a pet of this character's (a pet is named after its owner,
+    /// "<Owner>'s <pet>"). See [`is_kill_credited_to`].
     pub(crate) fn is_own_kill(&self, host: &mut dyn LootHost, corpse: &LootCorpse) -> bool {
         let killer = killer_name(&corpse.long_description);
-        let name = host.character().name;
-        let character = name.trim_start_matches('+');
-        !killer.is_empty()
-            && !character.is_empty()
-            && ordinal::equals_ignore_case(&killer, character)
+        !killer.is_empty() && is_kill_credited_to(&killer, &host.character().name)
     }
 }
