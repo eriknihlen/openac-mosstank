@@ -80,6 +80,13 @@ fn rare_kill_description() -> &'static DotNetRegex {
     )
 }
 
+/// A pet's name, "<Owner>'s <pet>", read on a killer.
+#[cfg(test)]
+fn possessive_killer() -> &'static DotNetRegex {
+    static CELL: OnceLock<DotNetRegex> = OnceLock::new();
+    pattern(&CELL, r"([a-zA-Z\ \-\']*)'s ([^']*)")
+}
+
 fn is_match(regex: &DotNetRegex, text: &str) -> bool {
     regex.is_match(text).unwrap_or(false)
 }
@@ -93,6 +100,34 @@ pub fn killer_name(description: &str) -> String {
     killed_by_at_start(description)
         .map(str::to_owned)
         .unwrap_or_default()
+}
+
+/// The owner a pet killer names. The server names a pet after its owner,
+/// "<Owner>'s <pet>", so a pet's kill reads "Killed by <Owner>'s <pet>.".
+/// The possessive pattern (`([a-zA-Z\ \-\']*)'s ([^']*)`) read by hand on
+/// the killer: the owner is everything before the last "'s "; none when
+/// the killer has no "'s " or names no one before it.
+#[must_use]
+pub fn pet_owner_name(killer: &str) -> Option<&str> {
+    let at = killer.rfind(POSSESSIVE)?;
+    let owner = &killer[..at];
+    (!owner.is_empty()).then_some(owner)
+}
+
+/// Between a pet's owner and the pet's own name.
+const POSSESSIVE: &str = "'s ";
+
+/// Whether a kill by `killer` is `name`'s: `name` killed it, or a pet named
+/// after `name` did. The server writes a killer's name, and so a pet
+/// owner's, without the plus sign an admin character carries, so `name`'s
+/// own plus is not part of the comparison.
+#[must_use]
+pub fn is_kill_credited_to(killer: &str, name: &str) -> bool {
+    let name = name.trim_start_matches('+');
+    !killer.is_empty()
+        && !name.is_empty()
+        && (ordinal::equals_ignore_case(killer, name)
+            || pet_owner_name(killer).is_some_and(|owner| ordinal::equals_ignore_case(owner, name)))
 }
 
 /// A corpse is rare when the host flags it so, or when its description
@@ -487,7 +522,7 @@ impl LootController {
         if let Some(member) = host
             .fellowship_members()
             .into_iter()
-            .find(|member| ordinal::equals_ignore_case(&member.name, &killer))
+            .find(|member| is_kill_credited_to(&killer, &member.name))
             .filter(|member| member.object_id != 0)
         {
             if !self.settings.loot_fellow_corpses {
@@ -837,5 +872,49 @@ mod tests {
             };
             assert_eq!(is_rare(&corpse), regex_rare, "{description:?}");
         }
+    }
+
+    #[test]
+    fn the_pet_owner_read_by_hand_is_what_the_possessive_pattern_finds() {
+        let killers = [
+            "",
+            "Ayla",
+            "O'Brien-Smith",
+            "Ayla's Fire Golem",
+            "Ayla's ",
+            "'s Golem",
+            "Moss Wart's War Magic",
+            "Ayla's Bo's Golem",
+            "Ayla's",
+            "Ayla s Golem",
+            "Mi'kal's Golem",
+            "Ayla's O'Golem",
+        ];
+        for killer in killers {
+            let regex_owner = match possessive_killer().find(killer) {
+                Ok(Some(found)) => Some(found.group_number(1).value.to_owned()),
+                _ => None,
+            }
+            .filter(|owner| !owner.is_empty());
+            assert_eq!(
+                pet_owner_name(killer).map(str::to_owned),
+                regex_owner,
+                "{killer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kill_is_credited_to_the_killer_or_the_owner_its_pet_is_named_after() {
+        assert!(is_kill_credited_to("Ayla", "Ayla"));
+        assert!(is_kill_credited_to("ayla", "+Ayla"));
+        assert!(is_kill_credited_to("Ayla's Fire Golem", "Ayla"));
+        assert!(is_kill_credited_to("Ayla's Fire Golem", "+ayla"));
+        assert!(!is_kill_credited_to("Ayla's Fire Golem", "Bo"));
+        assert!(!is_kill_credited_to("Ayla's Fire Golem", "Ayla's Fire"));
+        assert!(is_kill_credited_to("O'Brien", "O'Brien"));
+        assert!(!is_kill_credited_to("O'Brien", "O"));
+        assert!(!is_kill_credited_to("", "Ayla"));
+        assert!(!is_kill_credited_to("Ayla", "+"));
     }
 }
