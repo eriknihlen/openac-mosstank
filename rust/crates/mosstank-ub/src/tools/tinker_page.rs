@@ -14,7 +14,7 @@ use openac_plugin_compat::number::{self, NumberStyles};
 
 use super::tinker::{
     GRANITE_IRON, TinkerJobManager, TinkerListRow, best_granite_iron, can_be_tinkered,
-    damage_ceiling, salvage_name, usable_salvage,
+    damage_ceiling, salvage_name, shown_name, usable_salvage,
 };
 use crate::catalog::UbCatalog;
 use crate::commands::UbCall;
@@ -140,10 +140,10 @@ impl TinkerPage {
             return;
         }
         self.item_id = item.object_id;
-        self.item_label.clone_from(&item.name);
+        self.item_label = shown_name(&item);
         self.notice = format!(
             "{} has taken {} of {MAXIMUM_ATTEMPTS} tinks.",
-            item.name, item.num_times_tinkered
+            self.item_label, item.num_times_tinkered
         );
 
         let usable = usable_salvage(item.object_class);

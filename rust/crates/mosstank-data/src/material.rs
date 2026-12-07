@@ -149,6 +149,21 @@ pub fn with_material(name: &str, id: i32) -> String {
     }
 }
 
+/// The name UtilityBelt shows for an object (`Util.GetObjectName`): its
+/// material in front of its own name, unless the name already carries the
+/// material anywhere (a gem's material is its name, "Salvaged Iron" names
+/// its own); trimmed either way. A bag the server calls "Salvage (100)"
+/// reads "Iron Salvage (100)".
+#[must_use]
+pub fn object_name(name: &str, id: i32) -> String {
+    match material_name(id) {
+        Some(material) if material != name && !name.contains(material) => {
+            format!("{} {}", material.trim(), name.trim())
+        }
+        _ => name.trim().to_owned(),
+    }
+}
+
 /// The material's name, or the empty string when the id names none.
 #[must_use]
 pub fn name(id: i32) -> &'static str {

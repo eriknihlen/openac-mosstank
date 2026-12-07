@@ -9,7 +9,7 @@ use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::types::ChatLine;
 use ac_plugin_abi::world::{Confirmation, ObjectClass};
 use common::Rig;
-use mosstank_data::material::{self, Material};
+use mosstank_data::material::Material;
 use mosstank_data::tinker as calc;
 use mosstank_ub::catalog::UbCatalog;
 use mosstank_ub::commands::UbCall;
@@ -23,7 +23,9 @@ const WEAPON_TINKERING: u32 = 28;
 fn weapon(id: u32, workmanship: f32, times_tinkered: i32) -> InventoryItem {
     InventoryItem {
         object_id: id,
-        name: "Iron Long Sword".to_owned(),
+        // The name as the server sends it: the client keeps the material
+        // apart, and the game shows "Iron Long Sword".
+        name: "Long Sword".to_owned(),
         container_id: 1,
         stack_size: 1,
         damage_type: 1,
@@ -42,7 +44,9 @@ fn weapon(id: u32, workmanship: f32, times_tinkered: i32) -> InventoryItem {
 fn bag(id: u32, kind: Material, workmanship: f64) -> InventoryItem {
     InventoryItem {
         object_id: id,
-        name: format!("{} Salvage (100)", material::name(kind.id())),
+        // A bag a player salvaged is named "Salvage (100)" by the server;
+        // its material is a property of its own.
+        name: "Salvage (100)".to_owned(),
         container_id: 1,
         stack_size: 1,
         structure: 100,
@@ -935,4 +939,109 @@ fn a_new_plan_mid_run_lets_the_job_in_hand_finish_first() {
         *rig.host.applied.last().unwrap()
     );
     assert!(manager(&mut rig).is_running());
+}
+
+// The lines below are the server's own: it puts the material in front of a
+// bag the client knows as "Salvage (100)" and drops the "(100)", and it
+// takes the material out of an item's name before putting it in front.
+
+/// The line the server sends for a bag of iron on the sword.
+fn server_success(workmanship: &str) -> String {
+    format!(
+        "Acdream successfully applies the Iron Salvage (workmanship {workmanship}) to the Iron Long Sword."
+    )
+}
+
+#[test]
+fn a_six_tink_plan_runs_to_the_end_on_the_servers_own_lines() {
+    let bags = [
+        (0x201, 2.0),
+        (0x202, 3.0),
+        (0x203, 4.0),
+        (0x204, 5.0),
+        (0x205, 6.0),
+        (0x206, 7.0),
+    ];
+    let mut rig = running(&bags, 6);
+    assert_eq!(6, manager(&mut rig).tinker_rows().len());
+
+    for (_, workmanship) in bags {
+        confirm(&mut rig, 7, 5, "You have a 90% chance");
+        post(&mut rig, &server_success(&format!("{workmanship:.2}")));
+        tick(&mut rig, 0.1);
+    }
+
+    let applied: Vec<u32> = rig.host.applied.iter().map(|(bag, _)| *bag).collect();
+    assert_eq!(vec![0x201, 0x202, 0x203, 0x204, 0x205, 0x206], applied);
+    assert!(
+        manager(&mut rig)
+            .tinker_rows()
+            .iter()
+            .all(|row| row.succeeded == Some(true))
+    );
+    assert!(!manager(&mut rig).is_running());
+    assert!(rig.messages().contains(&line("Done tinkering")));
+    assert_eq!(6, rig.host.answered.len());
+}
+
+#[test]
+fn the_list_shows_names_material_first() {
+    let mut rig = running(&[(0x201, 2.0)], 1);
+    assert_eq!(
+        "Iron Long Sword",
+        manager(&mut rig).tinker_rows()[0].item_name
+    );
+    assert_eq!("Iron(2) ", manager(&mut rig).tinker_rows()[0].salvage_name);
+}
+
+#[test]
+fn an_item_whose_own_name_carries_its_material_is_matched_as_the_server_names_it() {
+    let mut gauntlets = weapon(0x100, 4.0, 0);
+    "Iron Gauntlets".clone_into(&mut gauntlets.name);
+    assert_eq!("Iron  Gauntlets", tinker::tinkered_item_name(&gauntlets));
+
+    let mut rig = tinker_rig(500);
+    items(
+        &mut rig,
+        vec![
+            gauntlets,
+            bag(0x201, Material::Iron, 2.0),
+            bag(0x202, Material::Iron, 3.0),
+        ],
+    );
+    populate(&mut rig, 0x100, "Iron", 2, 0.0);
+    start(&mut rig);
+    post(
+        &mut rig,
+        "Acdream successfully applies the Iron Salvage (workmanship 2.00) to the Iron  Gauntlets.",
+    );
+    tick(&mut rig, 0.1);
+
+    assert_eq!(vec![(0x201, 0x100), (0x202, 0x100)], rig.host.applied);
+}
+
+#[test]
+fn a_bag_named_for_its_material_is_matched_as_the_server_names_it() {
+    let mut rig = tinker_rig(500);
+    let mut salvaged = bag(0x201, Material::Iron, 2.0);
+    "Salvaged Iron".clone_into(&mut salvaged.name);
+    assert_eq!("Iron", tinker::salvage_name(&salvaged));
+    items(
+        &mut rig,
+        vec![
+            weapon(0x100, 4.0, 0),
+            salvaged,
+            bag(0x202, Material::Iron, 3.0),
+        ],
+    );
+    populate(&mut rig, 0x100, "Iron", 2, 0.0);
+    start(&mut rig);
+    // The server keeps the bag's own name, less its material, behind it.
+    post(
+        &mut rig,
+        "Acdream successfully applies the Iron Salvaged  (workmanship 2.00) to the Iron Long Sword.",
+    );
+    tick(&mut rig, 0.1);
+
+    assert_eq!(vec![(0x201, 0x100), (0x202, 0x100)], rig.host.applied);
 }

@@ -814,7 +814,7 @@ impl TinkerJobManager {
 
     fn owned_name(&self, object_id: u32) -> String {
         self.try_owned(object_id)
-            .map_or_else(|| object_id.to_string(), |item| item.name.clone())
+            .map_or_else(|| object_id.to_string(), shown_name)
     }
 }
 
@@ -892,7 +892,9 @@ pub fn default_salvage(damage_type: i32) -> i32 {
 }
 
 /// The item's name as the crafting line says it: the material once, in
-/// front.
+/// front, and the material taken out of the item's own name where it was,
+/// leaving its space behind ("Iron  Gauntlets" for "Iron Gauntlets"): the
+/// server builds the line the same way.
 #[must_use]
 pub fn tinkered_item_name(item: &InventoryItem) -> String {
     let material = material::name(item.material_type.cast_signed());
@@ -904,13 +906,20 @@ pub fn tinkered_item_name(item: &InventoryItem) -> String {
     } else {
         item.name.clone()
     };
-    format!("{} {}", material.trim(), bare.trim())
+    format!("{} {bare}", material.trim())
 }
 
-/// The bag's name with the salvage wording stripped off.
+/// The name UtilityBelt shows for an item: material first.
+#[must_use]
+pub fn shown_name(item: &InventoryItem) -> String {
+    material::object_name(&item.name, item.material_type.cast_signed())
+}
+
+/// The bag's name, material first, with the salvage wording stripped off:
+/// the material alone ("Iron") for a bag the server calls "Salvage (100)".
 #[must_use]
 pub fn salvage_name(bag: &InventoryItem) -> String {
-    bag.name
+    shown_name(bag)
         .replace("Salvaged ", "")
         .replace("Salvage ", "")
         .replace("Salvage", "")
@@ -924,7 +933,7 @@ fn row(number: i32, item: &InventoryItem, bag: &InventoryItem, chance: f64) -> T
     TinkerListRow {
         number,
         item_object_id: item.object_id,
-        item_name: item.name.clone(),
+        item_name: shown_name(item),
         salvage_object_id: bag.object_id,
         salvage_name: format!(
             "{}({}) ",
