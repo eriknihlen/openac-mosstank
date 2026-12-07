@@ -5,9 +5,9 @@
 mod common;
 
 use ac_plugin_abi::character::{Skill, Training};
-use ac_plugin_abi::items::InventoryItem;
+use ac_plugin_abi::items::{InventoryItem, ItemStatus};
 use ac_plugin_abi::types::ChatLine;
-use ac_plugin_abi::world::{Confirmation, ObjectClass};
+use ac_plugin_abi::world::{Confirmation, ObjectClass, WorldObject};
 use common::Rig;
 use mosstank_data::material::Material;
 use mosstank_data::tinker as calc;
@@ -76,8 +76,23 @@ fn set_skill(rig: &mut Rig, current: u32) {
     }];
 }
 
+/// The character's items, each appraised already.
 fn items(rig: &mut Rig, items: Vec<InventoryItem>) {
+    rig.host.meta.objects = items
+        .iter()
+        .map(|item| known(item.object_id, true))
+        .collect();
     rig.host.meta.owned_items = items;
+}
+
+/// The client's object, with or without an appraisal in.
+fn known(object_id: u32, has_appraisal_data: bool) -> WorldObject {
+    WorldObject {
+        object_id,
+        is_owned: true,
+        has_appraisal_data,
+        ..WorldObject::default()
+    }
 }
 
 fn post(rig: &mut Rig, text: &str) {
@@ -1044,4 +1059,129 @@ fn a_bag_named_for_its_material_is_matched_as_the_server_names_it() {
     tick(&mut rig, 0.1);
 
     assert_eq!(vec![(0x201, 0x100), (0x202, 0x100)], rig.host.applied);
+}
+
+// How many tinks an item has taken arrives only with its appraisal; the
+// reference appraises the item before it takes it and before it plans.
+
+/// A sword the client has not appraised, which has in fact taken one tink,
+/// with ten iron bags; it is selected.
+fn unappraised_sword_with_one_tink() -> Rig {
+    let mut rig = tinker_rig(5000);
+    let mut owned = vec![panel_weapon(0x100)];
+    owned.extend((0..10).map(|n| bag(0x201 + n, Material::Iron, 2.0 + f64::from(n))));
+    items(&mut rig, owned);
+    rig.host.meta.objects[0].has_appraisal_data = false;
+    rig.host.meta.selection.selected = Some(0x100);
+    rig
+}
+
+/// The sword's appraisal comes in: it has taken one tink.
+fn appraisal_arrives(rig: &mut Rig) {
+    rig.host.meta.objects[0].has_appraisal_data = true;
+    rig.host.meta.owned_items[0].num_times_tinkered = 1;
+}
+
+fn page_tick(rig: &mut Rig, seconds: f64) {
+    page(rig, |page, call| page.tick(call, seconds));
+}
+
+#[test]
+fn an_item_not_yet_appraised_is_appraised_before_it_is_taken() {
+    let mut rig = unappraised_sword_with_one_tink();
+
+    page(&mut rig, TinkerPage::add_selected_item);
+
+    assert_eq!(vec![0x100], rig.host.identified);
+    assert_eq!("[None]", the_tinker_page(&mut rig).item_name());
+    assert!(
+        rig.messages()
+            .contains(&line("new Assessor.Job initialized with 1 items..."))
+    );
+
+    appraisal_arrives(&mut rig);
+    page_tick(&mut rig, 0.1);
+
+    assert_eq!("Iron Long Sword", the_tinker_page(&mut rig).item_name());
+    assert_eq!(
+        "Iron Long Sword has taken 1 of 10 tinks.",
+        the_tinker_page(&mut rig).notice()
+    );
+}
+
+#[test]
+fn a_plan_to_ten_on_an_item_with_one_tink_plans_the_nine_left() {
+    let mut rig = unappraised_sword_with_one_tink();
+    page(&mut rig, |page, call| {
+        page.add_selected_item(call);
+        page.select_salvage("Iron");
+        page.select_max_tinks(call, "10");
+    });
+    appraisal_arrives(&mut rig);
+    page_tick(&mut rig, 0.1);
+
+    page(&mut rig, TinkerPage::populate_tinker_list);
+
+    assert_eq!(
+        vec!["2", "3", "4", "5", "6", "7", "8", "9", "10"],
+        the_tinker_page(&mut rig).tinker_row_numbers()
+    );
+    // Appraised already: asked about once, when it was added.
+    assert_eq!(vec![0x100], rig.host.identified);
+}
+
+#[test]
+fn populate_waits_for_the_appraisal_of_an_item_not_yet_appraised() {
+    let mut rig = unappraised_sword_with_one_tink();
+    rig.host.meta.objects[0].has_appraisal_data = true;
+    page(&mut rig, |page, call| {
+        page.add_selected_item(call);
+        page.select_salvage("Iron");
+        page.select_max_tinks(call, "10");
+    });
+    rig.host.meta.objects[0].has_appraisal_data = false;
+
+    page(&mut rig, TinkerPage::populate_tinker_list);
+
+    assert_eq!(vec![0x100], rig.host.identified);
+    assert!(the_tinker_page(&mut rig).tinker_row_numbers().is_empty());
+
+    appraisal_arrives(&mut rig);
+    page_tick(&mut rig, 0.1);
+
+    assert_eq!(9, the_tinker_page(&mut rig).tinker_row_numbers().len());
+}
+
+#[test]
+fn an_appraisal_the_client_is_too_busy_for_is_asked_again() {
+    let mut rig = unappraised_sword_with_one_tink();
+    rig.host.identify_status = ItemStatus::Busy;
+
+    page(&mut rig, TinkerPage::add_selected_item);
+    page_tick(&mut rig, 0.2);
+    assert_eq!(vec![0x100], rig.host.identified);
+
+    rig.host.identify_status = ItemStatus::Started;
+    page_tick(&mut rig, 0.4);
+    assert_eq!(vec![0x100, 0x100], rig.host.identified);
+
+    appraisal_arrives(&mut rig);
+    page_tick(&mut rig, 0.1);
+    assert_eq!("Iron Long Sword", the_tinker_page(&mut rig).item_name());
+}
+
+#[test]
+fn an_appraisal_that_never_comes_drops_the_step() {
+    let mut rig = unappraised_sword_with_one_tink();
+
+    page(&mut rig, TinkerPage::add_selected_item);
+    page_tick(&mut rig, 10.0);
+
+    assert_eq!(
+        "The item could not be appraised; try again.",
+        the_tinker_page(&mut rig).notice()
+    );
+    appraisal_arrives(&mut rig);
+    page_tick(&mut rig, 0.1);
+    assert_eq!("[None]", the_tinker_page(&mut rig).item_name());
 }
