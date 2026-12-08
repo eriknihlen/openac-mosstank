@@ -220,6 +220,15 @@ impl VtankTable {
         self.column_names.iter().position(|column| column == name)
     }
 
+    /// A new row for this table, every cell empty (written as the tag `0`
+    /// alone), as the reference makes one before filling in its cells.
+    #[must_use]
+    pub fn empty_row(&self) -> VtankRow {
+        VtankRow {
+            cells: vec![VtankCell::tagged("0"); self.column_names.len()],
+        }
+    }
+
     /// Reads a table at the cursor.
     ///
     /// # Errors

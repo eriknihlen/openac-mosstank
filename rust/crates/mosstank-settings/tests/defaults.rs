@@ -181,3 +181,29 @@ fn the_plugin_embeds_no_other_programs_files() {
         ]
     );
 }
+
+/// A missing Settings row reads as VTank's shipped default, so the values
+/// the plugin starts with are those defaults: a fresh start captures every
+/// setting as the default document's row has it.
+#[test]
+fn a_fresh_start_holds_every_settings_default() {
+    let mut seeded = AllSettings::default();
+    profile::apply_seed_database(&defaults::create(), &mut seeded).unwrap();
+    let fresh = AllSettings::default();
+    let render = |cell: Option<mosstank_formats::usd::VtankCell>| {
+        let mut text = String::new();
+        if let Some(cell) = cell {
+            cell.write_to(&mut text);
+        }
+        text
+    };
+    let differing: Vec<String> = options::NAMES
+        .iter()
+        .filter_map(|name| {
+            let want = render(profile::capture(name, &seeded));
+            let have = render(profile::capture(name, &fresh));
+            (want != have).then(|| format!("{name}: start {have:?}, default {want:?}"))
+        })
+        .collect();
+    assert!(differing.is_empty(), "{differing:#?}");
+}

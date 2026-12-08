@@ -705,8 +705,14 @@ fn item_use_specifiers_rewrite_every_row_of_an_item() {
 #[test]
 fn an_option_without_a_settings_row_is_saved_into_a_new_row() {
     let mut settings = AllSettings::default();
-    let mut document = load(&single_setting_usd("EnableLooting", "b", "False"), &mut settings);
-    assert!(settings.inventory.loot.read_unknown_scrolls, "default is on");
+    let mut document = load(
+        &single_setting_usd("EnableLooting", "b", "False"),
+        &mut settings,
+    );
+    assert!(
+        settings.inventory.loot.read_unknown_scrolls,
+        "default is on"
+    );
 
     settings.inventory.loot.read_unknown_scrolls = false;
     settings.combat.maximum_range = 30.0;
@@ -727,4 +733,22 @@ fn an_option_without_a_settings_row_is_saved_into_a_new_row() {
     assert_eq!(row.cells[1], VtankCell::bool(false));
     assert_eq!(row.cells[2], VtankCell::tagged("0"));
     assert_eq!(row.cells[3], VtankCell::tagged("0"));
+}
+
+/// A setting the next profile has no row for reads as its default, as in
+/// VTank, not as the value the previous profile left.
+#[test]
+fn a_setting_the_next_profile_lacks_reads_as_its_default() {
+    let mut settings = AllSettings::default();
+    load(
+        &single_setting_usd("ReadUnknownScrolls", "b", "False"),
+        &mut settings,
+    );
+    assert!(!settings.inventory.loot.read_unknown_scrolls);
+
+    load(
+        &single_setting_usd("EnableLooting", "b", "False"),
+        &mut settings,
+    );
+    assert!(settings.inventory.loot.read_unknown_scrolls);
 }

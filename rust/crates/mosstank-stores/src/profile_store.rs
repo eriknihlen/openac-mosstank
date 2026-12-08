@@ -8,7 +8,7 @@
 
 use mosstank_dotnet::collections::{IgnoreCaseStringSet, OrdinalStringSet};
 use mosstank_dotnet::text::{casing, ordinal};
-use mosstank_formats::usd::{VtankCell, VtankDatabase, VtankRow};
+use mosstank_formats::usd::{VtankCell, VtankDatabase};
 use mosstank_settings::items::assist_items;
 use mosstank_settings::model::AllSettings;
 use mosstank_settings::{defaults, options, profile};
@@ -1135,14 +1135,7 @@ impl ProfileStore {
         let at = match found {
             Some(at) => at,
             None => {
-                let mut row = VtankRow {
-                    cells: (0..table.column_names.len())
-                        .map(|_| VtankCell::tagged("0"))
-                        .collect(),
-                };
-                if let Some(cell) = row.cells.get_mut(name_column) {
-                    *cell = VtankCell::string(canonical);
-                }
+                let row = profile::new_setting_row(table, name_column, canonical);
                 table.rows.push(row);
                 table.rows.len() - 1
             }
