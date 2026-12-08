@@ -1093,3 +1093,65 @@ fn an_open_answered_late_while_the_character_stands_still_is_not_set_aside() {
         "Set aside a corpse out of reach for 200 seconds."
     );
 }
+
+// Source: MossTank register LOOT-8. While the client holds one corpse's
+// walk for another owner, the corpse walk steers nothing: the open of
+// another corpse keeps its wall safeguard, and its walk into the wall is
+// still caught.
+#[test]
+fn a_walk_held_for_another_owner_leaves_another_opens_wall_safeguard_on() {
+    use ac_plugin_abi::navigation::NavigationStatus;
+    use mosstank_formats::route::ClientPathing;
+    use mosstank_loot::corpse_approach::{ApproachTurn, CorpseApproachController};
+
+    const HELD: u32 = 0x7000_1309;
+    const BEHIND_A_WALL: u32 = 0x7000_130A;
+    let settings = LootSettings {
+        corpse_open_timeout_seconds: 1.5,
+        ..chain_settings("*")
+    };
+    let mut world = World {
+        open_walked_by_server: true,
+        navigation_available: true,
+        path_answer: NavigationStatus::Held,
+        ..World::with_corpses(vec![
+            approach_corpse(HELD, 10.0),
+            approach_corpse(BEHIND_A_WALL, 4.0),
+        ])
+    };
+    let mut controller = LootController::new(settings);
+    let log = capture_log(&mut controller);
+    let locks = bind_locks(&mut controller);
+    let mut approach = CorpseApproachController::new();
+    controller.hand_corpse_to_client_walk(&mut world, HELD, "a wall");
+
+    let mut pass = |world: &mut World, controller: &mut LootController| {
+        let mut turn = ApproachTurn {
+            host: world,
+            loot: controller,
+            creep: None,
+            client_pathing: ClientPathing::WhenStuck,
+        };
+        let claimed = approach.claim_from_rule_pass(&mut turn, true);
+        approach.step_armed_mover(&mut turn, 0.5);
+        claimed
+    };
+
+    // The client holds the walk: the corpse walk lets the pass go on, and
+    // the open goes out to the other corpse, the server walking to it.
+    assert!(!pass(&mut world, &mut controller));
+    assert!(controller.tick(&mut world, 0.3, true));
+    assert_eq!(world.opened, [BEHIND_A_WALL]);
+
+    // The server walks the character into the wall: it gets no closer.
+    world.navigation_moving = true;
+    for _ in 0..8 {
+        let _ = pass(&mut world, &mut controller);
+        locks.borrow_mut().advance(0.5);
+        let _ = controller.tick(&mut world, 0.5, true);
+    }
+    assert!(contains_line(
+        &log,
+        "LootCorpse: asking the client for a route to 0x7000130A: the walk to it got no closer for 3 seconds"
+    ));
+}

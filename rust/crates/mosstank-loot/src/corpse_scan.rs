@@ -29,9 +29,9 @@ pub const UNREACHABLE_RETRY_METERS: f64 = 10.0;
 /// rule may not get the pass (navigation off, a lock held).
 pub const CLIENT_WALK_UNHELD_SECONDS: f64 = 3.0;
 
-/// How many of the client's walks to a corpse may end short of it (the
-/// player moved the character, a later walk replaced it, portal space)
-/// before the corpse is set aside for the blacklist period (MossTank
+/// How many of the client's walks to a corpse may end short of it (stopped
+/// by somebody else, the player moved the character, a later walk replaced
+/// it; never portal space) before the corpse is set aside for the blacklist period (MossTank
 /// register LOOT-8).
 pub const CLIENT_WALK_TRIES: u32 = 2;
 
@@ -47,6 +47,8 @@ pub(crate) struct ClientWalkHandover {
     pub(crate) reason: String,
     /// When the corpse walk last held it, on the controller's clock.
     pub(crate) held_at: f64,
+    /// Which hand-over this is: a number that grows with each.
+    pub(crate) handover: u64,
 }
 
 /// The walk an open makes to its corpse while the use is unanswered.
@@ -763,6 +765,13 @@ impl LootController {
         self.client_walk.as_ref().map_or(0, |walk| walk.corpse_id)
     }
 
+    /// Which hand-over to the client's pathing is under way: a number that
+    /// grows with each, or zero.
+    #[must_use]
+    pub fn client_walk_handover(&self) -> u64 {
+        self.client_walk.as_ref().map_or(0, |walk| walk.handover)
+    }
+
     /// Hands a corpse a walk could not get to over to the client's own
     /// pathing: the open step leaves it alone, and the corpse walk asks the
     /// client to walk there round whatever stood in the way. A corpse the
@@ -799,10 +808,12 @@ impl LootController {
             self.set_aside_unreachable_corpse(corpse_id, &reason, &host.position());
             return;
         }
+        self.client_walk_handovers += 1;
         self.client_walk = Some(ClientWalkHandover {
             corpse_id,
             reason: reason.to_owned(),
             held_at: self.lifetime,
+            handover: self.client_walk_handovers,
         });
         "Walking to a corpse on the client's route.".clone_into(&mut self.status);
         if !reason.is_empty() {
@@ -845,8 +856,8 @@ impl LootController {
     }
 
     /// The client's walk to a corpse ended short of it, ended by somebody
-    /// else (the player moved the character, a later walk replaced it,
-    /// portal space). After [`CLIENT_WALK_TRIES`] such walks the corpse is
+    /// else (stopped, the player moved the character, a later walk replaced
+    /// it; a walk portal space ends is not counted). After [`CLIENT_WALK_TRIES`] such walks the corpse is
     /// set aside for the blacklist period, so it is not walked to without
     /// end (MossTank register LOOT-8).
     pub fn count_client_walk_ended_short(&mut self, corpse_id: u32, how: &str) {

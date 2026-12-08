@@ -721,3 +721,47 @@ fn a_corpse_whose_client_walks_end_short_twice_is_set_aside() {
     assert_eq!(walk.status(), "No corpse to walk to.");
     assert_eq!(walk.world.path_walks.len(), 5);
 }
+
+// Source: MossTank register LOOT-8. The half minute a held walk is waited
+// out belongs to one hand-over: a corpse handed over again starts afresh.
+#[test]
+fn a_held_walk_handed_over_again_waits_its_own_half_minute() {
+    const CORPSE: u32 = 0x7000_204C;
+    let mut walk = Walk::new(corpse(CORPSE, 10.0), approach_settings(15.0, false));
+    walk.world.path_answer = NavigationStatus::Held;
+    let log = capture_log(&mut walk.loot);
+    walk.loot
+        .hand_corpse_to_client_walk(&mut walk.world, CORPSE, "a wall");
+    assert!(!walk.claim(true));
+
+    // That hand-over ends without the corpse walk; much later the corpse
+    // is handed over again.
+    let _ = walk.loot.end_client_walk(&mut walk.world, false, None);
+    walk.step(31.0);
+    walk.loot
+        .hand_corpse_to_client_walk(&mut walk.world, CORPSE, "a wall");
+
+    assert!(!walk.claim(true));
+    assert!(!contains_line(&log, "setting aside"));
+    assert_eq!(walk.loot.client_walk_corpse(), CORPSE);
+}
+
+// Source: MossTank register LOOT-8. A lost turn ends the wait on a held
+// walk: the next turn's half minute starts afresh.
+#[test]
+fn a_lost_turn_ends_the_wait_on_a_held_walk() {
+    const CORPSE: u32 = 0x7000_204D;
+    let mut walk = Walk::new(corpse(CORPSE, 10.0), approach_settings(15.0, false));
+    walk.world.path_answer = NavigationStatus::Held;
+    let log = capture_log(&mut walk.loot);
+    walk.loot
+        .hand_corpse_to_client_walk(&mut walk.world, CORPSE, "a wall");
+    assert!(!walk.claim(true));
+
+    walk.approach.stop_for_lost_turn(&mut walk.world);
+    walk.step(31.0);
+
+    assert!(!walk.claim(true));
+    assert!(!contains_line(&log, "setting aside"));
+    assert_eq!(walk.loot.client_walk_corpse(), CORPSE);
+}

@@ -171,6 +171,8 @@ pub struct LootController {
     /// The corpse a walk that got no closer handed to the client's own
     /// pathing, for the corpse walk to take up (MossTank register LOOT-8).
     pub(crate) client_walk: Option<ClientWalkHandover>,
+    /// How many corpses have been handed to the client's pathing.
+    pub(crate) client_walk_handovers: u64,
     /// The corpses the client's route has already led the character to.
     pub(crate) client_walked_corpses: HashSet<u32>,
     /// How many of the client's walks to each corpse ended short of it,
@@ -343,6 +345,7 @@ impl LootController {
             open_walk_called_off: false,
             open_walk: None,
             client_walk: None,
+            client_walk_handovers: 0,
             client_walked_corpses: HashSet::new(),
             client_walks_ended_short: HashMap::new(),
             unreachable_from: HashMap::new(),

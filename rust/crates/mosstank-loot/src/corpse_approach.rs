@@ -74,11 +74,13 @@ struct ClientWalk {
     sequence: i64,
 }
 
-/// A walk the client held for another owner: when the corpse walk first
-/// heard so and when it asks again, on the walk's own clock.
+/// A walk the client held for another owner: the hand-over it was heard
+/// on, when the corpse walk first heard so and when it asks again, on the
+/// walk's own clock.
 #[derive(Debug, Clone, Copy)]
 struct HeldAsk {
     corpse_id: u32,
+    handover: u64,
     since: f64,
     next_ask: f64,
 }
@@ -212,9 +214,11 @@ impl CorpseApproachController {
     /// Losing the turn lets go of the keys, as the reference's navigate
     /// rule does when the pass goes to somebody else, and ends the walk it
     /// asked the client for. A corpse handed to the client's pathing stays
-    /// handed over: the next turn asks for the walk again.
+    /// handed over: the next turn asks for the walk again, and a wait on a
+    /// walk the client held for another owner starts afresh.
     pub fn stop_for_lost_turn(&mut self, host: &mut dyn LootHost) {
         self.stop_client_walk(host);
+        self.held_ask = None;
         let automation: &mut dyn Automation = host;
         self.mover.stop_for_lost_turn(automation);
         self.goal_corpse = 0;
@@ -399,12 +403,9 @@ impl CorpseApproachController {
             );
         }
 
-        let distance = f64::from(corpse.distance);
-        self.goal_corpse = corpse_id;
-        self.goal_distance = distance;
-        self.goal_position = corpse.position.clone().unwrap_or_default();
+        // The hand-over is the corpse walk's this pass, steered or not.
         turn.loot.note_client_walk_held();
-        turn.loot.note_corpse_walk_steered();
+        let distance = f64::from(corpse.distance);
         let walking = format!(
             "Walking to {} ({}m) on the client's route.",
             corpse.name,
@@ -413,7 +414,11 @@ impl CorpseApproachController {
 
         let asked = self.client_walk.filter(|walk| walk.corpse_id == corpse_id);
         let Some(walk) = asked else {
-            let held = self.held_ask.filter(|held| held.corpse_id == corpse_id);
+            // A wait belongs to the hand-over it was heard on.
+            let handover = turn.loot.client_walk_handover();
+            let held = self
+                .held_ask
+                .filter(|held| held.corpse_id == corpse_id && held.handover == handover);
             if held.is_some_and(|held| self.clock < held.next_ask) {
                 // Another owner's walk has the client: the corpse stays
                 // handed over and the pass goes on to the other rules.
@@ -440,6 +445,7 @@ impl CorpseApproachController {
                 }
                 self.held_ask = Some(HeldAsk {
                     corpse_id,
+                    handover,
                     since,
                     next_ask: self.clock + STUCK_SECONDS,
                 });
@@ -453,6 +459,7 @@ impl CorpseApproachController {
                 };
                 return self.give_up_client_walk(turn, &corpse, &why);
             }
+            self.steer_on_client_walk(turn, &corpse);
             self.client_walk = Some(ClientWalk {
                 corpse_id,
                 sequence: turn.host.path_walk_report().sequence,
@@ -461,6 +468,7 @@ impl CorpseApproachController {
             return true;
         };
 
+        self.steer_on_client_walk(turn, &corpse);
         let report = turn.host.path_walk_report();
         if report.sequence != walk.sequence {
             // A later walk replaced it: whoever asked for that one has the
@@ -485,7 +493,7 @@ impl CorpseApproachController {
                 let _ = turn.loot.end_client_walk(turn.host, true, None);
                 self.decline(turn.host, format!("Standing at {}.", corpse.name))
             }
-            GoToState::Stopped | GoToState::Interrupted | GoToState::Lost => {
+            GoToState::Stopped | GoToState::Interrupted => {
                 // Ended short of the corpse by somebody else (this walk's own
                 // stop forgets the walk first and never reads its end): the
                 // corpse goes back to the open step, the walk counted as one
@@ -502,6 +510,16 @@ impl CorpseApproachController {
                     format!("The client's walk to {} ended.", corpse.name),
                 )
             }
+            GoToState::Lost => {
+                // Portal space or leaving the world ended it (a recall, a
+                // portal): not a try at the corpse, so not counted.
+                self.client_walk = None;
+                let _ = turn.loot.end_client_walk(turn.host, false, None);
+                self.decline(
+                    turn.host,
+                    format!("The client's walk to {} ended.", corpse.name),
+                )
+            }
             state => {
                 self.client_walk = None;
                 let why = match report.reason.as_deref().map(str::trim) {
@@ -513,6 +531,17 @@ impl CorpseApproachController {
                 self.give_up_client_walk(turn, &corpse, &why)
             }
         }
+    }
+
+    /// The client walks the character to the corpse for this walk: the
+    /// running line names the corpse, and an open's own walk is called off
+    /// by it. Never while the client holds the walk for another owner, as
+    /// nothing is steered then.
+    fn steer_on_client_walk(&mut self, turn: &mut ApproachTurn<'_>, corpse: &LootCorpse) {
+        self.goal_corpse = corpse.object_id;
+        self.goal_distance = f64::from(corpse.distance);
+        self.goal_position = corpse.position.clone().unwrap_or_default();
+        turn.loot.note_corpse_walk_steered();
     }
 
     /// The status line while the client holds the walk for another owner.
