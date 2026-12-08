@@ -32,6 +32,11 @@ pub(crate) struct OpenWalk {
     pub(crate) closest_meters: f64,
     /// When it came that near, on the controller's clock.
     pub(crate) closest_at: f64,
+    /// The client has shown the character moving since the open: a walk
+    /// is under way. Until then nothing is timed, so a corpse in reach
+    /// (opened without a walk) is never set aside however late the server
+    /// answers.
+    pub(crate) under_way: bool,
 }
 
 /// The margin the reference adds to the approach range when it asks
@@ -693,6 +698,7 @@ impl LootController {
             corpse_position,
             completion_revision: self.open_completion_revision,
             closest_at: self.lifetime,
+            under_way: false,
         });
     }
 
@@ -702,7 +708,11 @@ impl LootController {
     /// mover's stuck time has something between the character and the
     /// corpse: opening it again sends the same walk into the same obstacle,
     /// every time the server gives up, so the corpse is set aside for the
-    /// blacklist period (MossTank register LOOT-8). True when it was.
+    /// blacklist period (MossTank register LOOT-8). The stuck time counts
+    /// from the first pass the client shows the character moving: a corpse
+    /// in reach is used without a walk, and the character standing still
+    /// while the answer is late is not a walk that got nowhere. True when it
+    /// was.
     pub(crate) fn give_up_open_walk_that_gets_no_closer(
         &mut self,
         host: &mut dyn LootHost,
@@ -720,7 +730,18 @@ impl LootController {
             self.open_walk = None;
             return false;
         }
-        let distance = heading::horizontal_distance_meters(&host.position(), &walk.corpse_position);
+        let navigation = host.navigation_snapshot();
+        let distance =
+            heading::horizontal_distance_meters(&navigation.position, &walk.corpse_position);
+        if !walk.under_way {
+            if !navigation.is_moving {
+                return false;
+            }
+            walk.under_way = true;
+            walk.closest_meters = distance;
+            walk.closest_at = self.lifetime;
+            return false;
+        }
         if distance <= walk.closest_meters - STUCK_PROGRESS_METERS {
             walk.closest_meters = distance;
             walk.closest_at = self.lifetime;

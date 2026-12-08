@@ -239,6 +239,8 @@ pub fn classification(
 #[derive(Debug)]
 pub struct World {
     pub navigation_position: Position,
+    /// The client shows the character moving (a walk under way).
+    pub navigation_moving: bool,
     /// Whether the navigation snapshot says the world is there (the
     /// corpse walk's `ApproachAutomation`).
     pub navigation_available: bool,
@@ -304,6 +306,7 @@ impl Default for World {
     fn default() -> Self {
         Self {
             navigation_position: Position::default(),
+            navigation_moving: false,
             navigation_available: false,
             intents: Vec::new(),
             movement_clears: 0,
@@ -605,6 +608,7 @@ impl Automation for World {
         NavigationSnapshot {
             is_available: self.navigation_available,
             position: self.navigation_position.clone(),
+            is_moving: self.navigation_moving,
             ..NavigationSnapshot::default()
         }
     }
