@@ -255,6 +255,8 @@ seconds is skipped. Worn and wielded things, packs and foci never move.
 - `/ub autopack` packs by the loot profile `<character>.AutoPack.utl`, or
   `Default.AutoPack.utl` when the character has none (Mag-Tools' file names,
   kept with the other loot profiles).
+  The name is case-sensitive on Linux: `Name.autopack.utl` (fine on Windows)
+  is not found there, so use exactly `.AutoPack.utl`.
 - `/ub autopack <lootProfile>` packs by that profile (MossTank's own).
 - `/ub autopack stop` (or `cancel`, `quit`, `abort`) ends the run.
 
