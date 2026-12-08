@@ -50,9 +50,10 @@ const ITEM_ENCHANTMENT_SCHOOL: u32 = 32;
 const SHARED_COOLDOWN: u32 = 280;
 
 /// The spell family of the Salt and Ash attack buff (the Black Page of
-/// Salt and Ash). Unlike other item enchantments a consumable gives, the
-/// server puts this family's buff on the character, so the client sees it
-/// among the character's own enchantments; only melee attacks use it.
+/// Salt and Ash). The server puts this family's buff on the character, not
+/// on the weapon, so the client sees it among the character's own
+/// enchantments; only melee attacks use it. Rare weapon buffs land on the
+/// weapon instead, where the client cannot see them, so they stay refused.
 pub const MELEE_ATTACK_BUFF_FAMILY: u32 = 521;
 
 /// Whether `spell` is the melee attack buff a consumable gives the
