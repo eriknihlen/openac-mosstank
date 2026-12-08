@@ -10,7 +10,7 @@ use ac_plugin_abi::character::{ActiveEnchantment, Skill};
 use ac_plugin_abi::combat::{CombatMode, CombatResult, CombatStatus};
 use ac_plugin_abi::items::{InventoryItem, ItemResult, ItemStatus, ItemUseCompletion};
 use ac_plugin_abi::magic::{CastGate, SpellInfo};
-use ac_plugin_abi::world::{ItemProperties, WorldObject};
+use ac_plugin_abi::world::{ItemProperties, ObjectClass, WorldObject};
 use mosstank_automation::locks::ActionLockTable;
 use mosstank_automation::{Automation, SpellCatalog};
 use mosstank_buffs::appraisal;
@@ -660,4 +660,131 @@ fn a_refused_first_use_is_followed_by_the_appraisal_and_a_good_use() {
     }
     assert_eq!(surface.used, [PEARL, PEARL]);
     assert_eq!(surface.identify_requests, [PEARL]);
+}
+
+// --- The melee attack buff a page gives the character (divergence BUFF-6).
+
+const PAGE: u32 = 0x8000_0401;
+const PAGE_NAME: &str = "Black Page of Salt and Ash";
+const PAGE_SPELL: u32 = 3869;
+const PAGE_FAMILY: u32 = 521;
+const WEAPON: u32 = 0x8000_0501;
+
+/// The surface with the page (appraised, added by hand) in the packs and
+/// its spell, an item enchantment, in the spell table.
+fn page_surface(wielded: Option<InventoryItem>) -> (Surface, Settings) {
+    let mut surface = Surface::new();
+    surface.catalog.spells.push(SpellInfo {
+        spell_id: PAGE_SPELL,
+        name: "Invocation of the Black Book".to_owned(),
+        family: PAGE_FAMILY,
+        tier: 1,
+        duration_seconds: 1800.0,
+        school: 32,
+        ..SpellInfo::default()
+    });
+    surface.inventory = vec![item(PAGE, PAGE_NAME)];
+    surface.inventory.extend(wielded);
+    surface.answer_appraisal(PAGE, &[], &[PAGE_SPELL]);
+    let mut settings = Settings::new();
+    settings
+        .combat
+        .consumable_names
+        .insert(PAGE_NAME.to_owned());
+    settings
+        .combat
+        .consumable_categories
+        .insert(PAGE_NAME.to_owned(), ConsumableCategory::BuffConsumable);
+    (surface, settings)
+}
+
+/// A weapon of `class` held in `slot`.
+fn wielded(class: ObjectClass, slot: u32) -> InventoryItem {
+    InventoryItem {
+        object_class: class,
+        equipped_location: slot,
+        wielder_id: CHARACTER,
+        container_id: 0,
+        ..item(WEAPON, "Held Weapon")
+    }
+}
+
+fn sword() -> InventoryItem {
+    wielded(ObjectClass::MeleeWeapon, 0x0010_0000)
+}
+
+fn page_buff_left(surface: &mut Surface, seconds: f64) {
+    surface.enchantments.push(ActiveEnchantment {
+        spell_id: PAGE_SPELL,
+        family: PAGE_FAMILY,
+        tier: 1,
+        seconds_remaining: seconds,
+    });
+}
+
+fn pass(surface: &mut Surface, settings: &Settings) {
+    let mut rule = bound_rule();
+    for _ in 0..3 {
+        tick(&mut rule, surface, settings);
+        advance(&mut rule, surface, 0.3);
+    }
+}
+
+#[test]
+fn the_page_is_used_with_a_melee_weapon_wielded_and_its_buff_missing() {
+    let (mut surface, settings) = page_surface(Some(sword()));
+
+    pass(&mut surface, &settings);
+
+    assert_eq!(surface.used, [PAGE]);
+}
+
+#[test]
+fn the_page_is_used_when_its_buff_is_within_the_rebuff_window() {
+    let (mut surface, settings) = page_surface(Some(sword()));
+    page_buff_left(&mut surface, settings.buffs.rebuff_when_under_seconds - 1.0);
+
+    pass(&mut surface, &settings);
+
+    assert_eq!(surface.used, [PAGE]);
+}
+
+#[test]
+fn the_page_is_not_used_while_its_buff_has_plenty_left() {
+    let (mut surface, settings) = page_surface(Some(sword()));
+    page_buff_left(&mut surface, 1500.0);
+
+    pass(&mut surface, &settings);
+
+    assert!(surface.used.is_empty());
+}
+
+#[test]
+fn the_page_is_not_used_with_nothing_wielded() {
+    let (mut surface, settings) = page_surface(None);
+
+    pass(&mut surface, &settings);
+
+    assert!(surface.used.is_empty());
+    assert_eq!(surface.info_count("only with a melee weapon wielded"), 1);
+}
+
+#[test]
+fn the_page_is_not_used_with_a_bow_wielded() {
+    let (mut surface, settings) =
+        page_surface(Some(wielded(ObjectClass::MissileWeapon, 0x0040_0000)));
+
+    pass(&mut surface, &settings);
+
+    assert!(surface.used.is_empty());
+}
+
+#[test]
+fn the_page_is_not_used_with_a_wand_wielded() {
+    let (mut surface, settings) =
+        page_surface(Some(wielded(ObjectClass::WandStaffOrb, 0x0100_0000)));
+
+    pass(&mut surface, &settings);
+
+    assert!(surface.used.is_empty());
 }

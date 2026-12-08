@@ -6,6 +6,7 @@ use ac_plugin_abi::items::{InventoryItem, ItemResult, ItemStatus};
 use ac_plugin_abi::ui::UiValue;
 use ac_plugin_abi::world::{ItemProperties, ObjectClass};
 use mosstank_automation::Automation;
+use mosstank_buffs::buff_rule::is_melee_attack_buff;
 use mosstank_combat::pets::is_pet_device;
 use mosstank_loot::crafting::{ALL_PEAS, classify, classify_name};
 use mosstank_settings::items::item_use_specifiers;
@@ -252,16 +253,23 @@ fn try_consumable(
     (category != ConsumableCategory::Other).then_some(category)
 }
 
-/// `TryBuff`: an item whose spell lasts five minutes or more, and is no
-/// war spell, is a buff consumable.
+/// `TryBuff`: an item whose spell lasts five minutes or more is a buff
+/// consumable, unless its spell is an item enchantment (school 32): the
+/// client cannot see an enchantment on an item, so whether it is on could
+/// never be told. The one exception is the melee attack buff the server
+/// puts on the character instead (divergence BUFF-6).
 fn try_buff(item: &InventoryItem, automation: &mut dyn Automation) -> Option<ConsumableCategory> {
     let spell_id = *item.appraised_spell_ids.first()?;
     let spell = automation.spells().try_get(spell_id)?;
-    if spell.school == 32 || spell.duration_seconds < 300.0 {
+    if (spell.school == 32 && !is_melee_attack_buff(&spell)) || spell.duration_seconds < 300.0 {
         return None;
     }
     Some(ConsumableCategory::BuffConsumable)
 }
+
+/// What a Consumables row shows after a name whose buff only melee
+/// attacks use.
+const MELEE_ONLY_MARK: &str = " (Melee only)";
 
 pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
     let panel = &cx.core.panel;
@@ -428,7 +436,7 @@ impl TankCx<'_> {
         self.refresh_consumable_categories();
         let owned = self.client.rules().owned_items_shared();
         let page = self.item_rows(&owned);
-        let consumables = self.consumable_rows();
+        let consumables = self.shown_consumable_rows(&owned);
         let excluded =
             parse_excluded_components(&self.core.settings.buffs.blacklisted_spell_components);
         let icons: Vec<u32> = excluded
@@ -605,6 +613,36 @@ impl TankCx<'_> {
         }
         gems.extend(others);
         gems
+    }
+
+    /// The Consumables rows as the page shows them: a name whose buff only
+    /// melee attacks use is marked so. The names stored stay as they are.
+    fn shown_consumable_rows(&mut self, owned: &[InventoryItem]) -> Vec<String> {
+        let mut rows = self.consumable_rows();
+        for row in &mut rows {
+            let spell_id = self
+                .core
+                .settings
+                .buffs
+                .gem_food_items
+                .iter()
+                .find(|entry| entry.name == *row)
+                .map(|entry| entry.spell_id)
+                .or_else(|| {
+                    owned
+                        .iter()
+                        .find(|item| item.name == *row)
+                        .and_then(|item| item.appraised_spell_ids.first().copied())
+                });
+            let melee_only = spell_id
+                .filter(|&spell_id| spell_id != 0)
+                .and_then(|spell_id| self.client.rules().spells().try_get(spell_id))
+                .is_some_and(|spell| is_melee_attack_buff(&spell));
+            if melee_only {
+                row.push_str(MELEE_ONLY_MARK);
+            }
+        }
+        rows
     }
 
     /// `RefreshConsumableCategories`.

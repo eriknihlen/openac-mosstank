@@ -49,6 +49,28 @@ const ITEM_ENCHANTMENT_SCHOOL: u32 = 32;
 /// An item's shared cooldown (int property).
 const SHARED_COOLDOWN: u32 = 280;
 
+/// The spell family of the Salt and Ash attack buff (the Black Page of
+/// Salt and Ash). Unlike other item enchantments a consumable gives, the
+/// server puts this family's buff on the character, so the client sees it
+/// among the character's own enchantments; only melee attacks use it.
+pub const MELEE_ATTACK_BUFF_FAMILY: u32 = 521;
+
+/// Whether `spell` is the melee attack buff a consumable gives the
+/// character (divergence BUFF-6): the only item enchantment a buff
+/// consumable may carry, and one worth using only with a melee weapon
+/// wielded.
+#[must_use]
+pub fn is_melee_attack_buff(spell: &SpellInfo) -> bool {
+    spell.school == ITEM_ENCHANTMENT_SCHOOL && spell.family == MELEE_ATTACK_BUFF_FAMILY
+}
+
+/// Whether the character wields a melee weapon, by what it carries.
+fn wields_melee_weapon(owned: &[InventoryItem]) -> bool {
+    owned.iter().any(|item| {
+        is_weapon_slot(item.equipped_location) && item.object_class == ObjectClass::MeleeWeapon
+    })
+}
+
 /// What the rule asks of its owner (the C#'s `IBuffRuleHost`).
 pub trait BuffRuleHost {
     /// Whether the macro runs.
@@ -1262,6 +1284,7 @@ impl BuffSelfRule {
         let mut reported: Vec<&str> = Vec::new();
         // The character's enchantments, read once a scan when first wanted.
         let mut timed: Option<Vec<ActiveEnchantment>> = None;
+        let melee_wielded = wields_melee_weapon(&owned);
         for item in owned.iter() {
             let gem = turn
                 .settings
@@ -1302,6 +1325,7 @@ impl BuffSelfRule {
                 configured_gem,
                 assessed,
                 threshold,
+                melee_wielded,
                 &mut timed,
             ) {
                 Ok(spell) => {
@@ -1337,6 +1361,7 @@ impl BuffSelfRule {
         configured_gem: bool,
         assessed: bool,
         threshold: f64,
+        melee_wielded: bool,
         timed: &mut Option<Vec<ActiveEnchantment>>,
     ) -> Result<SpellInfo, ConsumableSkip> {
         if self
@@ -1373,6 +1398,12 @@ impl BuffSelfRule {
         if spell.is_fellowship && !automation.in_fellowship() {
             return Err(ConsumableSkip::Because(format!(
                 "{} is a fellowship spell and the character is in no fellowship",
+                spell.name
+            )));
+        }
+        if is_melee_attack_buff(&spell) && !melee_wielded {
+            return Err(ConsumableSkip::Because(format!(
+                "{} works only with a melee weapon wielded, and none is",
                 spell.name
             )));
         }
