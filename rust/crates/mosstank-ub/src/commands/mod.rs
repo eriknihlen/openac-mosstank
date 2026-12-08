@@ -31,7 +31,7 @@ use openac_plugin_compat::text::utf16;
 use std::cell::RefCell;
 use std::rc::Rc;
 
-pub use call::{UbCall, UbServices};
+pub use call::{LoadedRules, UbCall, UbServices};
 use jumper::{CommandJump, JumpRequest, JumpTurn};
 use lines::UbLineLog;
 use portal::PortalUse;

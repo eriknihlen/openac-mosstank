@@ -339,6 +339,7 @@ impl EquipProfileController {
         };
         self.rules = rules;
         self.profile_key.clone_from(&key);
+        call.say_profile_loaded(tools::EQUIPMENT_MANAGER, &key);
         let candidates = equippable_items(call);
         self.begin(mode, candidates);
         let count = self.candidates.len();

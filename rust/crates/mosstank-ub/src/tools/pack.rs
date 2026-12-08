@@ -29,7 +29,8 @@ use mosstank_dotnet::text::ordinal;
 use mosstank_formats::utl::{LootAction, LootRule};
 use mosstank_loot::requirements;
 
-use crate::commands::{UbCall, strip_extension};
+use crate::commands::call::shown_profile_path;
+use crate::commands::{LoadedRules, UbCall, strip_extension};
 
 /// Public weenie flag of a focus: never packed, and never packed into.
 const PUBLIC_WEENIE_FOCI: u32 = 0x0080_0000;
@@ -311,7 +312,7 @@ impl InventoryPacker {
         let rules = candidates
             .iter()
             .find_map(|name| call.services.loot_profile_rules(call.host, name));
-        let Some(rules) = rules else {
+        let Some(LoadedRules { key, rules }) = rules else {
             call.write_ub_error(&format!(
                 "Auto Pack profile does not exist: {}",
                 candidates
@@ -332,6 +333,8 @@ impl InventoryPacker {
             ..Self::default()
         };
         call.write_ub("Auto Pack - Started.");
+        let path = shown_profile_path(call.host.profile_storage(), &key);
+        call.write_ub(&format!("Auto Pack - Loaded profile: {path}"));
     }
 
     /// One frame; true while it owns the character this frame.

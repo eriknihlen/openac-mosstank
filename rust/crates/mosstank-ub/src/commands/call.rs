@@ -11,6 +11,7 @@ use mosstank_expr::ExpressionValue;
 use mosstank_formats::utl::LootRule;
 use mosstank_meta::host::UbLineKind;
 use mosstank_settings::model::InventorySettings;
+use mosstank_stores::storage::{PluginStorage, display_path};
 use mosstank_stores::ub_store::UbSettingStore;
 
 use crate::catalog::{CatalogDisplays, UbCatalog};
@@ -18,6 +19,16 @@ use crate::chat;
 use crate::expressions::UbExpressions;
 use crate::help::{self, UbCommandUsage};
 use crate::host::UbHost;
+
+/// A profile's rules and the key of the file they were read from, in the
+/// shared profile folder.
+#[derive(Debug, Clone, Default)]
+pub struct LoadedRules {
+    /// The file's key under the profile folder.
+    pub key: String,
+    /// The rules it holds.
+    pub rules: Vec<LootRule>,
+}
 
 /// The rest of the plugin, as the UB commands reach it: what other slices
 /// own (the macro's options, the vendor and fellowship tools, the route,
@@ -75,11 +86,11 @@ pub trait UbServices {
     /// An item giver profile's rules from the shared `itemgiver` folder
     /// (`MossTankLootProfileStore.TryLoadItemGiver`); `None` when there is no
     /// such file or it will not read.
-    fn item_giver_rules(&mut self, host: &mut dyn UbHost, name: &str) -> Option<Vec<LootRule>>;
+    fn item_giver_rules(&mut self, host: &mut dyn UbHost, name: &str) -> Option<LoadedRules>;
     /// A loot profile's rules by name, without selecting it
     /// (`MossTankLootProfileStore.TryLoadNamed`); `None` when there is no such
     /// file or it will not read.
-    fn loot_profile_rules(&mut self, host: &mut dyn UbHost, name: &str) -> Option<Vec<LootRule>>;
+    fn loot_profile_rules(&mut self, host: &mut dyn UbHost, name: &str) -> Option<LoadedRules>;
     /// The name of the loot rule the looter's own decision on an item names
     /// (UB's `LootAction.RuleName`), whatever the rule says to do with it:
     /// blank when no loot profile is in force, when no rule names the item,
@@ -168,6 +179,13 @@ impl UbCall<'_> {
     /// A finished UtilityBelt line, in its kind's text class (`PostUb`).
     pub fn post_ub(&mut self, line: &str) {
         chat::post(self.host, &CatalogDisplays(&*self.settings), line);
+    }
+
+    /// Says which file a tool loaded: `[UB] <tool>: Loaded profile: ` and
+    /// the file's full path in the shared profile folder.
+    pub fn say_profile_loaded(&mut self, tool: &str, key: &str) {
+        let path = shown_profile_path(self.host.profile_storage(), key);
+        self.post_ub(&chat::tool(tool, &format!("Loaded profile: {path}")));
     }
 
     /// A plain UtilityBelt line: `[UB] ` and the text (`WriteUb`).
@@ -291,5 +309,15 @@ impl UbCall<'_> {
                 }
             }
         }
+    }
+}
+
+/// Where a key of `storage` is on disk, as the player reads it (the key
+/// alone when the storage has no folder).
+#[must_use]
+pub fn shown_profile_path(storage: &mut dyn PluginStorage, key: &str) -> String {
+    match storage.root_path() {
+        Some(root) if !root.is_empty() => display_path(&root, key),
+        _ => key.to_owned(),
     }
 }

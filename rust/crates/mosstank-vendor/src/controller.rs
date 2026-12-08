@@ -158,6 +158,12 @@ pub trait VendorContext {
     /// The file exists but cannot be read.
     fn read_profile(&mut self, key: &str) -> Result<Option<String>, StorageError>;
 
+    /// Where a profile key is on disk, as the player reads it; the key
+    /// itself when the profile storage has no folder.
+    fn profile_path(&mut self, key: &str) -> String {
+        key.to_owned()
+    }
+
     /// The stack-and-cram pass a run asks for before it plans: called every
     /// tick with the elapsed time and whether this is the first call of the
     /// pass, answering true while it still has work in flight.
@@ -549,6 +555,11 @@ impl VendorTradeController {
             return false;
         };
         self.rules = rules;
+        let path = cx.profile_path(&key);
+        ub_chat::post(
+            cx.automation(),
+            &ub_chat::tool(tools::AUTO_VENDOR, &format!("Loaded profile: {path}")),
+        );
 
         if cx.settings().test_mode {
             self.report_test_mode(cx);
