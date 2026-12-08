@@ -1904,3 +1904,41 @@ fn a_malformed_startup_loot_binding_is_inactive_and_cannot_be_overwritten() {
     }
     assert_eq!(opened(&world), FRAME_CORPSE_ID);
 }
+
+/// Issue #62: `/vt opt set` on an option the character's profile has no
+/// Settings row for survives a restart, and the profile file (which VTank
+/// reads) holds the value.
+#[test]
+fn an_option_set_without_a_settings_row_survives_a_restart_and_is_in_the_usd() {
+    let mut world = World::panel_character("Barris");
+    let usd_key = settings_key(&directory::auto_character_file_name("Barris", "", "usd"));
+    let mut database = defaults::create();
+    let settings = database.find_mut("Settings").unwrap();
+    let name_column = settings.column_index("Setting").unwrap();
+    settings.rows.retain(|row| {
+        !row.cells[name_column]
+            .as_string()
+            .eq_ignore_ascii_case("ReadUnknownScrolls")
+    });
+    world.profiles.insert(&usd_key, &database.render());
+
+    let mut plugin = world.enable();
+    world.vt(&mut plugin, "opt set ReadUnknownScrolls false");
+    world.disable(&mut plugin);
+    world.clear_chat();
+
+    let mut restarted = world.enable();
+    world.vt(&mut restarted, "opt get ReadUnknownScrolls");
+    assert!(
+        world
+            .chat()
+            .iter()
+            .any(|line| line.contains("Option ReadUnknownScrolls = False")),
+        "{:#?}",
+        world.chat()
+    );
+
+    let mut reread = AllSettings::default();
+    profile::load(world.profiles.get(&usd_key).unwrap(), &mut reread, None).unwrap();
+    assert!(!reread.inventory.loot.read_unknown_scrolls);
+}

@@ -458,7 +458,7 @@ range 30
   "NavigationJumpAttempts": 3\r\n
 }
 --- profiles mosstank/profiles/--Acdream_Coldeve.usd
-fnv64=b1285d51f8fdefb2 bytes=22316
+fnv64=f588ea33097077ad bytes=22300
 --- profiles mosstank/profiles/Coldeve_Acdream.cdf
 uTank2 CDF 1.0\r\n
 mosstank/profiles/--Acdream_Coldeve.usd\r\n
@@ -533,7 +533,7 @@ names By char|--Acdream_Coldeve_Hunt.usd
   "NavigationJumpAttempts": 3\r\n
 }
 --- profiles mosstank/profiles/--Acdream_Coldeve_Hunt.usd
-fnv64=d12697166d862a77 bytes=22125
+fnv64=6a0bb30f82c33a18 bytes=22109
 --- profiles mosstank/profiles/Coldeve_Acdream.cdf
 uTank2 CDF 1.0\r\n
 mosstank/profiles/--Acdream_Coldeve.usd\r\n

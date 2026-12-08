@@ -2,7 +2,7 @@
 fnv64=2d00f40584ab1ccd bytes=28987
 
 ##### create-new default
-fnv64=90d692d4d7c40609 bytes=28913
+fnv64=829e04fa92ade3a2 bytes=28897
 
 ##### usd defaultsettings
 fnv64=aebd67df08d75a67 bytes=5650
@@ -12,25 +12,25 @@ fnv64=4473aef24cfd7622 bytes=29516
 fnv64=3fa5c3ca55a413c2 bytes=29842
 
 ##### usd owner-a
-fnv64=331e9711942542a4 bytes=6144
+fnv64=6ccfa011e0165141 bytes=6128
 --- saved:
 fnv64=6b6de7690322a296 bytes=3879
 --- edited:
-fnv64=86620a33677335d2 bytes=4236
+fnv64=8f0b8eca1a4361cc bytes=4581
 
 ##### usd owner-b
-fnv64=6082cc63940dc891 bytes=5730
+fnv64=2ffc4ebacbfcc354 bytes=5714
 --- saved:
 fnv64=7657da9c7cc55316 bytes=3479
 --- edited:
-fnv64=953b79d647bb20f2 bytes=3836
+fnv64=088c5d5a351003ec bytes=4181
 
 ##### usd owner-c
-fnv64=cff0a26d3a8c8c95 bytes=6122
+fnv64=48cbc27f5fd50cc8 bytes=6106
 --- saved:
 fnv64=293566d6e8021cbc bytes=3884
 --- edited:
-fnv64=227077985373653f bytes=4166
+fnv64=24e7f768f37c4c03 bytes=4511
 
 ##### usd owner-a-ast
 fnv64=86287d2d45719355 bytes=39
@@ -57,14 +57,14 @@ AttackDistance = d "0.0208333333333333"
 AttackMinimumDistance = d "0"
 ApproachDistance = d "0"
 RingDistance = d "0.0208333333333333"
-CorpseApproachRange-Max = d "0.166666666666667"
+CorpseApproachRange-Max = d "0"
 CorpseApproachRange-Min = d "0.014"
 NavCloseStopRange = d "0.00833333333333333"
 NavFarStopRange = d "999999"
 UsePortalDistance = d "0.0166666666666667"
-HelperDistanceHitP = d "0.248333333333333"
-HelperDistanceStam = d "0.248333333333333"
-HelperDistanceMana = d "0.133333333333333"
+HelperDistanceHitP = d "0.310416666666667"
+HelperDistanceStam = d "0.310416666666667"
+HelperDistanceMana = d "0.166666666666667"
 MinimumRingTargets = i "4"
 DefaultMeleeAttackHeight = i "2"
 CastDispelSelf = b "False"
@@ -415,7 +415,7 @@ y\r\n
 n\r\n
 n\r\n
 n\r\n
-1\r\n
+9\r\n
 s\r\n
 SomeFutureSetting\r\n
 s\r\n
@@ -424,6 +424,54 @@ s\r\n
 \r\n
 i\r\n
 1\r\n
+s\r\n
+Recharge-Norm-HitP\r\n
+i\r\n
+60\r\n
+0\r\n
+0\r\n
+s\r\n
+AttackDistance\r\n
+d\r\n
+0.125\r\n
+0\r\n
+0\r\n
+s\r\n
+NavCloseStopRange\r\n
+d\r\n
+0.01375\r\n
+0\r\n
+0\r\n
+s\r\n
+DefaultMeleeAttackHeight\r\n
+i\r\n
+3\r\n
+0\r\n
+0\r\n
+s\r\n
+TargetSelectMethod\r\n
+i\r\n
+1\r\n
+0\r\n
+0\r\n
+s\r\n
+IdleBuffTopoffTimeSeconds\r\n
+i\r\n
+1235\r\n
+0\r\n
+0\r\n
+s\r\n
+BuffProfile-Prots\r\n
+s\r\n
+AB\r\n
+0\r\n
+0\r\n
+s\r\n
+EnableMeta\r\n
+b\r\n
+True\r\n
+0\r\n
+0\r\n
 
 
 ##### usd single-legacy-walk
@@ -448,14 +496,14 @@ AttackDistance = d "0.1"
 AttackMinimumDistance = d "0"
 ApproachDistance = d "0"
 RingDistance = d "0.0208333333333333"
-CorpseApproachRange-Max = d "0.166666666666667"
+CorpseApproachRange-Max = d "0"
 CorpseApproachRange-Min = d "0.014"
 NavCloseStopRange = d "0.00833333333333333"
 NavFarStopRange = d "999999"
 UsePortalDistance = d "0.0166666666666667"
-HelperDistanceHitP = d "0.248333333333333"
-HelperDistanceStam = d "0.248333333333333"
-HelperDistanceMana = d "0.133333333333333"
+HelperDistanceHitP = d "0.310416666666667"
+HelperDistanceStam = d "0.310416666666667"
+HelperDistanceMana = d "0.166666666666667"
 MinimumRingTargets = i "4"
 DefaultMeleeAttackHeight = i "2"
 CastDispelSelf = b "False"
@@ -798,7 +846,7 @@ Setting\r\n
 Value\r\n
 y\r\n
 n\r\n
-2\r\n
+9\r\n
 s\r\n
 walktoownrarecorpses\r\n
 b\r\n
@@ -807,6 +855,34 @@ s\r\n
 attackdistance\r\n
 d\r\n
 0.125\r\n
+s\r\n
+Recharge-Norm-HitP\r\n
+i\r\n
+60\r\n
+s\r\n
+NavCloseStopRange\r\n
+d\r\n
+0.01375\r\n
+s\r\n
+DefaultMeleeAttackHeight\r\n
+i\r\n
+3\r\n
+s\r\n
+TargetSelectMethod\r\n
+i\r\n
+1\r\n
+s\r\n
+IdleBuffTopoffTimeSeconds\r\n
+i\r\n
+1235\r\n
+s\r\n
+BuffProfile-Prots\r\n
+s\r\n
+AB\r\n
+s\r\n
+EnableMeta\r\n
+b\r\n
+True\r\n
 
 
 ##### usd bad-int
@@ -843,14 +919,14 @@ AttackDistance = d "0.0208333333333333"
 AttackMinimumDistance = d "0"
 ApproachDistance = d "0"
 RingDistance = d "0.0208333333333333"
-CorpseApproachRange-Max = d "0.166666666666667"
+CorpseApproachRange-Max = d "0"
 CorpseApproachRange-Min = d "0.014"
 NavCloseStopRange = d "0.00833333333333333"
 NavFarStopRange = d "999999"
 UsePortalDistance = d "0.0166666666666667"
-HelperDistanceHitP = d "0.248333333333333"
-HelperDistanceStam = d "0.248333333333333"
-HelperDistanceMana = d "0.133333333333333"
+HelperDistanceHitP = d "0.310416666666667"
+HelperDistanceStam = d "0.310416666666667"
+HelperDistanceMana = d "0.166666666666667"
 MinimumRingTargets = i "4"
 DefaultMeleeAttackHeight = i "2"
 CastDispelSelf = b "False"
@@ -1188,10 +1264,42 @@ Value\r\n
 Setting\r\n
 n\r\n
 y\r\n
-1\r\n
+9\r\n
 s\r\n
 x\r\n
 weird\r\n
+i\r\n
+60\r\n
+s\r\n
+Recharge-Norm-HitP\r\n
+d\r\n
+0.125\r\n
+s\r\n
+AttackDistance\r\n
+d\r\n
+0.01375\r\n
+s\r\n
+NavCloseStopRange\r\n
+i\r\n
+3\r\n
+s\r\n
+DefaultMeleeAttackHeight\r\n
+i\r\n
+1\r\n
+s\r\n
+TargetSelectMethod\r\n
+i\r\n
+1235\r\n
+s\r\n
+IdleBuffTopoffTimeSeconds\r\n
+s\r\n
+AB\r\n
+s\r\n
+BuffProfile-Prots\r\n
+b\r\n
+True\r\n
+s\r\n
+EnableMeta\r\n
 
 
 ##### monster range
