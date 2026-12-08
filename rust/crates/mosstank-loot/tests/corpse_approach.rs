@@ -629,3 +629,95 @@ fn a_client_that_cannot_path_sets_the_corpse_aside() {
         "LootCorpse: setting aside 0x70002048 for 200 seconds: no ground covered for 3 seconds; the client cannot path"
     ));
 }
+
+// Source: MossTank register LOOT-8. Another owner's walk holds the client's
+// pathing for a while: the corpse stays handed over and the walk is asked
+// for again after a pause, not set aside.
+#[test]
+fn a_walk_the_client_holds_for_another_owner_is_asked_for_again_later() {
+    const CORPSE: u32 = 0x7000_2049;
+    let mut walk = Walk::new(corpse(CORPSE, 10.0), approach_settings(15.0, false));
+    walk.client_pathing = ClientPathing::Always;
+    walk.world.path_answer = NavigationStatus::Held;
+    let log = capture_log(&mut walk.loot);
+
+    assert!(!walk.claim(true));
+    assert_eq!(walk.world.path_walks.len(), 1);
+    assert_eq!(walk.loot.client_walk_corpse(), CORPSE);
+    assert!(!contains_line(&log, "setting aside"));
+
+    // Not asked again on every pass.
+    walk.step(1.0);
+    assert!(!walk.claim(true));
+    assert_eq!(walk.world.path_walks.len(), 1);
+
+    // After the pause it is asked again, and the client takes it now.
+    walk.step(2.5);
+    walk.world.path_answer = NavigationStatus::Accepted;
+    assert!(walk.claim(true));
+    assert_eq!(walk.world.path_walks.len(), 2);
+    assert!(walk.approach.is_client_walking());
+    assert!(!contains_line(&log, "setting aside"));
+}
+
+// Source: MossTank register LOOT-8. A walk the client keeps holding for
+// another owner is given up after half a minute.
+#[test]
+fn a_walk_the_client_holds_for_half_a_minute_sets_the_corpse_aside() {
+    const CORPSE: u32 = 0x7000_204A;
+    let mut walk = Walk::new(corpse(CORPSE, 10.0), approach_settings(15.0, false));
+    walk.client_pathing = ClientPathing::Always;
+    walk.world.path_answer = NavigationStatus::Held;
+    let log = capture_log(&mut walk.loot);
+
+    assert!(!walk.claim(true));
+    for _ in 0..12 {
+        walk.step(3.0);
+        let _ = walk.claim(true);
+    }
+
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x7000204A for 200 seconds: another plugin or the player has been driving the character for 30 seconds"
+    ));
+    assert_eq!(walk.loot.client_walk_corpse(), 0);
+    assert!((10..=12).contains(&walk.world.path_walks.len()));
+}
+
+// Source: MossTank register LOOT-8. The client's walk to a corpse gets two
+// tries: after the second that ends short of it (interrupted, replaced),
+// the corpse is set aside for the blacklist period rather than walked to
+// without end. The walk's own stop on a lost turn is not counted.
+#[test]
+fn a_corpse_whose_client_walks_end_short_twice_is_set_aside() {
+    const CORPSE: u32 = 0x7000_204B;
+    let mut walk = Walk::new(corpse(CORPSE, 10.0), approach_settings(15.0, false));
+    walk.client_pathing = ClientPathing::Always;
+    walk.world.path_answer = NavigationStatus::Accepted;
+    let log = capture_log(&mut walk.loot);
+
+    // Stopped by the walk itself on lost turns: not counted.
+    for _ in 0..3 {
+        assert!(walk.claim(true));
+        walk.approach.stop_for_lost_turn(&mut walk.world);
+    }
+
+    // Interrupted by the player: the first try.
+    assert!(walk.claim(true));
+    walk.world.set_path_state(GoToState::Interrupted, None);
+    assert!(!walk.claim(true));
+    assert!(!contains_line(&log, "setting aside"));
+
+    // Replaced by a later walk: the second.
+    assert!(walk.claim(true));
+    walk.world.path_report.sequence += 1;
+    assert!(!walk.claim(true));
+
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x7000204B for 200 seconds: the client's walk there ended short of it 2 times (the last was replaced)"
+    ));
+    assert!(!walk.claim(true));
+    assert_eq!(walk.status(), "No corpse to walk to.");
+    assert_eq!(walk.world.path_walks.len(), 5);
+}

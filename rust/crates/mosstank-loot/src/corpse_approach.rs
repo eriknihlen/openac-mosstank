@@ -44,6 +44,11 @@ pub const OWN_RARE_WALK_GIVE_UP_SECONDS: f64 = 60.0;
 /// arm's reach, so the open that follows walks no farther.
 pub const CLIENT_WALK_ARRIVAL_METERS: f32 = 1.5;
 
+/// How long a corpse walk keeps asking for a walk the client holds for
+/// another owner (the player's own walk, or another plugin's) before the
+/// corpse is set aside, seconds. It asks again every [`STUCK_SECONDS`].
+pub const CLIENT_WALK_HELD_GIVE_UP_SECONDS: f64 = 30.0;
+
 /// What one call of the walk works with: the client, the looter whose pick
 /// it walks at (and whose settings bound it), and the creep band's
 /// settings once the shared stance gate is bound.
@@ -69,6 +74,15 @@ struct ClientWalk {
     sequence: i64,
 }
 
+/// A walk the client held for another owner: when the corpse walk first
+/// heard so and when it asks again, on the walk's own clock.
+#[derive(Debug, Clone, Copy)]
+struct HeldAsk {
+    corpse_id: u32,
+    since: f64,
+    next_ask: f64,
+}
+
 /// The corpse walk.
 #[allow(missing_debug_implementations)]
 pub struct CorpseApproachController {
@@ -83,6 +97,10 @@ pub struct CorpseApproachController {
     own_rare_walk_seconds: f64,
     /// The client's walk under way, if this walk asked for one.
     client_walk: Option<ClientWalk>,
+    /// The walk the client is holding for another owner, if it is.
+    held_ask: Option<HeldAsk>,
+    /// Seconds of host frames, for the pause between asks of a held walk.
+    clock: f64,
 }
 
 impl Default for CorpseApproachController {
@@ -108,6 +126,8 @@ impl CorpseApproachController {
             own_rare_walk_corpse: 0,
             own_rare_walk_seconds: 0.0,
             client_walk: None,
+            held_ask: None,
+            clock: 0.0,
         }
     }
 
@@ -173,6 +193,9 @@ impl CorpseApproachController {
     /// character does, so the bearing and range are asked again on the
     /// mover's own interval rather than once per rule pass.
     pub fn step_armed_mover(&mut self, turn: &mut ApproachTurn<'_>, elapsed_seconds: f64) {
+        if elapsed_seconds.is_finite() && elapsed_seconds > 0.0 {
+            self.clock += elapsed_seconds;
+        }
         if self.mover.is_armed()
             && self.goal_corpse != 0
             && self.goal_corpse == self.own_rare_walk_corpse
@@ -212,6 +235,7 @@ impl CorpseApproachController {
         if handed != 0 {
             return self.tick_client_walk(turn, handed);
         }
+        self.held_ask = None;
         let Some(corpse) = Self::resolve_goal(turn) else {
             return self.decline(turn.host, "No corpse to walk to.".to_owned());
         };
@@ -389,17 +413,42 @@ impl CorpseApproachController {
 
         let asked = self.client_walk.filter(|walk| walk.corpse_id == corpse_id);
         let Some(walk) = asked else {
+            let held = self.held_ask.filter(|held| held.corpse_id == corpse_id);
+            if held.is_some_and(|held| self.clock < held.next_ask) {
+                // Another owner's walk has the client: the corpse stays
+                // handed over and the pass goes on to the other rules.
+                return self.decline(turn.host, Self::held_status(&corpse));
+            }
             self.stop_client_walk(turn.host);
             self.mover.stop_movement(turn.host);
             let answer = turn
                 .host
                 .path_to_object(corpse_id, CLIENT_WALK_ARRIVAL_METERS);
+            if answer == NavigationStatus::Held {
+                // A walk held for another owner says nothing of the way to
+                // the corpse: it is asked for again after a pause, and given
+                // up only once it has been held for half a minute (MossTank
+                // register LOOT-8).
+                let since = held.map_or(self.clock, |held| held.since);
+                if self.clock - since >= CLIENT_WALK_HELD_GIVE_UP_SECONDS {
+                    self.held_ask = None;
+                    let why = format!(
+                        "another plugin or the player has been driving the character for {} seconds",
+                        format(CLIENT_WALK_HELD_GIVE_UP_SECONDS, "0")
+                    );
+                    return self.give_up_client_walk(turn, &corpse, &why);
+                }
+                self.held_ask = Some(HeldAsk {
+                    corpse_id,
+                    since,
+                    next_ask: self.clock + STUCK_SECONDS,
+                });
+                return self.decline(turn.host, Self::held_status(&corpse));
+            }
+            self.held_ask = None;
             if answer != NavigationStatus::Accepted {
                 let why = match answer {
                     NavigationStatus::Unavailable => "the client cannot path".to_owned(),
-                    NavigationStatus::Held => {
-                        "another plugin or the player is driving the character".to_owned()
-                    }
                     other => format!("the client refused the walk ({other:?})"),
                 };
                 return self.give_up_client_walk(turn, &corpse, &why);
@@ -415,9 +464,12 @@ impl CorpseApproachController {
         let report = turn.host.path_walk_report();
         if report.sequence != walk.sequence {
             // A later walk replaced it: whoever asked for that one has the
-            // character. The corpse goes back to the open step.
+            // character. The corpse goes back to the open step, the walk
+            // counted as one of its tries.
             self.client_walk = None;
             let _ = turn.loot.end_client_walk(turn.host, false, None);
+            turn.loot
+                .count_client_walk_ended_short(corpse_id, "was replaced");
             return self.decline(
                 turn.host,
                 format!("The client's walk to {} was replaced.", corpse.name),
@@ -434,8 +486,17 @@ impl CorpseApproachController {
                 self.decline(turn.host, format!("Standing at {}.", corpse.name))
             }
             GoToState::Stopped | GoToState::Interrupted | GoToState::Lost => {
+                // Ended short of the corpse by somebody else (this walk's own
+                // stop forgets the walk first and never reads its end): the
+                // corpse goes back to the open step, the walk counted as one
+                // of its tries so it is not walked to without end (MossTank
+                // register LOOT-8).
                 self.client_walk = None;
                 let _ = turn.loot.end_client_walk(turn.host, false, None);
+                turn.loot.count_client_walk_ended_short(
+                    corpse_id,
+                    &format!("ended ({:?})", report.state),
+                );
                 self.decline(
                     turn.host,
                     format!("The client's walk to {} ended.", corpse.name),
@@ -452,6 +513,14 @@ impl CorpseApproachController {
                 self.give_up_client_walk(turn, &corpse, &why)
             }
         }
+    }
+
+    /// The status line while the client holds the walk for another owner.
+    fn held_status(corpse: &LootCorpse) -> String {
+        format!(
+            "Waiting to walk to {}: another plugin or the player is driving the character.",
+            corpse.name
+        )
     }
 
     /// The client's pathing found no way to the corpse: it is set aside from

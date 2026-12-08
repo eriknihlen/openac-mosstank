@@ -173,6 +173,9 @@ pub struct LootController {
     pub(crate) client_walk: Option<ClientWalkHandover>,
     /// The corpses the client's route has already led the character to.
     pub(crate) client_walked_corpses: HashSet<u32>,
+    /// How many of the client's walks to each corpse ended short of it,
+    /// ended by somebody else (MossTank register LOOT-8).
+    pub(crate) client_walks_ended_short: HashMap<u32, u32>,
     /// Where the character stood when each corpse out of reach was set
     /// aside: it is tried again once the character is somewhere else
     /// (MossTank register LOOT-8).
@@ -341,6 +344,7 @@ impl LootController {
             open_walk: None,
             client_walk: None,
             client_walked_corpses: HashSet::new(),
+            client_walks_ended_short: HashMap::new(),
             unreachable_from: HashMap::new(),
             waiting_item: 0,
             waiting_name: String::new(),
@@ -911,6 +915,7 @@ impl LootController {
         self.corpse_blacklisted_at.clear();
         self.unreachable_from.clear();
         self.client_walked_corpses.clear();
+        self.client_walks_ended_short.clear();
         self.item_attempts.clear();
         self.abandoned_items.clear();
         self.refused_items.clear();

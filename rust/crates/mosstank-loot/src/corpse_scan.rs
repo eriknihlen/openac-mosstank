@@ -29,6 +29,12 @@ pub const UNREACHABLE_RETRY_METERS: f64 = 10.0;
 /// rule may not get the pass (navigation off, a lock held).
 pub const CLIENT_WALK_UNHELD_SECONDS: f64 = 3.0;
 
+/// How many of the client's walks to a corpse may end short of it (the
+/// player moved the character, a later walk replaced it, portal space)
+/// before the corpse is set aside for the blacklist period (MossTank
+/// register LOOT-8).
+pub const CLIENT_WALK_TRIES: u32 = 2;
+
 /// A corpse a walk could not get to, handed to the client's own pathing:
 /// the corpse walk asks the client for a route around what stood in the
 /// way (MossTank register LOOT-8).
@@ -741,6 +747,7 @@ impl LootController {
     pub(crate) fn forget_unreachable(&mut self, corpse_id: u32) {
         self.unreachable_from.remove(&corpse_id);
         self.client_walked_corpses.remove(&corpse_id);
+        self.client_walks_ended_short.remove(&corpse_id);
     }
 
     /// Whether the client's route has already led the character to this
@@ -835,6 +842,46 @@ impl LootController {
         };
         self.set_aside_unreachable_corpse(walk.corpse_id, &reason, &host.position());
         Some(reason)
+    }
+
+    /// The client's walk to a corpse ended short of it, ended by somebody
+    /// else (the player moved the character, a later walk replaced it,
+    /// portal space). After [`CLIENT_WALK_TRIES`] such walks the corpse is
+    /// set aside for the blacklist period, so it is not walked to without
+    /// end (MossTank register LOOT-8).
+    pub fn count_client_walk_ended_short(&mut self, corpse_id: u32, how: &str) {
+        if corpse_id == 0 {
+            return;
+        }
+        let ended = self
+            .client_walks_ended_short
+            .get(&corpse_id)
+            .copied()
+            .unwrap_or(0)
+            + 1;
+        if ended < CLIENT_WALK_TRIES {
+            self.client_walks_ended_short.insert(corpse_id, ended);
+            return;
+        }
+        self.client_walks_ended_short.remove(&corpse_id);
+        if self.client_walk_corpse() == corpse_id {
+            self.client_walk = None;
+        }
+        self.corpse_open_attempts.remove(&corpse_id);
+        self.corpse_blacklisted_at.insert(corpse_id, self.lifetime);
+        let timeout = clamp(
+            self.settings.blacklist_corpse_open_timeout_seconds,
+            1.0,
+            3600.0,
+        );
+        self.status = format!(
+            "Set aside a corpse the client's walks never reached for {} seconds.",
+            whole(timeout)
+        );
+        self.write_log(&format!(
+            "LootCorpse: setting aside 0x{corpse_id:08X} for {} seconds: the client's walk there ended short of it {ended} times (the last {how})",
+            whole(timeout)
+        ));
     }
 
     /// A corpse handed to the client's pathing that the corpse walk has not
