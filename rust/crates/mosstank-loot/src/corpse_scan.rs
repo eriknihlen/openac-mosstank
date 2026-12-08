@@ -13,11 +13,31 @@ use openac_plugin_compat::regex::{DotNetRegex, RegexOptions};
 use crate::controller::{DENIAL_SKIP_SECONDS, LootController, clamp, whole};
 use crate::host::{LootCorpse, LootHost};
 use mosstank_automation::heading;
-use mosstank_combat::mover::STUCK_PROGRESS_METERS;
+use mosstank_combat::mover::{STUCK_PROGRESS_METERS, STUCK_SECONDS};
 
 /// The radius the open step picks within -- arm's reach, a little over five
 /// metres. Outside it the corpse is the approach step's business.
 pub const CORPSE_OPEN_RANGE_METERS: f64 = 240.0 / 48.0;
+
+/// The walk an open makes to its corpse while the use is unanswered.
+#[derive(Debug, Clone)]
+pub(crate) struct OpenWalk {
+    /// The corpse opened.
+    pub(crate) corpse_id: u32,
+    /// Where it lies.
+    pub(crate) corpse_position: Position,
+    /// The item-use answer the client had given when it was opened.
+    pub(crate) completion_revision: i64,
+    /// The nearest the character has come to it, metres.
+    pub(crate) closest_meters: f64,
+    /// When it came that near, on the controller's clock.
+    pub(crate) closest_at: f64,
+    /// The client has shown the character moving since the open: a walk
+    /// is under way. Until then nothing is timed, so a corpse in reach
+    /// (opened without a walk) is never set aside however late the server
+    /// answers.
+    pub(crate) under_way: bool,
+}
 
 /// The margin the reference adds to the approach range when it asks
 /// whether an undescribed corpse is close enough to hold the walks off: ten
@@ -665,6 +685,87 @@ impl LootController {
         if self.active_corpse != 0 {
             self.open_walk_called_off = true;
         }
+        self.open_walk = None;
+    }
+
+    /// An open just went out: the walk it makes to the corpse (the server's
+    /// when the use is sent at once) is watched from here, if the client
+    /// can place the corpse.
+    pub(crate) fn begin_open_walk(&mut self, host: &mut dyn LootHost, corpse: &LootCorpse) {
+        self.open_walk = corpse.position.clone().map(|corpse_position| OpenWalk {
+            corpse_id: corpse.object_id,
+            closest_meters: heading::horizontal_distance_meters(&host.position(), &corpse_position),
+            corpse_position,
+            completion_revision: self.open_completion_revision,
+            closest_at: self.lifetime,
+            under_way: false,
+        });
+    }
+
+    /// An open out of arm's reach walks the character to the corpse first,
+    /// and the use stays unanswered (the client busy) until the walk
+    /// arrives or the server gives it up. A walk that gets no closer for the
+    /// mover's stuck time has something between the character and the
+    /// corpse: opening it again sends the same walk into the same obstacle,
+    /// every time the server gives up, so the corpse is set aside for the
+    /// blacklist period (MossTank register LOOT-8). The stuck time counts
+    /// from the first pass the client shows the character moving: a corpse
+    /// in reach is used without a walk, and the character standing still
+    /// while the answer is late is not a walk that got nowhere. True when it
+    /// was.
+    pub(crate) fn give_up_open_walk_that_gets_no_closer(
+        &mut self,
+        host: &mut dyn LootHost,
+        current: u32,
+    ) -> bool {
+        let Some(walk) = self.open_walk.as_mut() else {
+            return false;
+        };
+        // Opened, or answered (arrived, refused or given up by the server):
+        // the walk is over, and what follows is the open's own business.
+        if current == walk.corpse_id
+            || !host.items_busy()
+            || host.last_item_completion().revision != walk.completion_revision
+        {
+            self.open_walk = None;
+            return false;
+        }
+        let navigation = host.navigation_snapshot();
+        let distance =
+            heading::horizontal_distance_meters(&navigation.position, &walk.corpse_position);
+        if !walk.under_way {
+            if !navigation.is_moving {
+                return false;
+            }
+            walk.under_way = true;
+            walk.closest_meters = distance;
+            walk.closest_at = self.lifetime;
+            return false;
+        }
+        if distance <= walk.closest_meters - STUCK_PROGRESS_METERS {
+            walk.closest_meters = distance;
+            walk.closest_at = self.lifetime;
+            return false;
+        }
+        if self.lifetime - walk.closest_at < STUCK_SECONDS {
+            return false;
+        }
+        let unreached = walk.corpse_id;
+        self.open_walk = None;
+        if self.active_corpse == unreached {
+            self.active_corpse = 0;
+            self.active_corpse_saw_contents = false;
+            self.active_corpse_is_own_death = false;
+            self.state_age = 0.0;
+        }
+        self.set_aside_unreachable_corpse(
+            unreached,
+            &format!(
+                "the walk to it got no closer for {} seconds",
+                whole(STUCK_SECONDS)
+            ),
+        );
+        true
     }
 
     /// An open of a corpse out of arm's reach is the client's walk first;

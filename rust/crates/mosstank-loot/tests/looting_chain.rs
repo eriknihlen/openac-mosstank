@@ -9,8 +9,8 @@ use ac_plugin_abi::items::{
     ItemUseCompletion,
 };
 use common::{
-    Lines, PLAYER, World, bind_locks, capture_log, chain_corpse, contains_line, enabled_settings,
-    item, lines_with, rule,
+    Lines, PLAYER, World, approach_corpse, bind_locks, capture_log, chain_corpse, contains_line,
+    enabled_settings, item, lines_with, rule,
 };
 use mosstank_automation::locks::{ActionLockKind, SharedActionLocks};
 use mosstank_formats::utl::LootAction;
@@ -961,4 +961,110 @@ fn an_open_whose_walk_the_corpse_walk_called_off_is_opened_again() {
     assert!(controller.tick(&mut world, 0.3, true));
     assert_eq!(world.opened, [CORPSE, CORPSE]);
     assert!(!contains_line(&log, "setting aside"));
+}
+
+/// An open of a corpse a few metres off that goes out at once, the server
+/// walking the character there (`open_walked_by_server`), with the corpse
+/// placed `distance` metres due north of the character.
+fn open_walked_by_the_server(
+    corpse: u32,
+    distance: f32,
+) -> (World, LootController, SharedActionLocks, Lines) {
+    let settings = LootSettings {
+        corpse_open_timeout_seconds: 1.5,
+        ..chain_settings("*")
+    };
+    let mut world = World {
+        open_walked_by_server: true,
+        ..World::with_corpses(vec![approach_corpse(corpse, distance)])
+    };
+    let mut controller = LootController::new(settings);
+    let log = capture_log(&mut controller);
+    let locks = bind_locks(&mut controller);
+    assert!(controller.tick(&mut world, 0.3, true));
+    assert_eq!(world.opened, [corpse]);
+    assert_eq!(world.requested, corpse);
+    assert!(world.items_busy);
+    (world, controller, locks, log)
+}
+
+// Source: MossTank register LOOT-8. Seen live on a corpse just across a wall
+// from the character: the server walked the character into the wall until
+// it gave the walk up, and the corpse was opened again, the same walk each
+// time, for minutes.
+#[test]
+fn an_open_whose_walk_gets_no_closer_sets_the_corpse_aside() {
+    const UNREACHABLE: u32 = 0x7000_1306;
+    let (mut world, mut controller, locks, log) = open_walked_by_the_server(UNREACHABLE, 4.0);
+
+    // The server walks the character into the wall: it gets no closer.
+    world.navigation_moving = true;
+    for _ in 0..6 {
+        locks.borrow_mut().advance(0.5);
+        assert!(controller.tick(&mut world, 0.5, true));
+        assert!(!contains_line(&log, "setting aside"));
+    }
+    locks.borrow_mut().advance(0.5);
+    assert!(!controller.tick(&mut world, 0.5, true));
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x70001306 for 200 seconds: the walk to it got no closer for 3 seconds"
+    ));
+    assert_eq!(
+        controller.status,
+        "Set aside a corpse out of reach for 200 seconds."
+    );
+
+    // The server gives its walk up; the corpse is not opened again.
+    world.use_completion = ItemUseCompletion {
+        revision: world.use_completion.revision + 1,
+        source_id: UNREACHABLE,
+        target_id: 0,
+        weenie_error: 0,
+    };
+    world.items_busy = false;
+    world.requested = 0;
+    locks.borrow_mut().advance(0.5);
+    assert!(!controller.tick(&mut world, 0.5, true));
+    assert_eq!(world.opened, [UNREACHABLE]);
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn an_open_whose_walk_gets_closer_is_left_to_arrive() {
+    const CORPSE: u32 = 0x7000_1307;
+    let (mut world, mut controller, locks, log) = open_walked_by_the_server(CORPSE, 4.8);
+
+    // A walk held up behind something for a while, then on its way: each
+    // stretch without a metre gained stays inside the stuck time.
+    world.navigation_moving = true;
+    for _ in 0..4 {
+        for _ in 0..5 {
+            locks.borrow_mut().advance(0.5);
+            assert!(controller.tick(&mut world, 0.5, true));
+        }
+        world.navigation_position.north_south += 1.0 / 240.0;
+    }
+    assert!(!contains_line(&log, "setting aside"));
+    assert_eq!(world.opened, [CORPSE]);
+}
+
+// Source: MossTank register LOOT-8. A corpse in reach is opened without a
+// walk: the character stands still while the server answers, however late
+// (a lag spike), and the corpse is not set aside.
+#[test]
+fn an_open_answered_late_while_the_character_stands_still_is_not_set_aside() {
+    const CORPSE: u32 = 0x7000_1308;
+    let (mut world, mut controller, locks, log) = open_walked_by_the_server(CORPSE, 1.0);
+
+    // Six seconds without an answer, the character standing at the corpse.
+    for _ in 0..12 {
+        locks.borrow_mut().advance(0.5);
+        assert!(controller.tick(&mut world, 0.5, true));
+    }
+    assert!(!contains_line(&log, "setting aside"));
+    assert_ne!(
+        controller.status,
+        "Set aside a corpse out of reach for 200 seconds."
+    );
 }

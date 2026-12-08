@@ -239,6 +239,8 @@ pub fn classification(
 #[derive(Debug)]
 pub struct World {
     pub navigation_position: Position,
+    /// The client shows the character moving (a walk under way).
+    pub navigation_moving: bool,
     /// Whether the navigation snapshot says the world is there (the
     /// corpse walk's `ApproachAutomation`).
     pub navigation_available: bool,
@@ -289,6 +291,10 @@ pub struct World {
     /// is requested and the client is busy until the walk ends (the test
     /// ends it).
     pub open_walks_first: bool,
+    /// An accepted open goes out at once and the server walks the
+    /// character to the corpse: the container is requested and the client
+    /// is busy until the server answers the use (the test answers it).
+    pub open_walked_by_server: bool,
     pub one_description_at_a_time: bool,
     pub never_answers: HashSet<u32>,
     pub presented_object_id: u32,
@@ -300,6 +306,7 @@ impl Default for World {
     fn default() -> Self {
         Self {
             navigation_position: Position::default(),
+            navigation_moving: false,
             navigation_available: false,
             intents: Vec::new(),
             movement_clears: 0,
@@ -341,6 +348,7 @@ impl Default for World {
             unreadable_properties: HashSet::new(),
             open_result: ItemStatus::Started,
             open_walks_first: false,
+            open_walked_by_server: false,
             one_description_at_a_time: false,
             never_answers: HashSet::new(),
             presented_object_id: 0,
@@ -600,6 +608,7 @@ impl Automation for World {
         NavigationSnapshot {
             is_available: self.navigation_available,
             position: self.navigation_position.clone(),
+            is_moving: self.navigation_moving,
             ..NavigationSnapshot::default()
         }
     }
@@ -674,7 +683,7 @@ impl LootHost for World {
     }
 
     fn loot_open(&mut self, container_id: u32) -> ItemResult {
-        if self.open_walks_first && self.items_busy {
+        if (self.open_walks_first || self.open_walked_by_server) && self.items_busy {
             return ItemResult::of(ItemStatus::Busy);
         }
         self.opened.push(container_id);
@@ -684,6 +693,9 @@ impl LootHost for World {
         if self.open_walks_first {
             self.items_busy = true;
             return ItemResult::of(ItemStatus::Started);
+        }
+        if self.open_walked_by_server {
+            self.items_busy = true;
         }
         self.requested = container_id;
         ItemResult::of(ItemStatus::Started)
