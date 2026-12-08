@@ -1251,6 +1251,17 @@ impl Tank {
             .scheduler
             .last_executed_index()
             .map(|index| self.scheduler.main_rules()[index].name());
+        // The corpse walk's own route through the client is not held up by
+        // the hold MossTank puts on the client's walks.
+        if self.core.corpse_approach.is_client_walking()
+            && matches!(
+                last_rule.as_deref(),
+                Some("NavigateCorpsePriority" | "NavigateCorpseIdle")
+            )
+            && !self.core.buff_rule.is_bursting()
+        {
+            return None;
+        }
         mosstank_nav::route_view::walk_pause_reason_for(
             self.scheduler.is_running(),
             last_rule.as_deref(),

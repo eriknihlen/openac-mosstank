@@ -17,7 +17,7 @@ use mosstank_formats::utl::LootAction;
 use mosstank_settings::model::{ConsumableCategory, LootSettings};
 use openac_plugin_compat::number;
 
-use crate::corpse_scan::OpenWalk;
+use crate::corpse_scan::{ClientWalkHandover, OpenWalk};
 use crate::donors::{DonorStore, ManaDonorJournal};
 use crate::host::{LootHost, status_name};
 use crate::mana::{self, ManaFillOutcome, ManaStoneTransferPlan, TransferChecks};
@@ -168,6 +168,20 @@ pub struct LootController {
     /// The walk an open still unanswered makes to its corpse, watched for
     /// getting no closer (MossTank register LOOT-8).
     pub(crate) open_walk: Option<OpenWalk>,
+    /// The corpse a walk that got no closer handed to the client's own
+    /// pathing, for the corpse walk to take up (MossTank register LOOT-8).
+    pub(crate) client_walk: Option<ClientWalkHandover>,
+    /// How many corpses have been handed to the client's pathing.
+    pub(crate) client_walk_handovers: u64,
+    /// The corpses the client's route has already led the character to.
+    pub(crate) client_walked_corpses: HashSet<u32>,
+    /// How many of the client's walks to each corpse ended short of it,
+    /// ended by somebody else (MossTank register LOOT-8).
+    pub(crate) client_walks_ended_short: HashMap<u32, u32>,
+    /// Where the character stood when each corpse out of reach was set
+    /// aside: it is tried again once the character is somewhere else
+    /// (MossTank register LOOT-8).
+    pub(crate) unreachable_from: HashMap<u32, Position>,
     pub(crate) waiting_item: u32,
     pub(crate) waiting_name: String,
     pub(crate) waiting_action: LootAction,
@@ -330,6 +344,11 @@ impl LootController {
             open_position: Position::default(),
             open_walk_called_off: false,
             open_walk: None,
+            client_walk: None,
+            client_walk_handovers: 0,
+            client_walked_corpses: HashSet::new(),
+            client_walks_ended_short: HashMap::new(),
+            unreachable_from: HashMap::new(),
             waiting_item: 0,
             waiting_name: String::new(),
             waiting_action: LootAction::NoLoot,
@@ -576,6 +595,8 @@ impl LootController {
         }
         self.lifetime += elapsed;
         self.observe_chat(host);
+        self.release_corpses_reachable_again(&host.position());
+        self.give_up_client_walk_not_taken_up(host);
         if self.give_up_open_walk_that_gets_no_closer(host, current) {
             return false;
         }
@@ -641,7 +662,7 @@ impl LootController {
             }
         }
 
-        self.set_aside_open_that_never_left(host, current);
+        self.hand_over_open_that_never_left(host, current);
 
         if !can_act {
             return false;
@@ -895,6 +916,9 @@ impl LootController {
         self.corpse_open_attempts.clear();
         self.corpse_description_attempts.clear();
         self.corpse_blacklisted_at.clear();
+        self.unreachable_from.clear();
+        self.client_walked_corpses.clear();
+        self.client_walks_ended_short.clear();
         self.item_attempts.clear();
         self.abandoned_items.clear();
         self.refused_items.clear();
@@ -2011,6 +2035,7 @@ impl LootController {
         self.mana_transfer_revision = 0;
         self.combine_pending = None;
         self.open_walk = None;
+        self.client_walk = None;
         self.state_age = 0.0;
     }
 

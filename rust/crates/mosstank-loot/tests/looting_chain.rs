@@ -891,7 +891,7 @@ fn open_and_wait_out_the_window(corpse: u32) -> (World, LootController, SharedAc
 // wall in Holtburg (openac-rust
 // `docs/evidence/r10/2026-10-15-mosstank-loot-slow-ticks.md`).
 #[test]
-fn an_open_whose_walk_covered_no_ground_sets_the_corpse_aside() {
+fn an_open_whose_walk_covered_no_ground_is_handed_to_the_clients_pathing() {
     const UNREACHABLE: u32 = 0x7000_1301;
     const NEXT: u32 = 0x7000_1302;
     let (mut world, mut controller, locks, log) = open_and_wait_out_the_window(UNREACHABLE);
@@ -902,14 +902,38 @@ fn an_open_whose_walk_covered_no_ground_sets_the_corpse_aside() {
     assert_eq!(world.opened, [UNREACHABLE]);
     assert!(contains_line(
         &log,
-        "LootCorpse: setting aside 0x70001301 for 200 seconds: the walk to it covered no ground"
+        "LootCorpse: asking the client for a route to 0x70001301: the walk to it covered no ground"
     ));
+    assert_eq!(controller.client_walk_corpse(), UNREACHABLE);
 
-    // The pass goes on to the next corpse, and the one set aside stays aside.
+    // The open step leaves the corpse to the corpse walk and goes on to
+    // the next one.
     world.corpses.push(chain_corpse(NEXT, 3.0));
     locks.borrow_mut().advance(0.3);
     assert!(controller.tick(&mut world, 0.3, true));
     assert_eq!(world.opened, [UNREACHABLE, NEXT]);
+}
+
+// Source: MossTank register LOOT-8. With the corpse walk never taking the
+// corpse up (its rule does not get the pass), it is set aside as before.
+#[test]
+fn a_corpse_the_corpse_walk_never_takes_up_is_set_aside() {
+    const UNREACHABLE: u32 = 0x7000_1308;
+    let (mut world, mut controller, locks, log) = open_and_wait_out_the_window(UNREACHABLE);
+    world.items_busy = false;
+    assert!(!controller.tick(&mut world, 0.3, true));
+    assert_eq!(controller.client_walk_corpse(), UNREACHABLE);
+
+    for _ in 0..11 {
+        locks.borrow_mut().advance(0.3);
+        let _ = controller.tick(&mut world, 0.3, true);
+    }
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x70001308 for 200 seconds: the walk to it covered no ground; the corpse walk did not take it up"
+    ));
+    assert_eq!(controller.client_walk_corpse(), 0);
+    assert_eq!(world.opened, [UNREACHABLE]);
 }
 
 // Source: MossTank register LOOT-8.
@@ -993,7 +1017,7 @@ fn open_walked_by_the_server(
 // it gave the walk up, and the corpse was opened again, the same walk each
 // time, for minutes.
 #[test]
-fn an_open_whose_walk_gets_no_closer_sets_the_corpse_aside() {
+fn an_open_whose_walk_gets_no_closer_is_handed_to_the_clients_pathing() {
     const UNREACHABLE: u32 = 0x7000_1306;
     let (mut world, mut controller, locks, log) = open_walked_by_the_server(UNREACHABLE, 4.0);
 
@@ -1008,12 +1032,13 @@ fn an_open_whose_walk_gets_no_closer_sets_the_corpse_aside() {
     assert!(!controller.tick(&mut world, 0.5, true));
     assert!(contains_line(
         &log,
-        "LootCorpse: setting aside 0x70001306 for 200 seconds: the walk to it got no closer for 3 seconds"
+        "LootCorpse: asking the client for a route to 0x70001306: the walk to it got no closer for 3 seconds"
     ));
     assert_eq!(
         controller.status,
-        "Set aside a corpse out of reach for 200 seconds."
+        "Walking to a corpse on the client's route."
     );
+    assert_eq!(controller.client_walk_corpse(), UNREACHABLE);
 
     // The server gives its walk up; the corpse is not opened again.
     world.use_completion = ItemUseCompletion {
@@ -1067,4 +1092,66 @@ fn an_open_answered_late_while_the_character_stands_still_is_not_set_aside() {
         controller.status,
         "Set aside a corpse out of reach for 200 seconds."
     );
+}
+
+// Source: MossTank register LOOT-8. While the client holds one corpse's
+// walk for another owner, the corpse walk steers nothing: the open of
+// another corpse keeps its wall safeguard, and its walk into the wall is
+// still caught.
+#[test]
+fn a_walk_held_for_another_owner_leaves_another_opens_wall_safeguard_on() {
+    use ac_plugin_abi::navigation::NavigationStatus;
+    use mosstank_formats::route::ClientPathing;
+    use mosstank_loot::corpse_approach::{ApproachTurn, CorpseApproachController};
+
+    const HELD: u32 = 0x7000_1309;
+    const BEHIND_A_WALL: u32 = 0x7000_130A;
+    let settings = LootSettings {
+        corpse_open_timeout_seconds: 1.5,
+        ..chain_settings("*")
+    };
+    let mut world = World {
+        open_walked_by_server: true,
+        navigation_available: true,
+        path_answer: NavigationStatus::Held,
+        ..World::with_corpses(vec![
+            approach_corpse(HELD, 10.0),
+            approach_corpse(BEHIND_A_WALL, 4.0),
+        ])
+    };
+    let mut controller = LootController::new(settings);
+    let log = capture_log(&mut controller);
+    let locks = bind_locks(&mut controller);
+    let mut approach = CorpseApproachController::new();
+    controller.hand_corpse_to_client_walk(&mut world, HELD, "a wall");
+
+    let mut pass = |world: &mut World, controller: &mut LootController| {
+        let mut turn = ApproachTurn {
+            host: world,
+            loot: controller,
+            creep: None,
+            client_pathing: ClientPathing::WhenStuck,
+        };
+        let claimed = approach.claim_from_rule_pass(&mut turn, true);
+        approach.step_armed_mover(&mut turn, 0.5);
+        claimed
+    };
+
+    // The client holds the walk: the corpse walk lets the pass go on, and
+    // the open goes out to the other corpse, the server walking to it.
+    assert!(!pass(&mut world, &mut controller));
+    assert!(controller.tick(&mut world, 0.3, true));
+    assert_eq!(world.opened, [BEHIND_A_WALL]);
+
+    // The server walks the character into the wall: it gets no closer.
+    world.navigation_moving = true;
+    for _ in 0..8 {
+        let _ = pass(&mut world, &mut controller);
+        locks.borrow_mut().advance(0.5);
+        let _ = controller.tick(&mut world, 0.5, true);
+    }
+    assert!(contains_line(
+        &log,
+        "LootCorpse: asking the client for a route to 0x7000130A: the walk to it got no closer for 3 seconds"
+    ));
 }

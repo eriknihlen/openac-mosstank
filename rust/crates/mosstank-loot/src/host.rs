@@ -8,6 +8,7 @@ use ac_plugin_abi::items::{
     AppraisalState, InventoryCompletion, InventoryItem, ItemResult, ItemStatus, LootClassification,
     LootContainer, LootContext, LootedItem,
 };
+use ac_plugin_abi::navigation::{GoToReport, NavigationStatus};
 use ac_plugin_abi::world::{ItemProperties, Position, WorldObject};
 use mosstank_automation::Automation;
 
@@ -168,6 +169,26 @@ pub trait LootHost: Automation {
 
     /// Tells a classifier an item went away; whether it heard.
     fn notify_item_removed(&mut self, classifier_id: &str, object_id: u32) -> bool;
+
+    // --- The walks the client plans (`GoTo`).
+
+    /// Walks to an object along a route the client plans around what
+    /// stands in the way, ending within `arrival_meters` of it
+    /// (`GoTo(objectId, arrivalMeters)`).
+    fn path_to_object(&mut self, object_id: u32, arrival_meters: f32) -> NavigationStatus {
+        let _ = (object_id, arrival_meters);
+        NavigationStatus::Unavailable
+    }
+
+    /// Ends the walk this plugin asked the client for.
+    fn stop_path_walk(&mut self) -> NavigationStatus {
+        NavigationStatus::Unavailable
+    }
+
+    /// The latest walk the client planned.
+    fn path_walk_report(&mut self) -> GoToReport {
+        GoToReport::default()
+    }
 
     // --- The plugin's own storage (`IPluginHost.Storage`).
 

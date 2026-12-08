@@ -339,6 +339,7 @@ impl Tank {
                     combat: &core.settings.combat,
                     vitals: &core.settings.vitals,
                 }),
+                client_pathing: core.settings.navigation.client_pathing,
             };
             core.corpse_approach
                 .step_armed_mover(&mut turn, elapsed_seconds);
@@ -1020,7 +1021,7 @@ impl Core {
             self.navigation.stop_for_macro_stop(&mut turn);
         }
         // The walk to a corpse holds nothing but the keys.
-        self.corpse_approach.stop_for_lost_turn(client.rules());
+        self.corpse_approach.stop_for_lost_turn(client.looter());
     }
 
     /// `ClearMossTankActionLocks`.

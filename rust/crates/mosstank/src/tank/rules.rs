@@ -340,6 +340,7 @@ impl TankCx<'_> {
                 combat: &core.settings.combat,
                 vitals: &core.settings.vitals,
             }),
+            client_pathing: core.settings.navigation.client_pathing,
         };
         core.corpse_approach
             .claim_from_rule_pass(&mut turn, context.can_act)
@@ -356,6 +357,7 @@ impl TankCx<'_> {
                 combat: &core.settings.combat,
                 vitals: &core.settings.vitals,
             }),
+            client_pathing: core.settings.navigation.client_pathing,
         };
         core.corpse_approach.is_outside_creep_distance(&mut turn)
     }
@@ -1028,7 +1030,7 @@ fn corpse_walk(name: &str, priority: bool) -> ControllerMacroRule<TankFamily> {
         .with_lost_turn(hook(|cx| {
             cx.core
                 .corpse_approach
-                .stop_for_lost_turn(cx.client.rules());
+                .stop_for_lost_turn(cx.client.looter());
         }))
         .with_running_detail(text(|cx| Some(cx.core.corpse_approach.running_detail())))
         .with_decline_reason(text(|cx| Some(cx.core.corpse_approach.status().to_owned())))
