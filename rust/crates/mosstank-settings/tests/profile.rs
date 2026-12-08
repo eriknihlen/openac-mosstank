@@ -697,3 +697,34 @@ fn item_use_specifiers_rewrite_every_row_of_an_item() {
         .collect();
     assert_eq!(pairs, [(10, 0), (11, 2), (10, 0)]);
 }
+
+/// Issue #62: a profile whose Settings table has no row for an option keeps
+/// a changed value only if the save adds the row. VTank's setter appends
+/// one (the name in the first column, the value in the second, every other
+/// column an empty cell), so the file reads back in both.
+#[test]
+fn an_option_without_a_settings_row_is_saved_into_a_new_row() {
+    let mut settings = AllSettings::default();
+    let mut document = load(&single_setting_usd("EnableLooting", "b", "False"), &mut settings);
+    assert!(settings.inventory.loot.read_unknown_scrolls, "default is on");
+
+    settings.inventory.loot.read_unknown_scrolls = false;
+    settings.combat.maximum_range = 30.0;
+    let text = save(&mut document, &mut settings);
+
+    let mut reread = AllSettings::default();
+    let reread_document = load(&text, &mut reread);
+    assert!(!reread.inventory.loot.read_unknown_scrolls);
+    assert!((reread.combat.maximum_range - 30.0).abs() < 1e-9);
+
+    let table = find_table(&reread_document, "Settings");
+    let row = table
+        .rows
+        .iter()
+        .find(|row| row.cells[0].as_string() == "ReadUnknownScrolls")
+        .expect("a ReadUnknownScrolls row was added");
+    assert_eq!(row.cells.len(), 4);
+    assert_eq!(row.cells[1], VtankCell::bool(false));
+    assert_eq!(row.cells[2], VtankCell::tagged("0"));
+    assert_eq!(row.cells[3], VtankCell::tagged("0"));
+}
