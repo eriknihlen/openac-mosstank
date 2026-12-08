@@ -139,6 +139,7 @@ impl UbTools {
 
     /// The tinker run's frame (`TickTinkering`, before the command jump).
     pub fn tick_tinkering(&mut self, call: &mut UbCall<'_>, elapsed_seconds: f64) {
+        self.tinker.tick(call, elapsed_seconds);
         self.tinker.manager_mut().on_tick(call, elapsed_seconds);
     }
 

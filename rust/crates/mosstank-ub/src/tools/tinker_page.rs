@@ -5,7 +5,7 @@
 //! it: the plan and the run live in [`TinkerJobManager`], and every number
 //! on the page is read back out of it.
 
-use ac_plugin_abi::items::InventoryItem;
+use ac_plugin_abi::items::{InventoryItem, ItemStatus};
 use ac_plugin_abi::world::ObjectClass;
 use mosstank_data::material::{self, Material};
 use mosstank_data::tinker::{self, IMBUE_DAMAGE_TYPES, IMBUE_SALVAGE, MAXIMUM_ATTEMPTS};
@@ -29,6 +29,32 @@ pub const TINKER_FAILURE_COLOR: u32 = 0x00C0_3838;
 const MIN_PERCENTAGE: &str = "AutoTinker.MinPercentage";
 const MAX_TINKS: &str = "AutoTinker.MaxTinks";
 
+/// How often an appraisal the client is too busy for is asked again, as
+/// the reference's identify queue paces its requests.
+const APPRAISAL_INTERVAL_SECONDS: f64 = 0.5;
+/// How long an asked appraisal may go unanswered before the step is
+/// dropped.
+const APPRAISAL_TIMEOUT_SECONDS: f64 = 10.0;
+
+/// The step that waits on the item's appraisal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AfterAppraisal {
+    /// Add Selected: take the item.
+    Take,
+    /// Populate: plan the run.
+    Plan,
+}
+
+/// An appraisal a step waits on.
+#[derive(Debug, Clone)]
+struct PendingAppraisal {
+    object_id: u32,
+    then: AfterAppraisal,
+    asked: bool,
+    since_request: f64,
+    waited: f64,
+}
+
 /// The page and the manager behind it.
 #[derive(Debug, Clone)]
 pub struct TinkerPage {
@@ -44,6 +70,7 @@ pub struct TinkerPage {
     imbue_salvage_choice: String,
     imbue_damage_type_choice: String,
     imbue_row_index: i32,
+    appraisal: Option<PendingAppraisal>,
 }
 
 impl Default for TinkerPage {
@@ -87,6 +114,7 @@ impl TinkerPage {
             imbue_salvage_choice,
             imbue_damage_type_choice: damage_type,
             imbue_row_index: -1,
+            appraisal: None,
         }
     }
 
@@ -118,8 +146,11 @@ impl TinkerPage {
     }
 
     /// Takes what the client has selected as the item to tinker, and narrows
-    /// the salvage choice to what is worth putting on it.
+    /// the salvage choice to what is worth putting on it. How many tinks an
+    /// item has taken arrives only with an appraisal, so an item not yet
+    /// appraised is appraised first and taken when the answer is in.
     pub fn add_selected_item(&mut self, call: &mut UbCall<'_>) {
+        self.appraisal = None;
         self.manager.stop();
         self.manager.clear_plan();
         self.manager.scan_inventory(call.host);
@@ -130,6 +161,23 @@ impl TinkerPage {
             self.manager.try_owned(selected).cloned()
         };
         let Some(item) = item else {
+            "Select an item first".clone_into(&mut self.notice);
+            return;
+        };
+        if !can_be_tinkered(&item) {
+            self.item_id = 0;
+            "[None]".clone_into(&mut self.item_label);
+            "Item cannot be tinkered".clone_into(&mut self.notice);
+            return;
+        }
+        self.appraise_then(call, item.object_id, AfterAppraisal::Take);
+    }
+
+    /// The item, appraised: re-read, and taken when it can still be
+    /// tinkered.
+    fn take_item(&mut self, call: &mut UbCall<'_>, object_id: u32) {
+        self.manager.scan_inventory(call.host);
+        let Some(item) = self.manager.try_owned(object_id).cloned() else {
             "Select an item first".clone_into(&mut self.notice);
             return;
         };
@@ -228,10 +276,18 @@ impl TinkerPage {
         "Populate the list again for the new stop-at count.".clone_into(&mut self.notice);
     }
 
-    /// Plans the run on the item the page holds.
+    /// Plans the run on the item the page holds, once the item's appraisal
+    /// is in: the plan starts from the tinks it has already taken.
     pub fn populate_tinker_list(&mut self, call: &mut UbCall<'_>) {
         if self.item_id == 0 {
             "select an item first".clone_into(&mut self.notice);
+            return;
+        }
+        self.appraise_then(call, self.item_id, AfterAppraisal::Plan);
+    }
+
+    fn plan(&mut self, call: &mut UbCall<'_>) {
+        if self.item_id == 0 {
             return;
         }
         let maximum = maximum_attempts(call.settings);
@@ -252,8 +308,77 @@ impl TinkerPage {
         self.manager.start(call);
     }
 
+    /// Appraises the item, unless an appraisal of it is already in, and
+    /// then takes the step (the reference's `Assessor.Job` with one item).
+    fn appraise_then(&mut self, call: &mut UbCall<'_>, object_id: u32, then: AfterAppraisal) {
+        let needed = !has_appraisal_data(call, object_id);
+        call.write_ub(&format!(
+            "new Assessor.Job initialized with {} items...",
+            usize::from(needed)
+        ));
+        if !needed {
+            self.after_appraisal(call, object_id, then);
+            return;
+        }
+        "Appraising the item...".clone_into(&mut self.notice);
+        self.appraisal = Some(PendingAppraisal {
+            object_id,
+            then,
+            asked: false,
+            since_request: APPRAISAL_INTERVAL_SECONDS,
+            waited: 0.0,
+        });
+        self.tick(call, 0.0);
+    }
+
+    fn after_appraisal(&mut self, call: &mut UbCall<'_>, object_id: u32, then: AfterAppraisal) {
+        match then {
+            AfterAppraisal::Take => self.take_item(call, object_id),
+            AfterAppraisal::Plan => self.plan(call),
+        }
+    }
+
+    /// One frame: asks for the appraisal a step waits on, while the client
+    /// is busy with another, and takes the step once it is in.
+    pub fn tick(&mut self, call: &mut UbCall<'_>, elapsed_seconds: f64) {
+        let Some(pending) = self.appraisal.as_mut() else {
+            return;
+        };
+        let object_id = pending.object_id;
+        if has_appraisal_data(call, object_id) {
+            let then = pending.then;
+            self.appraisal = None;
+            self.after_appraisal(call, object_id, then);
+            return;
+        }
+        pending.since_request += elapsed_seconds;
+        if pending.asked {
+            pending.waited += elapsed_seconds;
+            if pending.waited >= APPRAISAL_TIMEOUT_SECONDS {
+                self.appraisal = None;
+                "The item could not be appraised; try again.".clone_into(&mut self.notice);
+            }
+            return;
+        }
+        if pending.since_request < APPRAISAL_INTERVAL_SECONDS {
+            return;
+        }
+        pending.since_request = 0.0;
+        let asked = call.host.identify(object_id);
+        match asked.status {
+            // Another appraisal holds the client; asked again shortly.
+            ItemStatus::Busy => {}
+            ItemStatus::Started => pending.asked = true,
+            _ => {
+                self.appraisal = None;
+                "The item could not be appraised; try again.".clone_into(&mut self.notice);
+            }
+        }
+    }
+
     /// Stops the run and drops what is left of the plan.
     pub fn stop(&mut self) {
+        self.appraisal = None;
         self.manager.stop();
         "Stopped.".clone_into(&mut self.notice);
     }
@@ -572,4 +697,11 @@ fn row_color(row: &TinkerListRow) -> u32 {
         Some(false) => TINKER_FAILURE_COLOR,
         None => TINKER_ROW_COLOR,
     }
+}
+
+/// An appraisal of the object has arrived.
+fn has_appraisal_data(call: &mut UbCall<'_>, object_id: u32) -> bool {
+    call.host
+        .object(object_id)
+        .is_some_and(|known| known.has_appraisal_data)
 }

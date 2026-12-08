@@ -88,6 +88,19 @@ pub fn apply_seed_database(
             "'Settings' table is missing Setting/Value columns.".to_owned(),
         ));
     };
+    // A setting with no row reads as its default (not as whatever the
+    // previous profile left).
+    let present = present_settings(settings, name_column)?;
+    for (name, default) in DEFAULT_ROWS.iter() {
+        if present.contains(name) {
+            continue;
+        }
+        if *name == options::UNUSED_SETTING {
+            target.combat.dynamic_settings.remove(name);
+        } else {
+            apply(name, default, target)?;
+        }
+    }
     for row in &settings.rows {
         let name = cell_at(row, Some(name_column))?.as_string();
         apply(name, cell_at(row, Some(value_column))?, target)?;
@@ -130,6 +143,7 @@ pub fn save(document: &mut VtankDatabase, source: &mut AllSettings) -> Result<St
         let column = value_column.expect("cell_at found the column");
         row.cells[column] = captured;
     }
+    add_missing_rows(settings, name_column, value_column, source)?;
     monster_table::write(document, &source.combat.rules)?;
     profiled_item_ids::write(document, &mut source.combat, &source.buffs)?;
     item_use_specifiers::write(document, &source.combat)?;
@@ -137,6 +151,112 @@ pub fn save(document: &mut VtankDatabase, source: &mut AllSettings) -> Result<St
     gem_food_items::write(document, &source.buffs)?;
     buff_exemplars::write(document, &source.buffs)?;
     Ok(document.render())
+}
+
+/// A row for each setting the table lacks whose live value is not the
+/// default, so the value is kept. A missing row reads as the default, so
+/// one at the default is not added and an untouched profile stays as it
+/// was read.
+///
+/// # Errors
+/// A row's name cell is missing.
+fn add_missing_rows(
+    settings: &mut VtankTable,
+    name_column: Option<usize>,
+    value_column: Option<usize>,
+    source: &AllSettings,
+) -> Result<(), FormatError> {
+    let (Some(name_column), Some(value_column)) = (name_column, value_column) else {
+        return Ok(());
+    };
+    let present = present_settings(settings, name_column)?;
+    for (index, name) in options::NAMES.iter().copied().enumerate() {
+        if present.contains(name) {
+            continue;
+        }
+        let Some(captured) = capture(name, source) else {
+            continue;
+        };
+        if DEFAULT_CELLS[index]
+            .as_ref()
+            .is_some_and(|default| same_cell(default, &captured))
+        {
+            continue;
+        }
+        settings
+            .rows
+            .push(new_setting_row(settings, name_column, name));
+        let row = settings.rows.last_mut().expect("just pushed");
+        row.cells[value_column] = captured;
+    }
+    Ok(())
+}
+
+/// A new Settings row naming `name`, every other cell empty, as the
+/// reference adds one for a setting the table lacks.
+#[must_use]
+pub fn new_setting_row(table: &VtankTable, name_column: usize, name: &str) -> VtankRow {
+    let mut row = table.empty_row();
+    if let Some(cell) = row.cells.get_mut(name_column) {
+        *cell = VtankCell::string(name);
+    }
+    row
+}
+
+/// The settings the table has a row for, by catalogue name.
+///
+/// # Errors
+/// A row's name cell is missing.
+fn present_settings(
+    settings: &VtankTable,
+    name_column: usize,
+) -> Result<std::collections::HashSet<&'static str>, FormatError> {
+    let mut present = std::collections::HashSet::new();
+    for row in &settings.rows {
+        if let Some(canonical) = options::canonical(cell_at(row, Some(name_column))?.as_string()) {
+            present.insert(canonical);
+        }
+    }
+    Ok(present)
+}
+
+/// Each setting with its value in the default document: what a missing
+/// row reads as.
+static DEFAULT_ROWS: std::sync::LazyLock<Vec<(&'static str, VtankCell)>> =
+    std::sync::LazyLock::new(|| {
+        let database = defaults::create();
+        let settings = database
+            .find(SETTINGS_TABLE)
+            .expect("the default document has its Settings table");
+        settings
+            .rows
+            .iter()
+            .filter_map(|row| {
+                let name = options::canonical(row.cells[0].as_string())?;
+                Some((name, row.cells[1].clone()))
+            })
+            .collect()
+    });
+
+/// Each setting's default (by [`options::NAMES`]) as a save captures it:
+/// the value a missing row reads as.
+static DEFAULT_CELLS: std::sync::LazyLock<Vec<Option<VtankCell>>> =
+    std::sync::LazyLock::new(|| {
+        let mut settings = AllSettings::default();
+        apply_seed_database(&defaults::create(), &mut settings)
+            .expect("the default document has its Settings table");
+        options::NAMES
+            .iter()
+            .map(|name| capture(name, &settings))
+            .collect()
+    });
+
+/// Whether two cells are written the same.
+fn same_cell(a: &VtankCell, b: &VtankCell) -> bool {
+    let (mut left, mut right) = (String::new(), String::new());
+    a.write_to(&mut left);
+    b.write_to(&mut right);
+    left == right
 }
 
 /// A new profile: the default document with the live settings saved into
