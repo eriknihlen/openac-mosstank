@@ -1,0 +1,405 @@
+//! The bulk edits VTClassic's editor offers on its Edit menu, doing what
+//! its own do: sort the rules, give rules a free-pack-slot requirement,
+//! add or update a salvage rule per material of a tinkering group, and move
+//! salvage workmanship requirements up or down.
+
+use mosstank_formats::utl::{LootAction, LootRule, VtankLootRequirement};
+
+use crate::document;
+use crate::keys;
+use crate::schema;
+
+const MATERIAL_KEY: &str = "131";
+const SALVAGE_WORKMANSHIP_KEY: &str = "167772169";
+const FREE_PACK_SLOTS: i32 = 1001;
+
+/// Tinkering groups of materials (VTClassic's `getMaterialGroups`).
+pub const MATERIAL_GROUPS: [(&str, &[i32]); 11] = [
+    ("Armor Imbues", &[34, 49, 50]),
+    (
+        "Armor Tinkering",
+        &[66, 53, 58, 1, 68, 34, 55, 64, 8, 49, 50],
+    ),
+    ("Basic Tinkering", &[51, 52]),
+    ("Brass/Granite/Iron/Mahog", &[57, 67, 61, 74]),
+    ("Gearcrafting", &[11, 20, 54, 62, 38, 39]),
+    ("Item Tinkering", &[59, 73, 60, 4, 76, 2, 31, 6, 63, 77]),
+    (
+        "Magic Item Tinkering",
+        &[10, 14, 16, 17, 18, 19, 22, 25, 29, 30, 33, 36, 37, 41],
+    ),
+    ("Protection Tinks", &[66, 53, 58, 1, 68, 55, 64, 8]),
+    ("RG/BG/Jet", &[35, 15, 27]),
+    ("Weapon Imbues", &[13, 15, 21, 26, 27, 35, 47, 41, 16]),
+    (
+        "Weapon Tinkering",
+        &[13, 15, 57, 21, 67, 61, 26, 27, 74, 75, 35, 7, 47],
+    ),
+];
+
+fn requirement(kind: i32, lines: &[String]) -> VtankLootRequirement {
+    VtankLootRequirement {
+        kind,
+        payload: schema::payload(lines),
+    }
+}
+
+/// Any of the rule's requirements waits on an appraisal.
+#[must_use]
+pub fn any_needs_id(rule: &LootRule) -> bool {
+    rule.vtank_requirements.iter().any(schema::needs_id)
+}
+
+/// Every one of the rule's requirements waits on an appraisal (VTClassic
+/// draws such a rule dark red: nothing decides it before the ID).
+#[must_use]
+pub fn all_need_id(rule: &LootRule) -> bool {
+    !rule.vtank_requirements.is_empty() && rule.vtank_requirements.iter().all(schema::needs_id)
+}
+
+/// VTClassic's "Auto-Sort Rules": by action (keep-up-to sorting as keep),
+/// then the rules decided without an appraisal ahead of those needing one,
+/// then by name. Whether the order changed.
+pub fn auto_sort(rules: &mut [LootRule]) -> bool {
+    let rank = |rule: &LootRule| match rule.action {
+        LootAction::KeepUpTo => LootAction::Keep as i32,
+        action => action as i32,
+    };
+    let unsorted = rules.to_vec();
+    rules.sort_by(|a, b| {
+        rank(a)
+            .cmp(&rank(b))
+            .then(any_needs_id(a).cmp(&any_needs_id(b)))
+            .then_with(|| culture_compare(&a.name, &b.name))
+    });
+    unsorted.as_slice() != &*rules
+}
+
+/// Where symbols sort among themselves in .NET's culture-aware comparison
+/// (Windows' word sort, as VTClassic's `string.CompareTo` ran it): all of
+/// them ahead of the digits, the digits ahead of the letters.
+const SYMBOL_ORDER: &str = "_,;:!?.\"()[]{}@*/\\&#%`^+<=>|~$";
+
+/// A character's place at the first level of the comparison: its class
+/// (white space, symbol, digit, letter, anything else), then its place in
+/// the class. `None` for the characters word sort leaves out (hyphens and
+/// apostrophes), which count only to break a tie.
+fn primary(ch: char) -> Option<(u8, u32)> {
+    if ch == '-' || ch == '\'' || ch == '\u{AD}' {
+        return None;
+    }
+    if ch.is_whitespace() {
+        return Some((0, 0));
+    }
+    if let Some(index) = SYMBOL_ORDER.find(ch) {
+        return Some((1, u32::try_from(index).unwrap_or(0)));
+    }
+    if ch.is_ascii_digit() {
+        return Some((2, u32::from(ch)));
+    }
+    if ch.is_alphabetic() {
+        let base = ch.to_lowercase().next().unwrap_or(ch);
+        return Some((3, u32::from(base)));
+    }
+    Some((4, u32::from(ch)))
+}
+
+/// Two names as .NET's culture-aware `string.CompareTo` orders them, which
+/// is what VTClassic's auto-sort used: letters by letter regardless of
+/// case, symbols before digits before letters, hyphens and apostrophes
+/// skipped; then, for names equal so far, lowercase ahead of uppercase,
+/// then the skipped characters, then the text itself.
+#[must_use]
+pub fn culture_compare(a: &str, b: &str) -> std::cmp::Ordering {
+    let weights = |text: &str| text.chars().filter_map(primary).collect::<Vec<_>>();
+    let case = |text: &str| {
+        text.chars()
+            .filter(|ch| primary(*ch).is_some())
+            .map(char::is_uppercase)
+            .collect::<Vec<_>>()
+    };
+    weights(a)
+        .cmp(&weights(b))
+        .then_with(|| case(a).cmp(&case(b)))
+        .then_with(|| a.chars().count().cmp(&b.chars().count()))
+        .then_with(|| a.cmp(b))
+}
+
+/// VTClassic's "Add Packslot Requirements": every rule with `action`
+/// without a free-main-pack-slots requirement gets one for `slots`; with
+/// `update`, the ones that have one are set to `slots` too. How many rules
+/// changed.
+pub fn add_pack_slot_requirements(
+    rules: &mut [LootRule],
+    action: LootAction,
+    slots: i32,
+    update: bool,
+) -> usize {
+    let value = vec![slots.to_string()];
+    let mut changed = 0;
+    for rule in rules.iter_mut().filter(|rule| rule.action == action) {
+        match rule
+            .vtank_requirements
+            .iter_mut()
+            .find(|requirement| requirement.kind == FREE_PACK_SLOTS)
+        {
+            Some(existing) => {
+                let new = requirement(FREE_PACK_SLOTS, &value);
+                if update && *existing != new {
+                    *existing = new;
+                    changed += 1;
+                }
+            }
+            None => {
+                insert_before_disabled(rule, requirement(FREE_PACK_SLOTS, &value));
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+fn insert_before_disabled(rule: &mut LootRule, new: VtankLootRequirement) {
+    let at = rule
+        .vtank_requirements
+        .iter()
+        .position(|requirement| requirement.kind == 9999)
+        .unwrap_or(rule.vtank_requirements.len());
+    rule.vtank_requirements.insert(at, new);
+    rule.has_imported_requirements = true;
+}
+
+/// The name VTClassic gives the salvage rule for a material.
+fn salvage_rule_name(material: i32) -> String {
+    let name = keys::name_in(keys::materials(), i64::from(material)).unwrap_or("?");
+    format!("S: {name}")
+}
+
+/// The requirements of a salvage rule: this material, at least this
+/// salvage workmanship.
+fn salvage_requirements(material: i32, workmanship: i32) -> Vec<VtankLootRequirement> {
+    let material_lines = vec![material.to_string(), MATERIAL_KEY.to_owned()];
+    vec![
+        requirement(2, &material_lines),
+        requirement(3, &material_lines),
+        requirement(
+            5,
+            &[workmanship.to_string(), SALVAGE_WORKMANSHIP_KEY.to_owned()],
+        ),
+    ]
+}
+
+/// VTClassic's "Add/Update Salvage Rules": a salvage rule ("S: Iron") per
+/// material, matching that material at `workmanship` or better. A material
+/// that already has its rule keeps it, or with `update` has it set to these
+/// requirements. (added, updated).
+pub fn add_salvage_rules(
+    rules: &mut Vec<LootRule>,
+    materials: &[i32],
+    workmanship: i32,
+    update: bool,
+) -> (usize, usize) {
+    let (mut added, mut updated) = (0, 0);
+    for &material in materials {
+        let name = salvage_rule_name(material);
+        let wanted = salvage_requirements(material, workmanship);
+        match rules
+            .iter_mut()
+            .find(|rule| rule.action == LootAction::Salvage && rule.name == name)
+        {
+            Some(rule) => {
+                if update && rule.vtank_requirements != wanted {
+                    rule.vtank_requirements = wanted;
+                    rule.has_imported_requirements = true;
+                    updated += 1;
+                }
+            }
+            None => {
+                let mut rule = document::new_rule(&name);
+                rule.action = LootAction::Salvage;
+                rule.vtank_requirements = wanted;
+                rules.push(rule);
+                added += 1;
+            }
+        }
+    }
+    (added, updated)
+}
+
+/// VTClassic's "Update Workmanship Requirements", kept to the salvage
+/// workmanship key: in every rule with `action`, a "workmanship ≥" moves up
+/// by `by` (at most 10) and a "workmanship ≤" down (at least 1). For keep
+/// rules the direction is reversed, as VTClassic's is, so one number makes
+/// salvage pickier and keeping more generous together. How many
+/// requirements changed.
+pub fn shift_workmanship(rules: &mut [LootRule], action: LootAction, by: f64) -> usize {
+    let by = if action == LootAction::Keep { -by } else { by };
+    let mut changed = 0;
+    for rule in rules.iter_mut().filter(|rule| rule.action == action) {
+        for requirement in &mut rule.vtank_requirements {
+            if !matches!(requirement.kind, 4 | 5) {
+                continue;
+            }
+            let mut lines = schema::lines(requirement);
+            if lines[1].trim() != SALVAGE_WORKMANSHIP_KEY {
+                continue;
+            }
+            let Ok(value) = lines[0].trim().replace(',', ".").parse::<f64>() else {
+                continue;
+            };
+            let shifted = if requirement.kind == 5 {
+                (value + by).min(10.0)
+            } else {
+                (value - by).max(1.0)
+            };
+            let text = shifted.to_string();
+            if text != lines[0] {
+                lines[0] = text;
+                requirement.payload = schema::payload(&lines);
+                changed += 1;
+            }
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rule(name: &str, action: LootAction, requirements: &[(i32, &str)]) -> LootRule {
+        let mut rule = document::new_rule(name);
+        rule.action = action;
+        rule.vtank_requirements = requirements
+            .iter()
+            .map(|&(kind, payload)| VtankLootRequirement {
+                kind,
+                payload: payload.to_owned(),
+            })
+            .collect();
+        rule
+    }
+
+    #[test]
+    fn auto_sort_orders_by_action_then_id_then_name() {
+        let mut rules = vec![
+            rule("b sell", LootAction::Sell, &[]),
+            rule("z keep id", LootAction::Keep, &[(3, "300\r\n28\r\n")]),
+            rule("y keep up to", LootAction::KeepUpTo, &[]),
+            rule("a salvage", LootAction::Salvage, &[]),
+            rule("x keep", LootAction::Keep, &[]),
+            rule("none", LootAction::NoLoot, &[]),
+        ];
+        assert!(auto_sort(&mut rules));
+        let names: Vec<&str> = rules.iter().map(|rule| rule.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "none",
+                "x keep",
+                "y keep up to",
+                "z keep id",
+                "a salvage",
+                "b sell"
+            ]
+        );
+        assert!(!auto_sort(&mut rules));
+    }
+
+    #[test]
+    fn names_compare_as_dotnet_culture_comparison_does() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        assert_eq!(culture_compare("_trash", "1 thing"), Less);
+        assert_eq!(culture_compare("1 thing", "axe"), Less);
+        assert_eq!(culture_compare("[x] b", "a"), Less);
+        assert_eq!(culture_compare("Axe", "axe"), Greater);
+        assert_eq!(culture_compare("axe", "Bow"), Less);
+        assert_eq!(culture_compare("co-op", "coop"), Greater);
+        assert_eq!(culture_compare("coop", "co-op"), Less);
+        assert_eq!(culture_compare("co-op b", "coop a"), Greater);
+        assert_eq!(culture_compare("(H) Axe", "(H) Axe"), Equal);
+        assert_eq!(culture_compare("(H) Axe", "(L) Axe"), Less);
+        assert_eq!(culture_compare("S: Iron", "S: Gold"), Greater);
+        assert_eq!(culture_compare("Rule 10", "Rule 9"), Less);
+    }
+
+    #[test]
+    fn pack_slot_requirements_are_added_and_updated() {
+        let mut rules = vec![
+            rule("keep", LootAction::Keep, &[(9999, "true\r\n")]),
+            rule("has", LootAction::Keep, &[(1001, "2\r\n")]),
+            rule("sell", LootAction::Sell, &[]),
+        ];
+        assert_eq!(
+            add_pack_slot_requirements(&mut rules, LootAction::Keep, 5, false),
+            1
+        );
+        assert_eq!(rules[0].vtank_requirements[0].payload, "5\r\n");
+        assert_eq!(rules[0].vtank_requirements[1].kind, 9999);
+        assert_eq!(rules[1].vtank_requirements[0].payload, "2\r\n");
+        assert!(rules[2].vtank_requirements.is_empty());
+        assert_eq!(
+            add_pack_slot_requirements(&mut rules, LootAction::Keep, 5, true),
+            1
+        );
+        assert_eq!(rules[1].vtank_requirements[0].payload, "5\r\n");
+    }
+
+    #[test]
+    fn salvage_rules_are_named_per_material_like_vtclassics() {
+        let mut rules = Vec::new();
+        assert_eq!(add_salvage_rules(&mut rules, &[61, 57], 7, false), (2, 0));
+        assert_eq!(rules[0].name, "S: Iron");
+        assert_eq!(rules[0].action, LootAction::Salvage);
+        let payloads: Vec<(i32, &str)> = rules[0]
+            .vtank_requirements
+            .iter()
+            .map(|r| (r.kind, r.payload.as_str()))
+            .collect();
+        assert_eq!(
+            payloads,
+            [
+                (2, "61\r\n131\r\n"),
+                (3, "61\r\n131\r\n"),
+                (5, "7\r\n167772169\r\n")
+            ]
+        );
+        assert_eq!(add_salvage_rules(&mut rules, &[61], 7, true), (0, 0));
+        assert_eq!(add_salvage_rules(&mut rules, &[61], 9, false), (0, 0));
+        assert_eq!(add_salvage_rules(&mut rules, &[61], 9, true), (0, 1));
+        assert_eq!(rules[0].vtank_requirements[2].payload, "9\r\n167772169\r\n");
+        for (name, materials) in MATERIAL_GROUPS {
+            for &material in materials {
+                assert!(
+                    keys::name_in(keys::materials(), i64::from(material)).is_some(),
+                    "{name}: {material}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn workmanship_moves_within_one_and_ten_and_the_other_way_for_keep() {
+        let mut rules = vec![
+            rule(
+                "salvage",
+                LootAction::Salvage,
+                &[
+                    (5, "9\r\n167772169\r\n"),
+                    (4, "2\r\n167772169\r\n"),
+                    (5, "0.5\r\n144\r\n"),
+                ],
+            ),
+            rule("keep", LootAction::Keep, &[(5, "6\r\n167772169\r\n")]),
+        ];
+        assert_eq!(shift_workmanship(&mut rules, LootAction::Salvage, 2.0), 2);
+        assert_eq!(
+            rules[0].vtank_requirements[0].payload,
+            "10\r\n167772169\r\n"
+        );
+        assert_eq!(rules[0].vtank_requirements[1].payload, "1\r\n167772169\r\n");
+        assert_eq!(rules[0].vtank_requirements[2].payload, "0.5\r\n144\r\n");
+        assert_eq!(shift_workmanship(&mut rules, LootAction::Keep, 1.0), 1);
+        assert_eq!(rules[1].vtank_requirements[0].payload, "5\r\n167772169\r\n");
+    }
+}
