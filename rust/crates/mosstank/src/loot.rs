@@ -9,6 +9,7 @@ use ac_plugin_abi::items::{
     AppraisalState, InventoryCompletion, InventoryItem, ItemResult, LootClassification,
     LootContext, LootedItem,
 };
+use ac_plugin_abi::navigation::{GoToReport, NavigationStatus};
 use ac_plugin_abi::world::{ItemProperties, WorldObject};
 use mosstank_formats::utl::LootRule;
 use mosstank_loot::classifier::{CLASSIFIER_DISPLAY_NAME, CLASSIFIER_ID, MossTankLootClassifier};
@@ -117,6 +118,18 @@ impl LootHost for HostAutomation<'_, '_> {
 
     fn notify_item_removed(&mut self, classifier_id: &str, object_id: u32) -> bool {
         self.host.notify_item_removed(classifier_id, object_id)
+    }
+
+    fn path_to_object(&mut self, object_id: u32, arrival_meters: f32) -> NavigationStatus {
+        self.host.go_to(object_id, arrival_meters)
+    }
+
+    fn stop_path_walk(&mut self) -> NavigationStatus {
+        self.host.stop_go_to()
+    }
+
+    fn path_walk_report(&mut self) -> GoToReport {
+        self.host.go_to_report()
     }
 
     fn storage_available(&mut self) -> bool {

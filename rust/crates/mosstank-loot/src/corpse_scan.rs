@@ -19,6 +19,30 @@ use mosstank_combat::mover::{STUCK_PROGRESS_METERS, STUCK_SECONDS};
 /// metres. Outside it the corpse is the approach step's business.
 pub const CORPSE_OPEN_RANGE_METERS: f64 = 240.0 / 48.0;
 
+/// How far the character must be from where a corpse out of reach was set
+/// aside before it is tried again, metres: far enough to be on another side
+/// of what stood in the way (MossTank register LOOT-8).
+pub const UNREACHABLE_RETRY_METERS: f64 = 10.0;
+
+/// How long a corpse handed to the client's pathing waits for the corpse
+/// walk to take it up before it is set aside, seconds: the corpse walk's
+/// rule may not get the pass (navigation off, a lock held).
+pub const CLIENT_WALK_UNHELD_SECONDS: f64 = 3.0;
+
+/// A corpse a walk could not get to, handed to the client's own pathing:
+/// the corpse walk asks the client for a route around what stood in the
+/// way (MossTank register LOOT-8).
+#[derive(Debug, Clone)]
+pub(crate) struct ClientWalkHandover {
+    /// The corpse.
+    pub(crate) corpse_id: u32,
+    /// Why the walk was handed over; empty when every walk is the
+    /// client's.
+    pub(crate) reason: String,
+    /// When the corpse walk last held it, on the controller's clock.
+    pub(crate) held_at: f64,
+}
+
 /// The walk an open makes to its corpse while the use is unanswered.
 #[derive(Debug, Clone)]
 pub(crate) struct OpenWalk {
@@ -297,6 +321,7 @@ impl LootController {
         {
             return None;
         }
+        self.release_corpses_reachable_again(&host.position());
         let known = host.loot_corpses(f32::MAX);
         self.select_corpse(host, &known, range_meters, false, true)
     }
@@ -373,6 +398,7 @@ impl LootController {
                 || self.completed_corpses.contains_key(&corpse.object_id)
                 || self.is_corpse_denied(corpse.object_id)
                 || self.is_corpse_blacklisted(corpse.object_id)
+                || self.client_walk_corpse() == corpse.object_id
                 || !corpse.is_identified
                 || !self.can_loot(host, corpse)
             {
@@ -635,20 +661,31 @@ impl LootController {
             return true;
         }
         self.corpse_blacklisted_at.remove(&corpse_id);
+        self.forget_unreachable(corpse_id);
         false
     }
 
-    /// Sets aside, for the profile's blacklist period, a corpse the
-    /// character cannot get to: a walk to it that stopped covering ground,
-    /// or an open whose walk there covered none. It is not recorded as
-    /// looted; after the period it is tried again (MossTank register
-    /// LOOT-8).
-    pub(crate) fn set_aside_unreachable_corpse(&mut self, corpse_id: u32, reason: &str) {
+    /// Sets aside a corpse the character cannot get to from `from`: a walk
+    /// to it that stopped covering ground and that the client's pathing
+    /// could not take round either. It is not recorded as looted; it is
+    /// tried again after the profile's blacklist period, or sooner, once the
+    /// character is [`UNREACHABLE_RETRY_METERS`] from `from` or has gone
+    /// indoors or out (MossTank register LOOT-8).
+    pub(crate) fn set_aside_unreachable_corpse(
+        &mut self,
+        corpse_id: u32,
+        reason: &str,
+        from: &Position,
+    ) {
         if corpse_id == 0 {
             return;
         }
+        if self.client_walk_corpse() == corpse_id {
+            self.client_walk = None;
+        }
         self.corpse_open_attempts.remove(&corpse_id);
         self.corpse_blacklisted_at.insert(corpse_id, self.lifetime);
+        self.unreachable_from.insert(corpse_id, from.clone());
         let timeout = clamp(
             self.settings.blacklist_corpse_open_timeout_seconds,
             1.0,
@@ -662,6 +699,156 @@ impl LootController {
             "LootCorpse: setting aside 0x{corpse_id:08X} for {} seconds: {reason}",
             whole(timeout)
         ));
+    }
+
+    /// Lets go of the set-aside records of the corpses out of reach from
+    /// somewhere the character no longer is: each is tried again from here.
+    pub(crate) fn release_corpses_reachable_again(&mut self, position: &Position) {
+        if self.unreachable_from.is_empty() {
+            return;
+        }
+        let mut released: Vec<(u32, String)> = Vec::new();
+        for (&corpse_id, from) in &self.unreachable_from {
+            let moved = heading::horizontal_distance_meters(position, from);
+            if from.is_outdoor != position.is_outdoor {
+                let now = if position.is_outdoor {
+                    "outdoors"
+                } else {
+                    "indoors"
+                };
+                released.push((corpse_id, format!("the character has gone {now}")));
+            } else if moved >= UNREACHABLE_RETRY_METERS {
+                released.push((
+                    corpse_id,
+                    format!(
+                        "the character is {} m from where it was set aside",
+                        whole(moved)
+                    ),
+                ));
+            }
+        }
+        released.sort_unstable_by_key(|(corpse_id, _)| *corpse_id);
+        for (corpse_id, why) in released {
+            self.corpse_blacklisted_at.remove(&corpse_id);
+            self.forget_unreachable(corpse_id);
+            self.write_log(&format!(
+                "LootCorpse: trying 0x{corpse_id:08X} again: {why}"
+            ));
+        }
+    }
+
+    /// Forgets that a corpse was out of reach.
+    pub(crate) fn forget_unreachable(&mut self, corpse_id: u32) {
+        self.unreachable_from.remove(&corpse_id);
+        self.client_walked_corpses.remove(&corpse_id);
+    }
+
+    /// Whether the client's route has already led the character to this
+    /// corpse.
+    #[must_use]
+    pub fn client_walked_to(&self, corpse_id: u32) -> bool {
+        self.client_walked_corpses.contains(&corpse_id)
+    }
+
+    /// The corpse handed to the client's pathing, or zero.
+    #[must_use]
+    pub fn client_walk_corpse(&self) -> u32 {
+        self.client_walk.as_ref().map_or(0, |walk| walk.corpse_id)
+    }
+
+    /// Hands a corpse a walk could not get to over to the client's own
+    /// pathing: the open step leaves it alone, and the corpse walk asks the
+    /// client to walk there round whatever stood in the way. A corpse the
+    /// client's route already led to once is set aside instead (MossTank
+    /// register LOOT-8).
+    pub fn hand_corpse_to_client_walk(
+        &mut self,
+        host: &mut dyn LootHost,
+        corpse_id: u32,
+        reason: &str,
+    ) {
+        if corpse_id == 0 || self.client_walk_corpse() == corpse_id {
+            return;
+        }
+        if self.active_corpse == corpse_id {
+            self.active_corpse = 0;
+            self.active_corpse_saw_contents = false;
+            self.active_corpse_is_own_death = false;
+            self.state_age = 0.0;
+        }
+        if self
+            .open_walk
+            .as_ref()
+            .is_some_and(|walk| walk.corpse_id == corpse_id)
+        {
+            self.open_walk = None;
+        }
+        if self.client_walked_corpses.contains(&corpse_id) {
+            let reason = if reason.is_empty() {
+                "the client's route there did not reach it".to_owned()
+            } else {
+                format!("{reason}, after the client's route there")
+            };
+            self.set_aside_unreachable_corpse(corpse_id, &reason, &host.position());
+            return;
+        }
+        self.client_walk = Some(ClientWalkHandover {
+            corpse_id,
+            reason: reason.to_owned(),
+            held_at: self.lifetime,
+        });
+        "Walking to a corpse on the client's route.".clone_into(&mut self.status);
+        if !reason.is_empty() {
+            self.write_log(&format!(
+                "LootCorpse: asking the client for a route to 0x{corpse_id:08X}: {reason}"
+            ));
+        }
+    }
+
+    /// The corpse walk holds the walk handed to the client this pass.
+    pub fn note_client_walk_held(&mut self) {
+        if let Some(walk) = self.client_walk.as_mut() {
+            walk.held_at = self.lifetime;
+        }
+    }
+
+    /// The client's walk to the handed-over corpse is over. `None`: it
+    /// arrived, or ended with no word on the way there (the player moved,
+    /// the corpse is gone), and the corpse is the open's again. `Some`: the
+    /// client found no way there, and the corpse is set aside from where the
+    /// character stands. The words the corpse was set aside with, if it was.
+    pub fn end_client_walk(
+        &mut self,
+        host: &mut dyn LootHost,
+        arrived: bool,
+        failure: Option<&str>,
+    ) -> Option<String> {
+        let walk = self.client_walk.take()?;
+        if arrived {
+            self.client_walked_corpses.insert(walk.corpse_id);
+        }
+        let failure = failure?;
+        let reason = if walk.reason.is_empty() {
+            failure.to_owned()
+        } else {
+            format!("{}; {failure}", walk.reason)
+        };
+        self.set_aside_unreachable_corpse(walk.corpse_id, &reason, &host.position());
+        Some(reason)
+    }
+
+    /// A corpse handed to the client's pathing that the corpse walk has not
+    /// held for [`CLIENT_WALK_UNHELD_SECONDS`] (its rule does not get the
+    /// pass) is set aside, as it was before there was a client walk to hand
+    /// it to.
+    pub(crate) fn give_up_client_walk_not_taken_up(&mut self, host: &mut dyn LootHost) {
+        let Some(walk) = self.client_walk.as_ref() else {
+            return;
+        };
+        if self.lifetime - walk.held_at < CLIENT_WALK_UNHELD_SECONDS {
+            return;
+        }
+        let _ = self.end_client_walk(host, false, Some("the corpse walk did not take it up"));
     }
 
     /// Notes when the open of the active corpse has gone out: the client
@@ -707,12 +894,12 @@ impl LootController {
     /// arrives or the server gives it up. A walk that gets no closer for the
     /// mover's stuck time has something between the character and the
     /// corpse: opening it again sends the same walk into the same obstacle,
-    /// every time the server gives up, so the corpse is set aside for the
-    /// blacklist period (MossTank register LOOT-8). The stuck time counts
-    /// from the first pass the client shows the character moving: a corpse
-    /// in reach is used without a walk, and the character standing still
-    /// while the answer is late is not a walk that got nowhere. True when it
-    /// was.
+    /// every time the server gives up, so the corpse is handed to the
+    /// client's pathing for a route round it (MossTank register LOOT-8).
+    /// The stuck time counts from the first pass the client shows the
+    /// character moving: a corpse in reach is used without a walk, and the
+    /// character standing still while the answer is late is not a walk that
+    /// got nowhere. True when it was.
     pub(crate) fn give_up_open_walk_that_gets_no_closer(
         &mut self,
         host: &mut dyn LootHost,
@@ -752,13 +939,8 @@ impl LootController {
         }
         let unreached = walk.corpse_id;
         self.open_walk = None;
-        if self.active_corpse == unreached {
-            self.active_corpse = 0;
-            self.active_corpse_saw_contents = false;
-            self.active_corpse_is_own_death = false;
-            self.state_age = 0.0;
-        }
-        self.set_aside_unreachable_corpse(
+        self.hand_corpse_to_client_walk(
+            host,
             unreached,
             &format!(
                 "the walk to it got no closer for {} seconds",
@@ -774,9 +956,10 @@ impl LootController {
     /// opened, the walk covered no ground (the client gives up a walk that
     /// gets no closer): something stands between the character and the
     /// corpse. Opening it again sends the same walk into the same obstacle,
-    /// so the corpse is set aside. A walk the corpse walk called off, or one
-    /// that covered ground, is left to open again.
-    pub(crate) fn set_aside_open_that_never_left(&mut self, host: &mut dyn LootHost, current: u32) {
+    /// so the corpse is handed to the client's pathing for a route round it.
+    /// A walk the corpse walk called off, or one that covered ground, is
+    /// left to open again.
+    pub(crate) fn hand_over_open_that_never_left(&mut self, host: &mut dyn LootHost, current: u32) {
         if self.active_corpse == 0
             || current == self.active_corpse
             || self.active_corpse_requested
@@ -790,11 +973,7 @@ impl LootController {
         if self.open_walk_called_off || covered >= STUCK_PROGRESS_METERS {
             return;
         }
-        self.active_corpse = 0;
-        self.active_corpse_saw_contents = false;
-        self.active_corpse_is_own_death = false;
-        self.state_age = 0.0;
-        self.set_aside_unreachable_corpse(unreached, "the walk to it covered no ground");
+        self.hand_corpse_to_client_walk(host, unreached, "the walk to it covered no ground");
     }
 
     /// A corpse this pass is done with, however it ended: emptied, or given
@@ -830,6 +1009,7 @@ impl LootController {
         self.corpse_open_attempts.remove(&corpse_id);
         self.corpse_description_attempts.remove(&corpse_id);
         self.corpse_blacklisted_at.remove(&corpse_id);
+        self.forget_unreachable(corpse_id);
     }
 
     /// Stamps the corpses the client is reporting and drops the records of
@@ -874,6 +1054,7 @@ impl LootController {
             self.completed_own_rare_corpses.remove(&id);
             self.corpse_denied_at.remove(&id);
             self.corpse_blacklisted_at.remove(&id);
+            self.forget_unreachable(id);
             self.corpse_open_attempts.remove(&id);
             self.corpse_description_attempts.remove(&id);
         }

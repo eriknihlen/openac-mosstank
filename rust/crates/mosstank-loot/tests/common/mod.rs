@@ -16,7 +16,9 @@ use ac_plugin_abi::items::{
     LootAction as PublicLootAction, LootClassification, LootContext, LootedItem, Palette,
 };
 use ac_plugin_abi::magic::{CastGate, SpellInfo};
-use ac_plugin_abi::navigation::{MovementIntent, NavigationSnapshot, NavigationStatus};
+use ac_plugin_abi::navigation::{
+    GoToReport, GoToState, MovementIntent, NavigationSnapshot, NavigationStatus,
+};
 use ac_plugin_abi::social::FellowMember;
 use ac_plugin_abi::types::ChatLine;
 use ac_plugin_abi::world::{ItemProperties, ObjectClass, Position, WorldObject};
@@ -295,6 +297,16 @@ pub struct World {
     /// character to the corpse: the container is requested and the client
     /// is busy until the server answers the use (the test answers it).
     pub open_walked_by_server: bool,
+    /// How the client answers a walk it is asked to plan; unavailable by
+    /// default, a client that cannot path.
+    pub path_answer: NavigationStatus,
+    /// The walks the client was asked to plan: the object and the arrival
+    /// distance.
+    pub path_walks: Vec<(u32, f32)>,
+    /// How often the plugin stopped the client's walk.
+    pub path_stops: usize,
+    /// The client's latest planned walk (the test moves it on).
+    pub path_report: GoToReport,
     pub one_description_at_a_time: bool,
     pub never_answers: HashSet<u32>,
     pub presented_object_id: u32,
@@ -349,6 +361,10 @@ impl Default for World {
             open_result: ItemStatus::Started,
             open_walks_first: false,
             open_walked_by_server: false,
+            path_answer: NavigationStatus::Unavailable,
+            path_walks: Vec::new(),
+            path_stops: 0,
+            path_report: GoToReport::default(),
             one_description_at_a_time: false,
             never_answers: HashSet::new(),
             presented_object_id: 0,
@@ -640,7 +656,40 @@ impl Automation for World {
     fn log_warn(&mut self, _text: &str) {}
 }
 
+impl World {
+    /// The client's planned walk moves on to `state`.
+    pub fn set_path_state(&mut self, state: GoToState, reason: Option<&str>) {
+        self.path_report.state = state;
+        self.path_report.reason = reason.map(str::to_owned);
+        self.path_report.revision += 1;
+    }
+}
+
 impl LootHost for World {
+    fn path_to_object(&mut self, object_id: u32, arrival_meters: f32) -> NavigationStatus {
+        self.path_walks.push((object_id, arrival_meters));
+        if self.path_answer == NavigationStatus::Accepted {
+            self.path_report = GoToReport {
+                sequence: self.path_report.sequence + 1,
+                state: GoToState::Planning,
+                object_id,
+                revision: self.path_report.revision + 1,
+                ..GoToReport::default()
+            };
+        }
+        self.path_answer
+    }
+
+    fn stop_path_walk(&mut self) -> NavigationStatus {
+        self.path_stops += 1;
+        self.set_path_state(GoToState::Stopped, None);
+        NavigationStatus::Accepted
+    }
+
+    fn path_walk_report(&mut self) -> GoToReport {
+        self.path_report.clone()
+    }
+
     fn loot_available(&mut self) -> bool {
         true
     }

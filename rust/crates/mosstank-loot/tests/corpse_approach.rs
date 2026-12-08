@@ -3,14 +3,17 @@
 
 mod common;
 
+use ac_plugin_abi::navigation::{GoToState, NavigationStatus};
 use common::{
     World, approach_corpse, capture_log, contains_line, enabled_settings, expression_rule,
     own_rare_corpse,
 };
 use mosstank_combat::mover::MOVER_INTERVAL_SECONDS;
+use mosstank_formats::route::ClientPathing;
 use mosstank_loot::LootController;
 use mosstank_loot::corpse_approach::{
-    ApproachTurn, CorpseApproachController, OWN_RARE_WALK_GIVE_UP_SECONDS,
+    ApproachTurn, CLIENT_WALK_ARRIVAL_METERS, CorpseApproachController,
+    OWN_RARE_WALK_GIVE_UP_SECONDS,
 };
 use mosstank_loot::host::LootCorpse;
 use mosstank_meta::scheduler::{MACRO_RULE_TABLE, MacroRuleSlot};
@@ -46,6 +49,7 @@ struct Walk {
     world: World,
     loot: LootController,
     approach: CorpseApproachController,
+    client_pathing: ClientPathing,
 }
 
 impl Walk {
@@ -54,6 +58,7 @@ impl Walk {
             world: approach_world(vec![corpse]),
             loot: LootController::new(settings),
             approach: CorpseApproachController::new(),
+            client_pathing: ClientPathing::WhenStuck,
         }
     }
 
@@ -62,6 +67,7 @@ impl Walk {
             host: &mut self.world,
             loot: &mut self.loot,
             creep: None,
+            client_pathing: self.client_pathing,
         };
         self.approach.claim_from_rule_pass(&mut turn, can_act)
     }
@@ -71,6 +77,7 @@ impl Walk {
             host: &mut self.world,
             loot: &mut self.loot,
             creep: None,
+            client_pathing: self.client_pathing,
         };
         self.approach.step_armed_mover(&mut turn, elapsed);
     }
@@ -410,4 +417,215 @@ fn a_walk_to_this_characters_rare_that_never_arrives_is_given_up_after_its_time_
     assert!(given_up.contains("not reached in 60 seconds"), "{given_up}");
     assert!(!walk.claim(true));
     assert!(!walk.has_own_rare_corpse_to_fetch());
+}
+
+/// A walk at a corpse ten metres north that covers no ground until it is
+/// stuck, with a client that plans walks.
+fn stuck_walk_with_client_pathing(id: u32) -> (Walk, common::Lines) {
+    let mut walk = Walk::new(corpse(id, 10.0), approach_settings(15.0, false));
+    walk.world.path_answer = NavigationStatus::Accepted;
+    let log = capture_log(&mut walk.loot);
+    assert!(walk.claim(true));
+    assert_eq!(walk.walk_until_given_up(100, false), "");
+    (walk, log)
+}
+
+// Source: MossTank register LOOT-8. A wall between the character and the
+// corpse: the straight walk gets nowhere, the client plans a way round.
+#[test]
+fn a_stuck_walk_goes_to_the_clients_pathing() {
+    const CORPSE: u32 = 0x7000_2040;
+    let (mut walk, log) = stuck_walk_with_client_pathing(CORPSE);
+
+    assert_eq!(
+        walk.world.path_walks,
+        [(CORPSE, CLIENT_WALK_ARRIVAL_METERS)]
+    );
+    assert!(
+        walk.status().ends_with("on the client's route."),
+        "{}",
+        walk.status()
+    );
+    assert!(walk.approach.is_client_walking());
+    assert!(walk.world.movement_clears > 0);
+    assert!(contains_line(
+        &log,
+        "LootCorpse: asking the client for a route to 0x70002040: no ground covered for 3 seconds"
+    ));
+
+    // The client walks: the turn is held, nothing is asked again.
+    walk.world.set_path_state(GoToState::Walking, None);
+    assert!(walk.claim(true));
+    walk.step(0.5);
+    assert_eq!(walk.world.path_walks.len(), 1);
+
+    // Arrived: the corpse is the open's again, not set aside.
+    walk.world.set_path_state(GoToState::Arrived, None);
+    assert!(!walk.claim(true));
+    assert!(!walk.approach.is_client_walking());
+    assert_eq!(walk.loot.client_walk_corpse(), 0);
+    assert!(!contains_line(&log, "setting aside"));
+    assert!(
+        walk.loot
+            .try_select_approach_corpse(&mut walk.world, 15.0)
+            .is_some()
+    );
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn a_corpse_the_client_finds_no_route_to_is_set_aside() {
+    const CORPSE: u32 = 0x7000_2041;
+    let (mut walk, log) = stuck_walk_with_client_pathing(CORPSE);
+
+    walk.world
+        .set_path_state(GoToState::NoRoute, Some("no route to the goal"));
+    assert!(!walk.claim(true));
+
+    assert!(
+        walk.status().starts_with("Gave up walking to"),
+        "{}",
+        walk.status()
+    );
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x70002041 for 200 seconds: no ground covered for 3 seconds; the client's route did not get there (no route to the goal)"
+    ));
+    assert!(!walk.claim(true));
+    assert_eq!(walk.status(), "No corpse to walk to.");
+}
+
+// Source: MossTank register LOOT-8. A corpse out of reach from one spot is
+// tried again once the character is somewhere else.
+#[test]
+fn a_corpse_set_aside_is_tried_again_from_ten_metres_away() {
+    const CORPSE: u32 = 0x7000_2042;
+    let (mut walk, log) = stuck_walk_with_client_pathing(CORPSE);
+    walk.world.set_path_state(GoToState::NoRoute, None);
+    assert!(!walk.claim(true));
+
+    // Nine metres on: still set aside.
+    walk.world.navigation_position.east_west = 9.0 / 240.0;
+    assert!(!walk.claim(true));
+
+    // Twelve: tried again.
+    walk.world.navigation_position.east_west = 12.0 / 240.0;
+    assert!(walk.claim(true));
+    assert!(walk.status().starts_with("Walking to"), "{}", walk.status());
+    assert!(contains_line(
+        &log,
+        "LootCorpse: trying 0x70002042 again: the character is 12 m from where it was set aside"
+    ));
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn a_corpse_set_aside_outdoors_is_tried_again_indoors() {
+    const CORPSE: u32 = 0x7000_2043;
+    let (mut walk, log) = stuck_walk_with_client_pathing(CORPSE);
+    walk.world.set_path_state(GoToState::Blocked, None);
+    assert!(!walk.claim(true));
+    assert!(contains_line(
+        &log,
+        "the client's route did not get there (Blocked)"
+    ));
+
+    walk.world.navigation_position.is_outdoor = false;
+    assert!(walk.claim(true));
+    assert!(contains_line(
+        &log,
+        "LootCorpse: trying 0x70002043 again: the character has gone indoors"
+    ));
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn with_client_pathing_never_a_stuck_walk_is_set_aside() {
+    const CORPSE: u32 = 0x7000_2044;
+    let mut walk = Walk::new(corpse(CORPSE, 10.0), approach_settings(15.0, false));
+    walk.client_pathing = ClientPathing::Never;
+    walk.world.path_answer = NavigationStatus::Accepted;
+    let log = capture_log(&mut walk.loot);
+    assert!(walk.claim(true));
+
+    let given_up = walk.walk_until_given_up(100, false);
+
+    assert!(
+        given_up.contains("no ground covered for 3 seconds"),
+        "{given_up}"
+    );
+    assert!(walk.world.path_walks.is_empty());
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x70002044 for 200 seconds: no ground covered for 3 seconds"
+    ));
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn with_client_pathing_always_the_client_walks_from_the_start() {
+    const CORPSE: u32 = 0x7000_2045;
+    let mut walk = Walk::new(corpse(CORPSE, 10.0), approach_settings(15.0, false));
+    walk.client_pathing = ClientPathing::Always;
+    walk.world.path_answer = NavigationStatus::Accepted;
+
+    assert!(walk.claim(true));
+
+    assert_eq!(
+        walk.world.path_walks,
+        [(CORPSE, CLIENT_WALK_ARRIVAL_METERS)]
+    );
+    assert!(walk.world.intents.is_empty());
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn losing_the_pass_stops_the_clients_walk_and_the_next_turn_asks_again() {
+    const CORPSE: u32 = 0x7000_2046;
+    let (mut walk, _log) = stuck_walk_with_client_pathing(CORPSE);
+    walk.world.set_path_state(GoToState::Walking, None);
+
+    walk.approach.stop_for_lost_turn(&mut walk.world);
+
+    assert_eq!(walk.world.path_stops, 1);
+    assert!(!walk.approach.is_client_walking());
+    assert_eq!(walk.loot.client_walk_corpse(), CORPSE);
+    assert!(walk.claim(true));
+    assert_eq!(walk.world.path_walks.len(), 2);
+}
+
+// Source: MossTank register LOOT-8. An open whose walk got no closer hands
+// its corpse over; the corpse walk takes it up inside its own inner radius.
+#[test]
+fn a_corpse_an_open_handed_over_is_walked_by_the_client() {
+    const CORPSE: u32 = 0x7000_2047;
+    let mut walk = Walk::new(corpse(CORPSE, 2.0), approach_settings(15.0, false));
+    walk.world.path_answer = NavigationStatus::Accepted;
+    assert!(!walk.claim(true));
+
+    walk.loot
+        .hand_corpse_to_client_walk(&mut walk.world, CORPSE, "the walk to it got no closer");
+    assert!(walk.claim(true));
+
+    assert_eq!(
+        walk.world.path_walks,
+        [(CORPSE, CLIENT_WALK_ARRIVAL_METERS)]
+    );
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn a_client_that_cannot_path_sets_the_corpse_aside() {
+    const CORPSE: u32 = 0x7000_2048;
+    let mut walk = Walk::new(corpse(CORPSE, 10.0), approach_settings(15.0, false));
+    let log = capture_log(&mut walk.loot);
+    assert!(walk.claim(true));
+
+    let given_up = walk.walk_until_given_up(100, false);
+
+    assert!(given_up.contains("the client cannot path"), "{given_up}");
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x70002048 for 200 seconds: no ground covered for 3 seconds; the client cannot path"
+    ));
 }

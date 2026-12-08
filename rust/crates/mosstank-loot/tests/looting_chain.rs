@@ -891,7 +891,7 @@ fn open_and_wait_out_the_window(corpse: u32) -> (World, LootController, SharedAc
 // wall in Holtburg (openac-rust
 // `docs/evidence/r10/2026-10-15-mosstank-loot-slow-ticks.md`).
 #[test]
-fn an_open_whose_walk_covered_no_ground_sets_the_corpse_aside() {
+fn an_open_whose_walk_covered_no_ground_is_handed_to_the_clients_pathing() {
     const UNREACHABLE: u32 = 0x7000_1301;
     const NEXT: u32 = 0x7000_1302;
     let (mut world, mut controller, locks, log) = open_and_wait_out_the_window(UNREACHABLE);
@@ -902,14 +902,38 @@ fn an_open_whose_walk_covered_no_ground_sets_the_corpse_aside() {
     assert_eq!(world.opened, [UNREACHABLE]);
     assert!(contains_line(
         &log,
-        "LootCorpse: setting aside 0x70001301 for 200 seconds: the walk to it covered no ground"
+        "LootCorpse: asking the client for a route to 0x70001301: the walk to it covered no ground"
     ));
+    assert_eq!(controller.client_walk_corpse(), UNREACHABLE);
 
-    // The pass goes on to the next corpse, and the one set aside stays aside.
+    // The open step leaves the corpse to the corpse walk and goes on to
+    // the next one.
     world.corpses.push(chain_corpse(NEXT, 3.0));
     locks.borrow_mut().advance(0.3);
     assert!(controller.tick(&mut world, 0.3, true));
     assert_eq!(world.opened, [UNREACHABLE, NEXT]);
+}
+
+// Source: MossTank register LOOT-8. With the corpse walk never taking the
+// corpse up (its rule does not get the pass), it is set aside as before.
+#[test]
+fn a_corpse_the_corpse_walk_never_takes_up_is_set_aside() {
+    const UNREACHABLE: u32 = 0x7000_1308;
+    let (mut world, mut controller, locks, log) = open_and_wait_out_the_window(UNREACHABLE);
+    world.items_busy = false;
+    assert!(!controller.tick(&mut world, 0.3, true));
+    assert_eq!(controller.client_walk_corpse(), UNREACHABLE);
+
+    for _ in 0..11 {
+        locks.borrow_mut().advance(0.3);
+        let _ = controller.tick(&mut world, 0.3, true);
+    }
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x70001308 for 200 seconds: the walk to it covered no ground; the corpse walk did not take it up"
+    ));
+    assert_eq!(controller.client_walk_corpse(), 0);
+    assert_eq!(world.opened, [UNREACHABLE]);
 }
 
 // Source: MossTank register LOOT-8.
@@ -993,7 +1017,7 @@ fn open_walked_by_the_server(
 // it gave the walk up, and the corpse was opened again, the same walk each
 // time, for minutes.
 #[test]
-fn an_open_whose_walk_gets_no_closer_sets_the_corpse_aside() {
+fn an_open_whose_walk_gets_no_closer_is_handed_to_the_clients_pathing() {
     const UNREACHABLE: u32 = 0x7000_1306;
     let (mut world, mut controller, locks, log) = open_walked_by_the_server(UNREACHABLE, 4.0);
 
@@ -1008,12 +1032,13 @@ fn an_open_whose_walk_gets_no_closer_sets_the_corpse_aside() {
     assert!(!controller.tick(&mut world, 0.5, true));
     assert!(contains_line(
         &log,
-        "LootCorpse: setting aside 0x70001306 for 200 seconds: the walk to it got no closer for 3 seconds"
+        "LootCorpse: asking the client for a route to 0x70001306: the walk to it got no closer for 3 seconds"
     ));
     assert_eq!(
         controller.status,
-        "Set aside a corpse out of reach for 200 seconds."
+        "Walking to a corpse on the client's route."
     );
+    assert_eq!(controller.client_walk_corpse(), UNREACHABLE);
 
     // The server gives its walk up; the corpse is not opened again.
     world.use_completion = ItemUseCompletion {
