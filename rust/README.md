@@ -70,6 +70,20 @@ The launcher installs it from this repository's `wasm-v` releases, checks
 them for updates, and stages the plugin disabled; enabling it is a separate
 choice on that tab.
 
+## Buff consumables
+
+Gems and other items that cast a buff of five minutes or more go on the
+Consumables page (**Add** with the item selected), and the macro uses one
+when the character's own buff of that kind is missing or runs out within the
+rebuff window. As in VTank, an item whose spell enchants an item is refused:
+the client cannot see an item's enchantments, so it could not tell whether
+the buff is on. MossTank takes one such item that VTank refuses: the Black
+Page of Salt and Ash. Its attack buff lands on the character, where the
+client sees it, but only melee attacks use it. The page's row reads
+`(Melee only)`, and the page is used only while a melee weapon is wielded,
+never with a bow, crossbow, thrown weapon, wand or nothing in hand
+(`docs/divergences.md`, BUFF-6).
+
 ## The UB looter
 
 A port of UtilityBelt's looter: it takes what the **active loot profile**

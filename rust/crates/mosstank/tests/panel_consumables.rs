@@ -462,3 +462,105 @@ fn a_consumable_already_listed_is_not_added_again() {
         "Ui Authored Gem is already in this list."
     );
 }
+
+// --- The melee attack buff a page gives the character (divergence BUFF-6).
+
+const PAGE_NAME: &str = "Black Page of Salt and Ash";
+
+/// An item enchantment spell of `family` lasting `seconds`.
+fn item_spell(spell_id: u32, family: u32, seconds: f32) -> ac_plugin_abi::magic::SpellInfo {
+    let mut spell = common::spell(spell_id, family, "Raises the weapon's attack.");
+    spell.school = 32;
+    spell.is_self_targeted = false;
+    spell.duration_seconds = seconds;
+    spell
+}
+
+/// Full vitals and the gem `name` whose appraisal names `spell`, which the
+/// spell table holds.
+fn item_spell_gem_automation(name: &str, spell: ac_plugin_abi::magic::SpellInfo) -> FakeAutomation {
+    let mut automation = FakeAutomation::with_full_vitals();
+    automation.item_entries = vec![gem(101, name, &[spell.spell_id])];
+    automation.catalog_spells.push(spell);
+    automation
+}
+
+fn add_consumable(world: &mut World, plugin: &mut MossTank) {
+    world.select_object(101);
+    world.act(plugin, "AddSelectedConsumable");
+}
+
+#[test]
+fn the_black_page_is_admitted_and_shown_melee_only() {
+    let mut world = World::with_automation(item_spell_gem_automation(
+        PAGE_NAME,
+        item_spell(3869, 521, 1800.0),
+    ));
+    let mut plugin = world.enable();
+
+    add_consumable(&mut world, &mut plugin);
+
+    let rows = world.ui_list(&mut plugin, "ConsumableRows");
+    assert!(
+        rows.contains(&format!("{PAGE_NAME} (Melee only)")),
+        "{rows:?}"
+    );
+    // The stored name is the item's own.
+    assert!(
+        world
+            .ui_text(&mut plugin, "ConsumableProfileText")
+            .contains(PAGE_NAME)
+    );
+    assert!(
+        !world
+            .ui_text(&mut plugin, "ConsumableProfileText")
+            .contains("Melee only")
+    );
+}
+
+#[test]
+fn another_item_enchantment_buff_item_is_still_refused() {
+    let mut world = World::with_automation(item_spell_gem_automation(
+        "Rare Attack Gem",
+        item_spell(3700, 461, 900.0),
+    ));
+    let mut plugin = world.enable();
+
+    add_consumable(&mut world, &mut plugin);
+
+    assert_eq!(
+        world.ui_text(&mut plugin, "ProfileNotice"),
+        "Rare Attack Gem is not a supported consumable."
+    );
+}
+
+#[test]
+fn a_short_page_is_still_refused() {
+    let mut world = World::with_automation(item_spell_gem_automation(
+        PAGE_NAME,
+        item_spell(3869, 521, 120.0),
+    ));
+    let mut plugin = world.enable();
+
+    add_consumable(&mut world, &mut plugin);
+
+    assert_eq!(
+        world.ui_text(&mut plugin, "ProfileNotice"),
+        format!("{PAGE_NAME} is not a supported consumable.")
+    );
+}
+
+#[test]
+fn the_black_page_is_used_with_a_melee_weapon_wielded() {
+    let mut automation = item_spell_gem_automation(PAGE_NAME, item_spell(3869, 521, 1800.0));
+    let mut sword = common::item(801, "Sword", 0x0001);
+    sword.equipped_location = 0x0010_0000;
+    automation.item_entries.push(sword);
+    let mut world = World::with_automation(automation);
+    let mut plugin = world.enable();
+
+    add_consumable(&mut world, &mut plugin);
+    run(&mut world, &mut plugin, 8);
+
+    assert_eq!(world.automation().used_item_ids, [101]);
+}
