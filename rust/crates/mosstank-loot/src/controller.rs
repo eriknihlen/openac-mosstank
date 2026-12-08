@@ -17,6 +17,7 @@ use mosstank_formats::utl::LootAction;
 use mosstank_settings::model::{ConsumableCategory, LootSettings};
 use openac_plugin_compat::number;
 
+use crate::corpse_scan::OpenWalk;
 use crate::donors::{DonorStore, ManaDonorJournal};
 use crate::host::{LootHost, status_name};
 use crate::mana::{self, ManaFillOutcome, ManaStoneTransferPlan, TransferChecks};
@@ -164,6 +165,9 @@ pub struct LootController {
     pub(crate) open_position: Position,
     /// The corpse walk has steered since the active corpse was opened.
     pub(crate) open_walk_called_off: bool,
+    /// The walk an open still unanswered makes to its corpse, watched for
+    /// getting no closer (MossTank register LOOT-8).
+    pub(crate) open_walk: Option<OpenWalk>,
     pub(crate) waiting_item: u32,
     pub(crate) waiting_name: String,
     pub(crate) waiting_action: LootAction,
@@ -325,6 +329,7 @@ impl LootController {
             open_completion_revision: 0,
             open_position: Position::default(),
             open_walk_called_off: false,
+            open_walk: None,
             waiting_item: 0,
             waiting_name: String::new(),
             waiting_action: LootAction::NoLoot,
@@ -571,6 +576,9 @@ impl LootController {
         }
         self.lifetime += elapsed;
         self.observe_chat(host);
+        if self.give_up_open_walk_that_gets_no_closer(host, current) {
+            return false;
+        }
 
         // The reference's open rule holds the pass doing nothing for as long
         // as the item slot is held. A drain this controller already issued
@@ -689,6 +697,7 @@ impl LootController {
             self.open_completion_revision = host.last_item_completion().revision;
             self.open_position = host.position();
             self.open_walk_called_off = false;
+            self.begin_open_walk(host, &corpse);
             // The open holds the item slot, the corpse-open slot and
             // navigation until the container actually opens; the timeout is
             // the ceiling for an open that never lands.
@@ -2001,6 +2010,7 @@ impl LootController {
         self.mana_transfer = None;
         self.mana_transfer_revision = 0;
         self.combine_pending = None;
+        self.open_walk = None;
         self.state_age = 0.0;
     }
 

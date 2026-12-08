@@ -289,6 +289,10 @@ pub struct World {
     /// is requested and the client is busy until the walk ends (the test
     /// ends it).
     pub open_walks_first: bool,
+    /// An accepted open goes out at once and the server walks the
+    /// character to the corpse: the container is requested and the client
+    /// is busy until the server answers the use (the test answers it).
+    pub open_walked_by_server: bool,
     pub one_description_at_a_time: bool,
     pub never_answers: HashSet<u32>,
     pub presented_object_id: u32,
@@ -341,6 +345,7 @@ impl Default for World {
             unreadable_properties: HashSet::new(),
             open_result: ItemStatus::Started,
             open_walks_first: false,
+            open_walked_by_server: false,
             one_description_at_a_time: false,
             never_answers: HashSet::new(),
             presented_object_id: 0,
@@ -674,7 +679,7 @@ impl LootHost for World {
     }
 
     fn loot_open(&mut self, container_id: u32) -> ItemResult {
-        if self.open_walks_first && self.items_busy {
+        if (self.open_walks_first || self.open_walked_by_server) && self.items_busy {
             return ItemResult::of(ItemStatus::Busy);
         }
         self.opened.push(container_id);
@@ -684,6 +689,9 @@ impl LootHost for World {
         if self.open_walks_first {
             self.items_busy = true;
             return ItemResult::of(ItemStatus::Started);
+        }
+        if self.open_walked_by_server {
+            self.items_busy = true;
         }
         self.requested = container_id;
         ItemResult::of(ItemStatus::Started)
