@@ -132,6 +132,10 @@ impl LootHost for HostAutomation<'_, '_> {
         self.host.go_to_report()
     }
 
+    fn preview_route_to_object(&mut self, object_id: u32, arrival_meters: f32) -> u32 {
+        self.host.preview_path(object_id, arrival_meters)
+    }
+
     fn storage_available(&mut self) -> bool {
         HostStorage::plugin_data(self.service()).is_available()
     }

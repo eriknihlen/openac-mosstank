@@ -190,6 +190,14 @@ pub trait LootHost: Automation {
         GoToReport::default()
     }
 
+    /// Asks the client to plan the way to an object without walking it
+    /// (`PreviewPath`): a handle the plan comes back with as an event, or 0
+    /// when the client cannot.
+    fn preview_route_to_object(&mut self, object_id: u32, arrival_meters: f32) -> u32 {
+        let _ = (object_id, arrival_meters);
+        0
+    }
+
     // --- The plugin's own storage (`IPluginHost.Storage`).
 
     /// Whether the plugin's storage can read and write.

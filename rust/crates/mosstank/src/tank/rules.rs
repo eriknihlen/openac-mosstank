@@ -226,6 +226,7 @@ impl TankCx<'_> {
 
     /// The looter's turn (`TickLootRule`).
     fn tick_loot_rule(&mut self, context: MacroPassContext) -> bool {
+        self.core.loot.client_pathing = self.core.settings.navigation.client_pathing;
         let lent = lent_loot!(self.core);
         let claimed = lent.loot.tick(
             self.client.looter(),

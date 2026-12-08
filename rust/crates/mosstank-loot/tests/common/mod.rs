@@ -17,7 +17,8 @@ use ac_plugin_abi::items::{
 };
 use ac_plugin_abi::magic::{CastGate, SpellInfo};
 use ac_plugin_abi::navigation::{
-    GoToReport, GoToState, MovementIntent, NavigationSnapshot, NavigationStatus,
+    GoToReport, GoToState, MovementIntent, NavigationPlan, NavigationPlanStatus,
+    NavigationSnapshot, NavigationStatus,
 };
 use ac_plugin_abi::social::FellowMember;
 use ac_plugin_abi::types::ChatLine;
@@ -307,6 +308,11 @@ pub struct World {
     pub path_stops: usize,
     /// The client's latest planned walk (the test moves it on).
     pub path_report: GoToReport,
+    /// The client previews routes (else it answers every preview with 0).
+    pub previews_routes: bool,
+    /// The previews asked for: the object and the arrival distance; the
+    /// handle of each is its place in the list, from 1.
+    pub previews: Vec<(u32, f32)>,
     pub one_description_at_a_time: bool,
     pub never_answers: HashSet<u32>,
     pub presented_object_id: u32,
@@ -365,6 +371,8 @@ impl Default for World {
             path_walks: Vec::new(),
             path_stops: 0,
             path_report: GoToReport::default(),
+            previews_routes: false,
+            previews: Vec::new(),
             one_description_at_a_time: false,
             never_answers: HashSet::new(),
             presented_object_id: 0,
@@ -656,6 +664,31 @@ impl Automation for World {
     fn log_warn(&mut self, _text: &str) {}
 }
 
+/// The client answers the latest preview of `corpse`: a route `length`
+/// metres long, or none (`length` `None`).
+pub fn answer_preview(
+    world: &World,
+    controller: &mut LootController,
+    corpse: u32,
+    length: Option<f32>,
+) {
+    let index = world
+        .previews
+        .iter()
+        .rposition(|(id, _)| *id == corpse)
+        .expect("a preview of the corpse was asked for");
+    controller.on_route_preview(&NavigationPlan {
+        handle: u32::try_from(index + 1).unwrap_or(u32::MAX),
+        status: if length.is_some() {
+            NavigationPlanStatus::Routed
+        } else {
+            NavigationPlanStatus::NoRoute
+        },
+        length_meters: length.unwrap_or(0.0),
+        ..NavigationPlan::default()
+    });
+}
+
 impl World {
     /// The client's planned walk moves on to `state`.
     pub fn set_path_state(&mut self, state: GoToState, reason: Option<&str>) {
@@ -688,6 +721,14 @@ impl LootHost for World {
 
     fn path_walk_report(&mut self) -> GoToReport {
         self.path_report.clone()
+    }
+
+    fn preview_route_to_object(&mut self, object_id: u32, arrival_meters: f32) -> u32 {
+        if !self.previews_routes {
+            return 0;
+        }
+        self.previews.push((object_id, arrival_meters));
+        u32::try_from(self.previews.len()).unwrap_or(u32::MAX)
     }
 
     fn loot_available(&mut self) -> bool {

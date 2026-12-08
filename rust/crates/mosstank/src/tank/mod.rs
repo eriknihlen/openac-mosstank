@@ -1310,6 +1310,10 @@ impl Tank {
             cx.core.window_attached = *attached;
         }
         match event {
+            Event::NavigationPlan(plan) => {
+                // The way to a corpse, as the looter asked the client.
+                cx.core.loot.on_route_preview(plan);
+            }
             Event::Net(ac_plugin_abi::net::NetEvent::HttpCompleted(reply)) => {
                 cx.core.on_http_reply(cx.client, reply);
             }

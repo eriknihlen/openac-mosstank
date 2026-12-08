@@ -5,8 +5,8 @@ mod common;
 
 use ac_plugin_abi::navigation::{GoToState, NavigationStatus};
 use common::{
-    World, approach_corpse, capture_log, contains_line, enabled_settings, expression_rule,
-    own_rare_corpse,
+    World, answer_preview, approach_corpse, capture_log, contains_line, enabled_settings,
+    expression_rule, own_rare_corpse,
 };
 use mosstank_combat::mover::MOVER_INTERVAL_SECONDS;
 use mosstank_formats::route::ClientPathing;
@@ -628,4 +628,137 @@ fn a_client_that_cannot_path_sets_the_corpse_aside() {
         &log,
         "LootCorpse: setting aside 0x70002048 for 200 seconds: no ground covered for 3 seconds; the client cannot path"
     ));
+}
+
+/// A walk at a corpse `distance` metres north, with a client that previews
+/// routes and plans walks; the first claim has asked the corpse's preview.
+fn previewed_walk(id: u32, distance: f32, range: f64) -> (Walk, common::Lines) {
+    let mut walk = Walk::new(corpse(id, distance), approach_settings(range, false));
+    walk.world.previews_routes = true;
+    walk.world.path_answer = NavigationStatus::Accepted;
+    let log = capture_log(&mut walk.loot);
+    // The preview is out: the mover walks meanwhile.
+    assert!(walk.claim(true));
+    assert_eq!(walk.world.previews, [(id, CLIENT_WALK_ARRIVAL_METERS)]);
+    (walk, log)
+}
+
+// Source: MossTank register LOOT-8. The client's pathing finds no way to
+// the corpse: it is set aside from here before the mover walks into a wall.
+#[test]
+fn a_corpse_the_preview_finds_no_route_to_is_set_aside_from_here() {
+    const CORPSE: u32 = 0x7000_2050;
+    let (mut walk, log) = previewed_walk(CORPSE, 10.0, 15.0);
+
+    answer_preview(&walk.world, &mut walk.loot, CORPSE, None);
+
+    assert!(!walk.claim(true));
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x70002050 for 200 seconds: the client's pathing finds no route to it"
+    ));
+    assert!(walk.world.path_walks.is_empty());
+}
+
+// Source: MossTank register LOOT-8. The approach range is a distance
+// walked: a corpse ten metres off through a wall, forty round it, is past
+// fifteen.
+#[test]
+fn a_corpse_farther_by_route_than_the_approach_range_is_set_aside() {
+    const CORPSE: u32 = 0x7000_2051;
+    let (mut walk, log) = previewed_walk(CORPSE, 10.0, 15.0);
+
+    answer_preview(&walk.world, &mut walk.loot, CORPSE, Some(40.0));
+
+    assert!(!walk.claim(true));
+    assert!(contains_line(
+        &log,
+        "LootCorpse: setting aside 0x70002051 for 200 seconds: the way there is 40 m, past the 15 m the looter goes"
+    ));
+}
+
+// Source: MossTank register LOOT-8. A route that goes round something is
+// the client's to walk at once, with no stuck time against the wall first.
+#[test]
+fn a_corpse_whose_route_goes_round_something_is_walked_by_the_client_at_once() {
+    const CORPSE: u32 = 0x7000_2052;
+    let (mut walk, log) = previewed_walk(CORPSE, 10.0, 30.0);
+
+    answer_preview(&walk.world, &mut walk.loot, CORPSE, Some(25.0));
+
+    assert!(walk.claim(true));
+    assert_eq!(
+        walk.world.path_walks,
+        [(CORPSE, CLIENT_WALK_ARRIVAL_METERS)]
+    );
+    assert!(contains_line(
+        &log,
+        "LootCorpse: asking the client for a route to 0x70002052: the way there goes round something (25 m by route, 10 m straight)"
+    ));
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn a_corpse_whose_route_is_near_straight_is_walked_by_the_mover() {
+    const CORPSE: u32 = 0x7000_2053;
+    let (mut walk, _log) = previewed_walk(CORPSE, 10.0, 30.0);
+
+    answer_preview(&walk.world, &mut walk.loot, CORPSE, Some(9.0));
+
+    assert!(walk.claim(true));
+    assert!(walk.world.path_walks.is_empty());
+    assert!(
+        walk.world
+            .intents
+            .last()
+            .is_some_and(|intent| intent.forward)
+    );
+    assert_eq!(walk.world.previews.len(), 1);
+}
+
+// Source: MossTank register LOOT-8. Asked again once the character is five
+// metres from where it was asked.
+#[test]
+fn a_preview_is_asked_again_from_five_metres_away() {
+    const CORPSE: u32 = 0x7000_2054;
+    let (mut walk, _log) = previewed_walk(CORPSE, 10.0, 30.0);
+    answer_preview(&walk.world, &mut walk.loot, CORPSE, Some(9.0));
+
+    walk.world.navigation_position.north_south = 4.0 / 240.0;
+    assert!(walk.claim(true));
+    assert_eq!(walk.world.previews.len(), 1);
+
+    walk.world.navigation_position.north_south = 5.5 / 240.0;
+    assert!(walk.claim(true));
+    assert_eq!(walk.world.previews.len(), 2);
+}
+
+// Source: MossTank register LOOT-8. The walk ranks by the way there when
+// the client has said it.
+#[test]
+fn the_walk_picks_the_corpse_nearest_by_route() {
+    const NEAR_THROUGH_A_WALL: u32 = 0x7000_2055;
+    const FAR_IN_THE_OPEN: u32 = 0x7000_2056;
+    let mut walk = Walk::new(
+        corpse(NEAR_THROUGH_A_WALL, 8.0),
+        approach_settings(40.0, false),
+    );
+    walk.world.corpses.push(corpse(FAR_IN_THE_OPEN, 12.0));
+    walk.world.previews_routes = true;
+    assert_eq!(
+        walk.loot
+            .try_select_approach_corpse(&mut walk.world, 40.0)
+            .map(|corpse| corpse.object_id),
+        Some(NEAR_THROUGH_A_WALL)
+    );
+
+    answer_preview(&walk.world, &mut walk.loot, NEAR_THROUGH_A_WALL, Some(30.0));
+    answer_preview(&walk.world, &mut walk.loot, FAR_IN_THE_OPEN, Some(11.0));
+
+    assert_eq!(
+        walk.loot
+            .try_select_approach_corpse(&mut walk.world, 40.0)
+            .map(|corpse| corpse.object_id),
+        Some(FAR_IN_THE_OPEN)
+    );
 }

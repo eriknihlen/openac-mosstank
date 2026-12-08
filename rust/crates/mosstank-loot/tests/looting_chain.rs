@@ -9,10 +9,11 @@ use ac_plugin_abi::items::{
     ItemUseCompletion,
 };
 use common::{
-    Lines, PLAYER, World, approach_corpse, bind_locks, capture_log, chain_corpse, contains_line,
-    enabled_settings, item, lines_with, rule,
+    Lines, PLAYER, World, answer_preview, approach_corpse, bind_locks, capture_log, chain_corpse,
+    contains_line, enabled_settings, item, lines_with, rule,
 };
 use mosstank_automation::locks::{ActionLockKind, SharedActionLocks};
+use mosstank_formats::route::ClientPathing;
 use mosstank_formats::utl::LootAction;
 use mosstank_loot::LootController;
 use mosstank_settings::model::LootSettings;
@@ -1092,4 +1093,98 @@ fn an_open_answered_late_while_the_character_stands_still_is_not_set_aside() {
         controller.status,
         "Set aside a corpse out of reach for 200 seconds."
     );
+}
+
+/// A corpse `distance` metres north within arm's reach, with a client that
+/// previews routes; the first tick has asked its preview.
+fn open_with_a_preview(
+    corpse: u32,
+    distance: f32,
+) -> (World, LootController, SharedActionLocks, Lines) {
+    let mut world = World {
+        previews_routes: true,
+        ..World::with_corpses(vec![approach_corpse(corpse, distance)])
+    };
+    let mut controller = LootController::new(chain_settings("*"));
+    let log = capture_log(&mut controller);
+    let locks = bind_locks(&mut controller);
+    let _ = controller.tick(&mut world, 0.3, true);
+    assert_eq!(world.previews.len(), 1);
+    (world, controller, locks, log)
+}
+
+// Source: MossTank register LOOT-8. The server's walk to an open goes
+// straight: a corpse whose way there goes round something is the client's
+// walk, not the server's into the wall.
+#[test]
+fn an_open_whose_way_goes_round_something_is_handed_to_the_clients_walk() {
+    const CORPSE: u32 = 0x7000_1310;
+    let (mut world, mut controller, locks, log) = open_with_a_preview(CORPSE, 4.0);
+    assert!(world.opened.is_empty());
+    assert_eq!(controller.status, "Finding the way to Corpse…");
+
+    answer_preview(&world, &mut controller, CORPSE, Some(20.0));
+    locks.borrow_mut().advance(0.3);
+    assert!(!controller.tick(&mut world, 0.3, true));
+
+    assert!(world.opened.is_empty());
+    assert_eq!(controller.client_walk_corpse(), CORPSE);
+    assert!(contains_line(
+        &log,
+        "LootCorpse: asking the client for a route to 0x70001310: the way there goes round something (20 m by route, 4 m straight)"
+    ));
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn an_open_whose_way_is_straight_goes_out() {
+    const CORPSE: u32 = 0x7000_1311;
+    let (mut world, mut controller, locks, _log) = open_with_a_preview(CORPSE, 4.0);
+
+    answer_preview(&world, &mut controller, CORPSE, Some(2.6));
+    locks.borrow_mut().advance(0.3);
+    assert!(controller.tick(&mut world, 0.3, true));
+
+    assert_eq!(world.opened, [CORPSE]);
+}
+
+// Source: MossTank register LOOT-8. A preview that does not come holds the
+// open a second at most.
+#[test]
+fn an_open_waits_a_second_at_most_for_its_preview() {
+    const CORPSE: u32 = 0x7000_1312;
+    let (mut world, mut controller, locks, _log) = open_with_a_preview(CORPSE, 4.0);
+
+    locks.borrow_mut().advance(0.5);
+    assert!(controller.tick(&mut world, 0.5, true));
+    assert!(world.opened.is_empty());
+    locks.borrow_mut().advance(0.6);
+    assert!(controller.tick(&mut world, 0.6, true));
+
+    assert_eq!(world.opened, [CORPSE]);
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn an_open_a_step_away_does_not_wait_for_its_preview() {
+    const CORPSE: u32 = 0x7000_1313;
+    let (world, _controller, _locks, _log) = open_with_a_preview(CORPSE, 1.5);
+
+    assert_eq!(world.opened, [CORPSE]);
+}
+
+// Source: MossTank register LOOT-8.
+#[test]
+fn with_client_pathing_never_an_open_does_not_wait_for_its_preview() {
+    const CORPSE: u32 = 0x7000_1314;
+    let mut world = World {
+        previews_routes: true,
+        ..World::with_corpses(vec![approach_corpse(CORPSE, 4.0)])
+    };
+    let mut controller = LootController::new(chain_settings("*"));
+    controller.client_pathing = ClientPathing::Never;
+
+    assert!(controller.tick(&mut world, 0.3, true));
+
+    assert_eq!(world.opened, [CORPSE]);
 }

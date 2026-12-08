@@ -13,14 +13,19 @@ use mosstank_dotnet::collections::{
     DotNetDictionary, IgnoreCaseStringMap, Ordinal, OrdinalStringMap, OrdinalStringSet,
 };
 use mosstank_dotnet::text::{casing, ordinal};
+use mosstank_formats::route::ClientPathing;
 use mosstank_formats::utl::LootAction;
 use mosstank_settings::model::{ConsumableCategory, LootSettings};
 use openac_plugin_compat::number;
 
 use crate::corpse_scan::{ClientWalkHandover, OpenWalk};
 use crate::donors::{DonorStore, ManaDonorJournal};
-use crate::host::{LootHost, status_name};
+use crate::host::{LootCorpse, LootHost, status_name};
 use crate::mana::{self, ManaFillOutcome, ManaStoneTransferPlan, TransferChecks};
+use crate::route_preview::{
+    OPEN_WITHOUT_PREVIEW_METERS, ROUTE_PREVIEW_WAIT_SECONDS, RoutePreview, RouteVerdict,
+    detour_reason,
+};
 use crate::rules::{self, LootDecision, LootRefusal, LootRefusalKind};
 use crate::salvage::{self, SalvageBagCombinePlan};
 use crate::scroll;
@@ -177,6 +182,13 @@ pub struct LootController {
     /// aside: it is tried again once the character is somewhere else
     /// (MossTank register LOOT-8).
     pub(crate) unreachable_from: HashMap<u32, Position>,
+    /// What the client's pathing said of the way to each corpse.
+    pub(crate) route_previews: HashMap<u32, RoutePreview>,
+    /// The corpse the open is waiting on a preview for, and since when.
+    pub(crate) open_preview_wait: Option<(u32, f64)>,
+    /// When a corpse walk goes to the client's own pathing: the route's
+    /// Client pathing setting, as the owner last said it.
+    pub client_pathing: ClientPathing,
     pub(crate) waiting_item: u32,
     pub(crate) waiting_name: String,
     pub(crate) waiting_action: LootAction,
@@ -342,6 +354,9 @@ impl LootController {
             client_walk: None,
             client_walked_corpses: HashSet::new(),
             unreachable_from: HashMap::new(),
+            route_previews: HashMap::new(),
+            open_preview_wait: None,
+            client_pathing: ClientPathing::default(),
             waiting_item: 0,
             waiting_name: String::new(),
             waiting_action: LootAction::NoLoot,
@@ -673,6 +688,9 @@ impl LootController {
             self.select_corpse(host, &known, crate::CORPSE_OPEN_RANGE_METERS, true, false)
         {
             self.selected_corpse = corpse.object_id;
+            if let Some(held) = self.open_waits_for_its_route(host, &corpse) {
+                return held;
+            }
             let opened = host.loot_open(corpse.object_id);
             if !opened.accepted() {
                 if opened.status == ItemStatus::Busy {
@@ -729,6 +747,52 @@ impl LootController {
             "No nearby corpses.".clone_into(&mut self.status);
         }
         false
+    }
+
+    /// Before an open the server would walk to: a corpse whose way there
+    /// goes round something is handed to the client's walk instead (the
+    /// server's walk goes straight), and one whose preview is still out is
+    /// waited for a moment. `None`: open it. Else whether the pass is held.
+    fn open_waits_for_its_route(
+        &mut self,
+        host: &mut dyn LootHost,
+        corpse: &LootCorpse,
+    ) -> Option<bool> {
+        if f64::from(corpse.distance) <= OPEN_WITHOUT_PREVIEW_METERS
+            || self.client_pathing == ClientPathing::Never
+            || self.client_walked_to(corpse.object_id)
+        {
+            self.open_preview_wait = None;
+            return None;
+        }
+        let own = host.position();
+        match self.route_verdict(&own, corpse.object_id) {
+            RouteVerdict::Detour(length) => {
+                self.open_preview_wait = None;
+                let reason = detour_reason(length, f64::from(corpse.distance));
+                self.hand_corpse_to_client_walk(host, corpse.object_id, &reason);
+                Some(false)
+            }
+            RouteVerdict::Pending => {
+                let since = match self.open_preview_wait {
+                    Some((waited, since)) if waited == corpse.object_id => since,
+                    _ => {
+                        self.open_preview_wait = Some((corpse.object_id, self.lifetime));
+                        self.lifetime
+                    }
+                };
+                if self.lifetime - since >= ROUTE_PREVIEW_WAIT_SECONDS {
+                    self.open_preview_wait = None;
+                    return None;
+                }
+                self.status = format!("Finding the way to {}…", corpse.name);
+                Some(true)
+            }
+            _ => {
+                self.open_preview_wait = None;
+                None
+            }
+        }
     }
 
     pub(crate) fn can_process_loot(&self, host: &mut dyn LootHost) -> bool {
@@ -911,6 +975,7 @@ impl LootController {
         self.corpse_blacklisted_at.clear();
         self.unreachable_from.clear();
         self.client_walked_corpses.clear();
+        self.route_previews.clear();
         self.item_attempts.clear();
         self.abandoned_items.clear();
         self.refused_items.clear();
@@ -2028,6 +2093,7 @@ impl LootController {
         self.combine_pending = None;
         self.open_walk = None;
         self.client_walk = None;
+        self.open_preview_wait = None;
         self.state_age = 0.0;
     }
 

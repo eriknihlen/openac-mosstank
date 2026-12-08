@@ -35,6 +35,7 @@ use openac_plugin_compat::number;
 
 use crate::controller::LootController;
 use crate::host::{LootCorpse, LootHost};
+use crate::route_preview::{RouteVerdict, detour_reason};
 
 /// How long a walk to this character's own rare corpse may go on before it
 /// is given up: long enough to cover the whole rare reach at a walk.
@@ -247,13 +248,28 @@ impl CorpseApproachController {
         self.goal_corpse = corpse.object_id;
         self.goal_distance = distance;
         self.goal_position = goal.clone();
-        if turn.client_pathing == ClientPathing::Always
+        if turn.client_pathing != ClientPathing::Never
             && !turn.loot.client_walked_to(corpse.object_id)
         {
-            self.mover.stop_movement(turn.host);
-            turn.loot
-                .hand_corpse_to_client_walk(turn.host, corpse.object_id, "");
-            return self.tick_client_walk(turn, corpse.object_id);
+            // Every walk the client's with Always; with WhenStuck, one the
+            // client's pathing says goes round something, before the mover
+            // walks into it (MossTank register LOOT-8).
+            let reason = if turn.client_pathing == ClientPathing::Always {
+                Some(String::new())
+            } else if let RouteVerdict::Detour(length) = turn
+                .loot
+                .route_verdict(&snapshot.position, corpse.object_id)
+            {
+                Some(detour_reason(length, distance))
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                self.mover.stop_movement(turn.host);
+                turn.loot
+                    .hand_corpse_to_client_walk(turn.host, corpse.object_id, &reason);
+                return self.tick_client_walk(turn, corpse.object_id);
+            }
         }
         self.status = if distance > range {
             format!(

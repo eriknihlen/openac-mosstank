@@ -388,6 +388,7 @@ impl LootController {
         let mut selected: Option<&LootCorpse> = None;
         let mut best = f64::MAX;
         let mut rare_picked = false;
+        let approach_range = self.settings.corpse_approach_range;
         for corpse in corpses {
             let reach = if own_rare_reach {
                 self.approach_reach_for(host, corpse, range_meters)
@@ -404,10 +405,22 @@ impl LootController {
             {
                 continue;
             }
+            // The way there by the client's pathing: a corpse it finds no
+            // route to, or one farther by route than the looter walks (or
+            // than arm's reach), is set aside from here (MossTank register
+            // LOOT-8).
+            self.ask_route_preview(host, corpse, &own);
+            let route_reach = self
+                .approach_reach_for(host, corpse, approach_range)
+                .max(CORPSE_OPEN_RANGE_METERS);
+            if self.route_rules_out(corpse, &own, route_reach) {
+                continue;
+            }
             let metric = if by_heading {
                 heading_offset_to(&own, corpse)
             } else {
-                f64::from(corpse.distance)
+                self.route_length(&own, corpse.object_id)
+                    .unwrap_or_else(|| f64::from(corpse.distance))
             };
             let rare = is_rare(corpse);
             if rare && !rare_picked {
@@ -1038,6 +1051,7 @@ impl LootController {
             }
         }
 
+        self.prune_route_previews();
         self.evicted_corpses.clear();
         for id in &self.released_corpses {
             if let Some(&last) = self.corpse_last_seen.get(id)

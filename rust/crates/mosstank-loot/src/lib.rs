@@ -14,6 +14,8 @@
 //! - [`host`]: what the looter asks of the client ([`LootHost`]).
 //! - [`controller`], [`corpse_scan`], [`own_rare`]: the looter itself.
 //! - [`corpse_approach`]: the walk to a corpse the looter cannot reach.
+//! - [`route_preview`]: what the client's pathing says of the way to a
+//!   corpse.
 //! - [`scroll`]: reading the scrolls it picked up.
 //! - [`classifier`]: the loot classifier other plugins can ask.
 
@@ -30,6 +32,7 @@ pub mod mana;
 pub mod od;
 pub mod own_rare;
 pub mod requirements;
+pub mod route_preview;
 pub mod rules;
 pub mod salvage;
 pub mod scroll;
