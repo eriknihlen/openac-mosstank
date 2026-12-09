@@ -9,6 +9,7 @@
 mod app;
 mod document;
 mod keys;
+mod mode;
 mod schema;
 mod tools;
 

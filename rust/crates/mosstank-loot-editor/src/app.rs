@@ -13,44 +13,19 @@ use mosstank_formats::utl::{LootAction, LootRule, VtankLootRequirement};
 
 use crate::document::{self, Document};
 use crate::keys::{self, KeyKind, Named};
+use crate::mode::{self, MODES, Mode};
 use crate::schema::{self, Field, Group, KINDS};
 use crate::tools;
 
 const ROW_HEIGHT: f32 = 22.0;
 
-const ACTIONS: [LootAction; 11] = [
-    LootAction::Keep,
-    LootAction::KeepUpTo,
-    LootAction::Salvage,
-    LootAction::Sell,
-    LootAction::Read,
-    LootAction::NoLoot,
-    LootAction::User1,
-    LootAction::User2,
-    LootAction::User3,
-    LootAction::User4,
-    LootAction::User5,
-];
+/// A rule whose action the mode's tool does not act on.
+const IGNORED: Color32 = Color32::from_rgb(200, 120, 110);
 
-fn action_label(action: LootAction) -> &'static str {
-    match action {
-        LootAction::NoLoot => "Don't loot",
-        LootAction::Keep => "Keep",
-        LootAction::Salvage => "Salvage",
-        LootAction::Sell => "Sell",
-        LootAction::Read => "Read",
-        LootAction::User1 => "User 1",
-        LootAction::User2 => "User 2",
-        LootAction::User3 => "User 3",
-        LootAction::User4 => "User 4",
-        LootAction::User5 => "User 5",
-        LootAction::KeepUpTo => "Keep up to",
-        LootAction::ManaStone => "Mana stone",
-        LootAction::ManaTank => "Mana tank",
+fn action_color(action: LootAction, ignored: bool) -> Color32 {
+    if ignored {
+        return IGNORED;
     }
-}
-
-fn action_color(action: LootAction) -> Color32 {
     match action {
         LootAction::Keep | LootAction::KeepUpTo => Color32::from_rgb(90, 190, 110),
         LootAction::Salvage => Color32::from_rgb(230, 150, 60),
@@ -91,6 +66,8 @@ pub struct EditorApp {
     scroll_to_selected: bool,
     /// A bulk-edit dialog that is open.
     dialog: Option<Dialog>,
+    /// What the profile is for: guessed when a file opens, changed by hand.
+    mode: Mode,
 }
 
 /// The Tools menu's dialogs, with what is typed in them.
@@ -117,6 +94,7 @@ impl EditorApp {
             window_title: String::new(),
             scroll_to_selected: false,
             dialog: None,
+            mode: Mode::Loot,
         };
         if let Some(path) = path {
             app.open_path(path);
@@ -160,12 +138,21 @@ impl EditorApp {
             Ok(doc) => {
                 let count = doc.profile.rules.len();
                 self.replace_document(doc);
-                self.info(format!("Opened {} ({count} rules).", path.display()));
+                self.mode = Mode::detect(&path);
+                let purpose = match self.mode {
+                    Mode::Loot => String::new(),
+                    mode => format!(" as a {} profile", mode.label()),
+                };
+                self.info(format!(
+                    "Opened {} ({count} rules){purpose}.",
+                    path.display()
+                ));
             }
             Err(error) => match Document::recover(&path) {
                 Some((doc, why)) => {
                     let count = doc.profile.rules.len();
                     self.replace_document(doc);
+                    self.mode = Mode::detect(&path);
                     self.error(format!(
                         "{} is damaged ({why}). Recovered the first {count} rules as a new \
                          profile: Save writes a new file, the original is left alone.",
@@ -434,7 +421,7 @@ impl EditorApp {
         self.rules()
             .iter()
             .enumerate()
-            .filter(|(_, rule)| needle.is_empty() || rule_matches(rule, &needle))
+            .filter(|(_, rule)| needle.is_empty() || rule_matches(rule, &needle, self.mode))
             .map(|(index, _)| index)
             .collect()
     }
@@ -531,19 +518,33 @@ impl EditorApp {
                         self.info("The rules are already in order.");
                     }
                 }
-                if ui.button("Add pack-slot requirements…").clicked() {
+                let loot = self.mode == Mode::Loot;
+                let loot_only = "For loot profiles: switch the mode to Loot to use it.";
+                if ui
+                    .add_enabled(loot, egui::Button::new("Add pack-slot requirements…"))
+                    .on_disabled_hover_text(loot_only)
+                    .clicked()
+                {
                     self.dialog = Some(Dialog::PackSlots {
                         action: LootAction::Keep,
                         slots: "1".to_owned(),
                     });
                 }
-                if ui.button("Add/update salvage rules…").clicked() {
+                if ui
+                    .add_enabled(loot, egui::Button::new("Add/update salvage rules…"))
+                    .on_disabled_hover_text(loot_only)
+                    .clicked()
+                {
                     self.dialog = Some(Dialog::SalvageRules {
                         group: 0,
                         workmanship: "10".to_owned(),
                     });
                 }
-                if ui.button("Update workmanship requirements…").clicked() {
+                if ui
+                    .add_enabled(loot, egui::Button::new("Update workmanship requirements…"))
+                    .on_disabled_hover_text(loot_only)
+                    .clicked()
+                {
                     self.dialog = Some(Dialog::Workmanship {
                         action: LootAction::Salvage,
                         by: "0".to_owned(),
@@ -553,7 +554,33 @@ impl EditorApp {
             ui.separator();
             let rules = format!("Rules ({})", self.rules().len());
             ui.selectable_value(&mut self.tab, Tab::Rules, rules);
-            ui.selectable_value(&mut self.tab, Tab::Salvage, "Salvage combining");
+            if self.mode.has_salvage() {
+                ui.selectable_value(&mut self.tab, Tab::Salvage, "Salvage combining");
+            }
+            ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                let before = self.mode;
+                egui::ComboBox::from_id_salt("mode")
+                    .selected_text(self.mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in MODES {
+                            ui.selectable_value(&mut self.mode, mode, mode.label())
+                                .on_hover_text(mode.description());
+                        }
+                    })
+                    .response
+                    .on_hover_text(format!(
+                        "{}\n\nGuessed from the file's folder and name. The file does not \
+                         keep it: changing it changes what the editor shows, never a rule.",
+                        self.mode.description()
+                    ));
+                ui.label("Profile for");
+                if self.mode != before {
+                    self.info(format!(
+                        "Showing the profile as a {} profile.",
+                        self.mode.label()
+                    ));
+                }
+            });
         });
     }
 
@@ -572,6 +599,20 @@ impl EditorApp {
                 ui.label(
                     RichText::new(format!("{} rule(s) with problems", self.problems.len()))
                         .color(Color32::from_rgb(230, 90, 80)),
+                );
+            }
+            let ignored = self
+                .rules()
+                .iter()
+                .filter(|rule| self.mode.ignored(rule.action).is_some())
+                .count();
+            if ignored > 0 {
+                ui.label(
+                    RichText::new(format!(
+                        "{ignored} rule(s) with an action {} ignores",
+                        self.mode.label()
+                    ))
+                    .color(IGNORED),
                 );
             }
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
@@ -639,6 +680,7 @@ impl EditorApp {
         self.scroll_to_selected = false;
         let mut clicked = None;
         let mut toggled = None;
+        let mode = self.mode;
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(selected) = scroll_to
             && let Some(position) = visible.iter().position(|&i| i == selected)
@@ -672,10 +714,8 @@ impl EditorApp {
                     {
                         toggled = Some((index, enabled));
                     }
-                    let badge = match rule.action {
-                        LootAction::KeepUpTo => format!("Keep {}", rule.keep_count),
-                        action => action_label(action).to_owned(),
-                    };
+                    let badge = mode.badge(rule);
+                    let ignored = mode.ignored(rule.action);
                     ui.allocate_ui_with_layout(
                         egui::vec2(64.0, ROW_HEIGHT),
                         egui::Layout::left_to_right(Align::Center),
@@ -684,7 +724,7 @@ impl EditorApp {
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(badge)
-                                        .color(action_color(rule.action))
+                                        .color(action_color(rule.action, ignored.is_some()))
                                         .small(),
                                 )
                                 .truncate(),
@@ -713,6 +753,9 @@ impl EditorApp {
                     );
                     let response = response.on_hover_ui(|ui| {
                         ui.label(RichText::new(&rule.name).strong());
+                        if let Some(why) = &ignored {
+                            ui.label(RichText::new(why).color(IGNORED));
+                        }
                         if tools::all_need_id(rule) {
                             ui.label("Every requirement waits on an appraisal (ID).");
                         }
@@ -750,11 +793,12 @@ impl EditorApp {
             });
             return;
         };
+        let mode = self.mode;
         let rule = &mut self.doc.profile.rules[index];
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                rule_header(ui, rule, index);
+                rule_header(ui, mode, rule, index);
                 ui.add_space(8.0);
                 requirements_editor(ui, rule);
                 ui.add_space(12.0);
@@ -946,7 +990,7 @@ impl EditorApp {
                     );
                     ui.horizontal(|ui| {
                         ui.label("For rules that");
-                        action_combo(ui, "pack-action", action);
+                        action_combo(ui, "pack-action", Mode::Loot, action);
                     });
                     ui.horizontal(|ui| {
                         ui.label("Free main pack slots at least");
@@ -995,7 +1039,7 @@ impl EditorApp {
                     );
                     ui.horizontal(|ui| {
                         ui.label("For rules that");
-                        action_combo(ui, "work-action", action);
+                        action_combo(ui, "work-action", Mode::Loot, action);
                     });
                     ui.horizontal(|ui| {
                         ui.label("Change by");
@@ -1157,6 +1201,9 @@ impl eframe::App for EditorApp {
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+        if !self.mode.has_salvage() {
+            self.tab = Tab::Rules;
+        }
         match self.tab {
             Tab::Rules => {
                 egui::Panel::left("rules")
@@ -1190,26 +1237,40 @@ impl eframe::App for EditorApp {
     }
 }
 
-fn rule_matches(rule: &LootRule, needle: &str) -> bool {
+fn rule_matches(rule: &LootRule, needle: &str, mode: Mode) -> bool {
     rule.name.to_lowercase().contains(needle)
         || rule.vtank_requirements.iter().any(|requirement| {
             schema::describe(requirement)
                 .to_lowercase()
                 .contains(needle)
         })
-        || action_label(rule.action).to_lowercase().contains(needle)
+        || mode
+            .action_label(rule.action)
+            .to_lowercase()
+            .contains(needle)
 }
 
-fn action_combo(ui: &mut Ui, id: &str, action: &mut LootAction) {
+/// The actions `mode` offers. One the mode's tool ignores is shown as it
+/// is, marked, but not offered.
+fn action_combo(ui: &mut Ui, id: &str, mode: Mode, action: &mut LootAction) {
+    let ignored = mode.ignored(*action).is_some();
+    let current = if ignored {
+        format!("{} (ignored)", mode::loot_label(*action))
+    } else {
+        mode.action_label(*action).to_owned()
+    };
     egui::ComboBox::from_id_salt(id)
-        .selected_text(RichText::new(action_label(*action)).color(action_color(*action)))
+        .selected_text(RichText::new(current).color(action_color(*action, ignored)))
         .show_ui(ui, |ui| {
-            for choice in ACTIONS {
-                ui.selectable_value(
+            for &choice in mode.actions() {
+                let response = ui.selectable_value(
                     action,
                     choice,
-                    RichText::new(action_label(choice)).color(action_color(choice)),
+                    RichText::new(mode.action_label(choice)).color(action_color(choice, false)),
                 );
+                if let Some(hint) = mode.action_hint(choice) {
+                    response.on_hover_text(hint);
+                }
             }
         });
 }
@@ -1225,7 +1286,7 @@ fn set_enabled(rule: &mut LootRule, enabled: bool) {
     }
 }
 
-fn rule_header(ui: &mut Ui, rule: &mut LootRule, index: usize) {
+fn rule_header(ui: &mut Ui, mode: Mode, rule: &mut LootRule, index: usize) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(format!("#{}", index + 1)).weak().monospace());
         ui.add(
@@ -1238,14 +1299,19 @@ fn rule_header(ui: &mut Ui, rule: &mut LootRule, index: usize) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label("When an item matches:");
-        action_combo(ui, "action", &mut rule.action);
-        if rule.action == LootAction::KeepUpTo {
+        action_combo(ui, "action", mode, &mut rule.action);
+        // Autopack lists packs in the count, below; the Match tools ignore it.
+        if rule.action == LootAction::KeepUpTo && matches!(mode, Mode::Loot | Mode::Vendor) {
             ui.add(
                 egui::DragValue::new(&mut rule.keep_count)
                     .range(0..=i32::MAX)
                     .speed(0.2),
             );
-            ui.label("of them");
+            ui.label(if mode == Mode::Vendor {
+                "in inventory"
+            } else {
+                "of them"
+            });
         }
         ui.add_space(16.0);
         let mut enabled = !mosstank_loot::requirements::is_disabled(rule);
@@ -1262,6 +1328,102 @@ fn rule_header(ui: &mut Ui, rule: &mut LootRule, index: usize) {
             set_enabled(rule, enabled);
         }
     });
+    if let Some(why) = mode.ignored(rule.action) {
+        ui.label(RichText::new(why).color(IGNORED));
+    }
+    if mode == Mode::Pack && rule.action == LootAction::KeepUpTo {
+        ui.add_space(4.0);
+        pack_editor(ui, rule);
+    }
+}
+
+/// An autopack rule's packs, first choice first, kept in its count's
+/// digits. Only a change the count can hold is offered.
+fn pack_editor(ui: &mut Ui, rule: &mut LootRule) {
+    let packs = mode::pack_order(rule.keep_count).unwrap_or_default();
+    let mut next: Option<Vec<u8>> = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Packs:");
+        if packs.is_empty() {
+            ui.label(RichText::new("none, so the item stays where it is").color(IGNORED));
+        }
+        for (position, &pack) in packs.iter().enumerate() {
+            if position > 0 {
+                ui.label(RichText::new("else").weak());
+            }
+            egui::Frame::group(ui.style())
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.push_id(position, |ui| {
+                            if position > 0 {
+                                let mut earlier = packs.clone();
+                                earlier.swap(position - 1, position);
+                                pack_button(ui, "◀", "Try it earlier", earlier, &mut next);
+                            }
+                            ui.label(mode::pack_label(pack));
+                            if position + 1 < packs.len() {
+                                let mut later = packs.clone();
+                                later.swap(position, position + 1);
+                                pack_button(ui, "▶", "Try it later", later, &mut next);
+                            }
+                            if packs.len() > 1 {
+                                let mut fewer = packs.clone();
+                                fewer.remove(position);
+                                pack_button(ui, "✕", "Remove", fewer, &mut next);
+                            }
+                        });
+                    });
+                });
+        }
+        ui.menu_button("+ Add pack", |ui| {
+            for pack in 0..=9 {
+                let mut more = packs.clone();
+                more.push(pack);
+                let can = !packs.contains(&pack) && mode::pack_count(&more).is_some();
+                if ui
+                    .add_enabled(can, egui::Button::new(mode::pack_label(pack)))
+                    .clicked()
+                {
+                    next = Some(more);
+                    ui.close();
+                }
+            }
+        });
+    });
+    ui.label(
+        RichText::new(
+            "The item goes to the first of these with room. 0 is the main pack; side packs \
+             are numbered by their slot from the top, starting at 1, and a focus in a slot \
+             counts. The main pack can only come first when it is the only one: the file \
+             keeps the list as a number.",
+        )
+        .weak()
+        .small(),
+    );
+    if let Some(count) = next.as_deref().and_then(mode::pack_count) {
+        rule.keep_count = count;
+    }
+}
+
+/// A button offering `candidate` as the rule's packs, greyed out when the
+/// count cannot hold it.
+fn pack_button(
+    ui: &mut Ui,
+    text: &str,
+    hover: &str,
+    candidate: Vec<u8>,
+    next: &mut Option<Vec<u8>>,
+) {
+    let valid = mode::pack_count(&candidate).is_some();
+    if ui
+        .add_enabled(valid, egui::Button::new(text).small())
+        .on_hover_text(hover)
+        .on_disabled_hover_text("The main pack can only come first when it is the only one.")
+        .clicked()
+    {
+        *next = Some(candidate);
+    }
 }
 
 fn requirements_editor(ui: &mut Ui, rule: &mut LootRule) {
