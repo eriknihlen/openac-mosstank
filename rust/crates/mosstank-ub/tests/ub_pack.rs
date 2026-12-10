@@ -239,7 +239,13 @@ fn a_run_moves_each_item_to_its_pack_and_says_when_it_is_done() {
     );
 
     rig.ub("autopack");
-    assert_eq!("[UB] Auto Pack - Started.", rig.single_message());
+    assert_eq!(
+        vec![
+            "[UB] Auto Pack - Started.".to_owned(),
+            "[UB] Auto Pack - Loaded profile: Tester.AutoPack.utl".to_owned(),
+        ],
+        rig.messages()
+    );
 
     // One move at a time, each waiting for its receipt.
     assert!(tick(&mut rig, 0.0));
@@ -269,6 +275,7 @@ fn a_run_moves_each_item_to_its_pack_and_says_when_it_is_done() {
     assert_eq!(
         vec![
             "[UB] Auto Pack - Started.".to_owned(),
+            "[UB] Auto Pack - Loaded profile: Tester.AutoPack.utl".to_owned(),
             "[UB] Auto Pack - Completed.".to_owned()
         ],
         rig.messages()
@@ -308,6 +315,7 @@ fn a_named_profile_is_used_and_a_stop_ends_the_run() {
     assert_eq!(
         vec![
             "[UB] Auto Pack - Started.".to_owned(),
+            "[UB] Auto Pack - Loaded profile: sorting.utl".to_owned(),
             "[UB] Error: Auto Pack is already running. Use /ub autopack stop to end it.".to_owned(),
             "[UB] Auto Pack - Stopped.".to_owned(),
             "[UB] Error: Auto Pack is not running.".to_owned(),
@@ -474,6 +482,7 @@ fn an_item_whose_appraisal_slot_stays_taken_is_packed_by_what_is_known() {
     assert_eq!(
         vec![
             "[UB] Auto Pack - Started.".to_owned(),
+            "[UB] Auto Pack - Loaded profile: Tester.AutoPack.utl".to_owned(),
             "[UB] Auto Pack - Could not appraise item: 20, Hauberk".to_owned(),
         ],
         rig.messages()
@@ -499,7 +508,13 @@ fn a_run_held_by_another_owner_does_not_count_against_the_item() {
     assert!(tick(&mut rig, 0.1));
 
     assert_eq!(2, rig.host.meta.moves.len(), "the note is asked for again");
-    assert_eq!(vec!["[UB] Auto Pack - Started.".to_owned()], rig.messages());
+    assert_eq!(
+        vec![
+            "[UB] Auto Pack - Started.".to_owned(),
+            "[UB] Auto Pack - Loaded profile: Tester.AutoPack.utl".to_owned(),
+        ],
+        rig.messages()
+    );
 }
 
 #[test]
@@ -608,6 +623,7 @@ fn an_item_that_will_not_move_is_left_alone_after_ten_seconds() {
     assert_eq!(
         vec![
             "[UB] Auto Pack - Started.".to_owned(),
+            "[UB] Auto Pack - Loaded profile: Tester.AutoPack.utl".to_owned(),
             "[UB] Auto Pack - Skipping item: 20, Trade Note".to_owned(),
             "[UB] Auto Pack - Completed.".to_owned()
         ],

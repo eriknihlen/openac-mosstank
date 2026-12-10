@@ -1498,3 +1498,20 @@ fn the_nametag_switch_on_the_page_takes_the_labels_back_from_the_host() {
     assert_eq!(1, rig.host.label_sets[2].len());
     assert_eq!("Drudge Slinker", rig.host.label_sets[2][0].text);
 }
+
+// Source: MossTank's own line (a UB tool says which profile file it read).
+#[test]
+fn loading_an_equip_profile_says_which_file_it_read() {
+    let mut equip = EquipRig::new();
+    write_set_a_profile(&equip.rig, "mosstank/ub/equip/suit.utl");
+
+    equip.command("load suit");
+
+    let messages = equip.messages();
+    assert!(
+        messages
+            .iter()
+            .any(|line| line == "[UB] EquipmentManager: Loaded profile: mosstank/ub/equip/suit.utl"),
+        "{messages:?}"
+    );
+}

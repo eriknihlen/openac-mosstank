@@ -279,11 +279,16 @@ impl InventoryCountController {
         }
         let requested = profile_name.trim().to_owned();
         self.rules.clear();
-        let Some(rules) = call.services.loot_profile_rules(call.host, &requested) else {
+        let Some(loaded) = call.services.loot_profile_rules(call.host, &requested) else {
             self.status = format!("Item counter profile not found: {requested}.");
             return false;
         };
-        self.rules = rules;
+        // Only a count asked for by command says which file it read: a
+        // macro's count is asked again every frame until it answers.
+        if foreground {
+            call.say_profile_loaded(tools::COUNTER, &loaded.key);
+        }
+        self.rules = loaded.rules;
 
         self.counted.clear();
         self.outstanding.clear();

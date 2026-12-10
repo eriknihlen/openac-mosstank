@@ -276,7 +276,10 @@ fn profile_count_skips_worn_and_wielded_gear_and_tallies_by_rule_and_by_name() {
 
     assert!(!counter(&mut rig).is_running());
     assert_eq!(
-        strings(&["[UB] Counter: Finished IDing Items"]),
+        strings(&[
+            "[UB] Counter: Loaded profile: Counted.utl",
+            "[UB] Counter: Finished IDing Items"
+        ]),
         rig.messages()
     );
     assert_eq!(
@@ -299,7 +302,10 @@ fn profile_count_waits_for_appraisals_and_owns_the_character_while_it_does() {
     assert!(start(&mut rig));
     assert!(counter(&mut rig).is_running());
     assert_eq!(
-        strings(&["[UB] Counter: Items remaining to ID: 1"]),
+        strings(&[
+            "[UB] Counter: Loaded profile: Counted.utl",
+            "[UB] Counter: Items remaining to ID: 1"
+        ]),
         rig.messages()
     );
 
@@ -312,6 +318,7 @@ fn profile_count_waits_for_appraisals_and_owns_the_character_while_it_does() {
     assert!(!counter(&mut rig).is_running());
     assert_eq!(
         strings(&[
+            "[UB] Counter: Loaded profile: Counted.utl",
             "[UB] Counter: Items remaining to ID: 1",
             "[UB] Counter: Finished IDing Items",
         ]),
@@ -392,11 +399,12 @@ fn a_waiting_profile_count_says_how_much_is_left_every_ten_seconds() {
     assert!(start(&mut rig));
 
     assert!(tick(&mut rig, 9.5, false));
-    assert_eq!(1, rig.messages().len());
+    assert_eq!(2, rig.messages().len());
 
     assert!(tick(&mut rig, 1.0, false));
     assert_eq!(
         strings(&[
+            "[UB] Counter: Loaded profile: Counted.utl",
             "[UB] Counter: Items remaining to ID: 1",
             "[UB] Counter: Items remaining to ID: 1"
         ]),
