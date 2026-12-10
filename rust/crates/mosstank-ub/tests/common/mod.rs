@@ -162,14 +162,14 @@ impl UbServices for Services {
 
     fn item_giver_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<LoadedRules> {
         named(&self.item_giver_profiles, name).map(|rules| LoadedRules {
-            key: format!("itemgiver/{name}.utl"),
+            key: format!("itemgiver/{}.utl", name.trim_end_matches(".utl")),
             rules,
         })
     }
 
     fn loot_profile_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<LoadedRules> {
         named(&self.loot_profiles, name).map(|rules| LoadedRules {
-            key: format!("{name}.utl"),
+            key: format!("{}.utl", name.trim_end_matches(".utl")),
             rules,
         })
     }

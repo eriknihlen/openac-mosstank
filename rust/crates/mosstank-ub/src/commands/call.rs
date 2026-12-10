@@ -11,7 +11,7 @@ use mosstank_expr::ExpressionValue;
 use mosstank_formats::utl::LootRule;
 use mosstank_meta::host::UbLineKind;
 use mosstank_settings::model::InventorySettings;
-use mosstank_stores::storage::{PluginStorage, display_path};
+use mosstank_stores::storage::{PluginStorage, shown_key_path};
 use mosstank_stores::ub_store::UbSettingStore;
 
 use crate::catalog::{CatalogDisplays, UbCatalog};
@@ -312,12 +312,9 @@ impl UbCall<'_> {
     }
 }
 
-/// Where a key of `storage` is on disk, as the player reads it (the key
-/// alone when the storage has no folder).
+/// Where a key of `storage` is on disk, as the player reads it, the home
+/// folder hidden ([`shown_key_path`]).
 #[must_use]
 pub fn shown_profile_path(storage: &mut dyn PluginStorage, key: &str) -> String {
-    match storage.root_path() {
-        Some(root) if !root.is_empty() => display_path(&root, key),
-        _ => key.to_owned(),
-    }
+    shown_key_path(storage, key)
 }
