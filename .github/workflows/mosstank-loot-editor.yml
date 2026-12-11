@@ -1,0 +1,179 @@
+name: MossTank Loot Editor
+
+# Builds the standalone loot-profile editor (rust/crates/mosstank-loot-editor)
+# for Linux, Windows and macOS. A push of a `loot-editor-v<version>` tag also
+# publishes the builds as a GitHub release.
+#
+# The editor's releases are never marked "latest": the OpenAC launcher
+# installs MossTank from this repository's `wasm-v` releases, and an editor
+# release must not stand in for one. The editor's lint and tests run in the
+# main CI check with the rest of the workspace.
+on:
+  push:
+    branches: [main]
+    tags: ['loot-editor-v*']
+    paths:
+      - 'rust/crates/mosstank-loot-editor/**'
+      - 'rust/crates/mosstank-formats/**'
+      - 'rust/crates/mosstank-loot/**'
+      - 'rust/Cargo.lock'
+      - '.github/workflows/mosstank-loot-editor.yml'
+  pull_request:
+    paths:
+      - 'rust/crates/mosstank-loot-editor/**'
+      - '.github/workflows/mosstank-loot-editor.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mosstank-loot-editor-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest supported runner: the binary then runs on any Linux
+          # with this glibc (2.35) or newer.
+          - os: ubuntu-22.04
+            name: linux-x86_64
+          - os: windows-latest
+            name: windows-x86_64
+          # Both Mac architectures, joined into one universal app.
+          - os: macos-latest
+            name: macos-universal
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install the pinned Rust toolchain
+        working-directory: rust
+        shell: bash
+        run: |
+          rustup toolchain install
+          if [ "${{ runner.os }}" = macOS ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust -> target
+          key: mosstank-loot-editor-${{ matrix.name }}
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' rust/crates/mosstank-loot-editor/Cargo.toml | head -1)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/loot-editor-v* && "${GITHUB_REF#refs/tags/loot-editor-v}" != "$version" ]]; then
+            echo "::error::Tag ${GITHUB_REF#refs/tags/} does not match the editor's version $version (rust/crates/mosstank-loot-editor/Cargo.toml)."
+            exit 1
+          fi
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        working-directory: rust
+        shell: bash
+        run: |
+          cargo build --release --locked -p mosstank-loot-editor
+          mkdir -p ../dist
+          tar -C target/release -czf "../dist/mosstank-loot-editor-${{ steps.version.outputs.version }}-${{ matrix.name }}.tar.gz" mosstank-loot-editor
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        working-directory: rust
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p mosstank-loot-editor
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force ../dist | Out-Null
+          Compress-Archive -Path target/release/mosstank-loot-editor.exe -DestinationPath "../dist/mosstank-loot-editor-${{ steps.version.outputs.version }}-${{ matrix.name }}.zip"
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        working-directory: rust
+        shell: bash
+        run: |
+          version="${{ steps.version.outputs.version }}"
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked -p mosstank-loot-editor --target "$target"
+          done
+          app="target/MossTank Loot Editor.app"
+          mkdir -p "$app/Contents/MacOS"
+          lipo -create -output "$app/Contents/MacOS/mosstank-loot-editor" \
+            target/aarch64-apple-darwin/release/mosstank-loot-editor \
+            target/x86_64-apple-darwin/release/mosstank-loot-editor
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleName</key><string>MossTank Loot Editor</string>
+            <key>CFBundleDisplayName</key><string>MossTank Loot Editor</string>
+            <key>CFBundleIdentifier</key><string>io.github.openac.mosstank-loot-editor</string>
+            <key>CFBundleExecutable</key><string>mosstank-loot-editor</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>CFBundleDocumentTypes</key>
+            <array><dict>
+              <key>CFBundleTypeExtensions</key><array><string>utl</string></array>
+              <key>CFBundleTypeName</key><string>VTClassic loot profile</string>
+              <key>CFBundleTypeRole</key><string>Editor</string>
+            </dict></array>
+          </dict>
+          </plist>
+          EOF
+          # Ad-hoc signed: Apple silicon runs nothing unsigned. Not notarized,
+          # so the first start needs right-click > Open.
+          codesign --force --deep --sign - "$app"
+          mkdir -p ../dist
+          ditto -c -k --keepParent "$app" "../dist/mosstank-loot-editor-$version-${{ matrix.name }}.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mosstank-loot-editor-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/loot-editor-v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#loot-editor-v}"
+          cat > notes.md <<EOF
+          MossTank Loot Editor $version: the standalone editor for VTClassic loot profiles (.utl).
+
+          - **Windows:** unzip and run \`mosstank-loot-editor.exe\`.
+          - **macOS:** unzip and open \`MossTank Loot Editor.app\`. It is not notarized: the first time, right-click it and choose Open.
+          - **Linux:** unpack and run \`./mosstank-loot-editor\`.
+          EOF
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "MossTank Loot Editor $version" \
+            --notes-file notes.md \
+            --latest=false

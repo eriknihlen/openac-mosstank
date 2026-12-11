@@ -106,6 +106,73 @@ check keeps the file you had. Until the first download there are no
 ammunition choices, grenades or craft recipes. `/vt gamedb` shows what is
 loaded and when the next check is due; `/vt gamedb update` checks now.
 
+### Editing loot profiles outside the game
+
+MossTank Loot Editor (`mosstank-loot-editor`) is a standalone desktop editor
+for `.utl` loot profiles, in place of the old VTClassic settings editor. It
+reads and writes with the plugin's own loot-profile code, so what it saves is
+exactly what MossTank (and VTank) reads back, and a rule you did not touch is
+written back byte for byte.
+
+- The rules are a filterable list. Each one shows its action and whether it is
+  enabled, and you can reorder, duplicate, copy and paste rules. A copied rule
+  is the same text VTClassic's editor copies, so rules paste between the two
+  editors and between profiles. Rules are checked top to bottom, and the
+  first that matches decides.
+- Each requirement is a card with a sentence describing it
+  ("ArmorLevel ≥ 300"). Keys, skills, object classes, materials, weapon
+  masteries and equipment sets are picked by name from searchable lists, the
+  most used keys first, and any number can still be typed in. Keys go by the
+  game's property names; the ones the client adds (the salvage workmanship,
+  the protections) are marked "(client)".
+- Requirements that can only be decided once the item is appraised are
+  marked "needs ID". A rule where every requirement needs one is shown in
+  red, as VTClassic's editor shows it.
+- The Tools menu has VTClassic's bulk edits: auto-sort the rules, add
+  free-pack-slot requirements, add or update a salvage rule per material of a
+  tinkering group, and move salvage workmanship requirements up or down.
+- A requirement the plugin could not read (a bad number, a pattern that does
+  not compile) is marked, in the plugin's own words.
+- There is undo and redo; closing with unsaved changes asks first; you can
+  drop a file on the window to open it. A damaged file opens with the rules
+  that still read, as a new profile, so the original is never overwritten.
+- The salvage-combine settings are on a tab of their own, and import from
+  and export to VTClassic's `.ucr` combine-ranges files.
+
+The same `.utl` format is read by several tools, so the editor has a mode
+for each, picked under "Profile for" at the right of the menu bar. Opening a
+file picks the mode from its name and folder:
+
+| Mode | Read by | Detected from | Actions |
+| --- | --- | --- | --- |
+| Loot | the looter | any other profile | all, plus the salvage-combine tab and the salvage tools |
+| Autovendor | `/ub autovendor` | the `autovendor` folder | Buy all, Buy up to a number held, Sell, Skip |
+| Autopack | `/ub autopack` | a name ending `.AutoPack.utl` | Pack into (a list of packs in order, the main pack included), Leave in place |
+| Item giver / equip / count | `/ub ig`, `/ub equip`, `/ub count` | the `itemgiver` or `equip` folder | Match, Skip |
+
+The mode changes only the labels and what is offered; the file is saved the
+same way in every mode. A rule whose action the chosen tool does not take is
+marked "ignored": that tool leaves a matching item alone, and the rules below
+it never see the item. The status bar counts these rules.
+
+Run `mosstank-loot-editor [profile.utl]`. Build it with
+`cargo build --release -p mosstank-loot-editor` in `rust/`.
+
+Releases are built on GitHub for Linux, Windows and macOS (one universal app
+for Intel and Apple silicon). Set the editor's own version in
+`rust/crates/mosstank-loot-editor/Cargo.toml`, then push a matching tag:
+
+```bash
+git tag loot-editor-v0.1.0
+git push origin loot-editor-v0.1.0
+```
+
+The *MossTank Loot Editor* workflow builds the three and publishes them as the release
+*MossTank Loot Editor 0.1.0*. A tag that does not match the version fails the build.
+Editor releases are never marked as the repository's latest release, so the
+OpenAC launcher keeps installing MossTank from the `wasm-v` releases. The
+macOS app is not notarized, so the first start needs right-click > Open.
+
 ## Building, checking and releasing
 
 See [rust/README.md](rust/README.md). In short: the toolchain is pinned in

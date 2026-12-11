@@ -190,6 +190,12 @@ const ARMOR_COLOR_SLOTS: [(&str, &[i32]); 63] = [
     ("Yoroi Girth (Belt)", &[1]),
 ];
 
+/// The armor colour regions a "similar color, armor type" requirement can
+/// name, in VTClassic's order.
+pub fn armor_color_regions() -> impl Iterator<Item = &'static str> {
+    ARMOR_COLOR_SLOTS.iter().map(|(name, _)| *name)
+}
+
 /// The key a requirement reads when it is one MossTank cannot supply, with
 /// that key's name.
 #[must_use]

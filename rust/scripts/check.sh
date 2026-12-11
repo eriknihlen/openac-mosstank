@@ -7,7 +7,8 @@ cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
-cargo build --workspace --target wasm32-unknown-unknown --release
+# The MossTank Loot Editor is a desktop program, not part of the plugin.
+cargo build --workspace --exclude mosstank-loot-editor --target wasm32-unknown-unknown --release
 cargo run -q -p xtask -- wasm-imports
 # The performance gate: every measured call under half its threshold
 # (crates/mosstank-fuel; MOSSTANK_FUEL_TRACE=1 profiles the worst calls).

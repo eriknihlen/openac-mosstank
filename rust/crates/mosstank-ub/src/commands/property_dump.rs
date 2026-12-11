@@ -21,7 +21,9 @@ use openac_plugin_compat::text::collation;
 
 use super::{UbCall, formatted, invariant, selected_object, spell_name};
 
-const PROPERTY_NAMES: &str = include_str!("property_names.tsv");
+/// The property names, one per line: kind (`int`, `bool`, `float`,
+/// `string`), number and name, tab-separated.
+pub const PROPERTY_NAMES: &str = include_str!("property_names.tsv");
 
 /// The integers an object carries itself are read under keys from here up,
 /// as loot rules and meta expressions read them.

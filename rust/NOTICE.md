@@ -74,9 +74,10 @@ of its own here.
 
 ## UtilityBelt.Common
 
-The property names `/ub propertydump` prints
+The property names `/ub propertydump` prints, which MossTank Loot Editor
+also lists its keys by
 (`crates/mosstank-ub/src/commands/property_names.tsv`: the int, bool, float
-and string property numbers and their names) are taken from the `IntId`,
+and string property numbers and their names), are taken from the `IntId`,
 `BoolId`, `FloatId` and `StringId` enums of **UtilityBelt.Common**
 (`UtilityBelt.Common/Enums/Enums.cs` in https://gitlab.com/trevis/acclientlib),
 the library UtilityBelt builds on, MIT licensed:
@@ -122,6 +123,33 @@ credited here anyway.
 MossTank reads and writes VTank's profile formats and answers its command
 and expression names for interoperability; no VTank code is included. The
 statement in `../NOTICE.md` ("VTank") applies to this port unchanged.
+
+## MossTank Loot Editor and VTClassic
+
+MossTank Loot Editor (`crates/mosstank-loot-editor`) edits the loot profiles
+VTank's loot plugin, **VTClassic**, reads, and is made to work alongside
+VTClassic's own editor: it reads and writes the `.utl` format (its
+requirement type numbers and the lines each one holds), the bare rule record
+that editor puts on the clipboard, and its `.ucr` combine-range files; it
+names a material's salvage rule "S: <material>" so it finds the ones that
+editor made; and its auto-sort and bulk tools are written to give the same
+result as that editor's. That is for interoperability only: no VTClassic
+code, tables or names are included. VTClassic's license is not known; this
+notice claims no license to it and grants none.
+
+The names the editor shows come from:
+
+- the game's property keys: `property_names.tsv`, from UtilityBelt.Common
+  (above);
+- skills, weapon masteries and equipment sets: the Mag-Tools tables in
+  `crates/mosstank-mag/src/item_info/names.rs` (Mag-Tools, above);
+- object classes: the openAC SDK's `ObjectClass` (below);
+- materials and the tinkering groups of "Add/update salvage rules":
+  MossTank's own `mosstank-data`, whose tinkering tables are UtilityBelt's
+  (`../NOTICE.md`).
+
+The labels of the keys the client adds (marked "(client)"), and which keys
+are offered first, are the editor's own.
 
 ## Virindi HUDs
 
