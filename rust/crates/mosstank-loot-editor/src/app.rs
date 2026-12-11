@@ -1378,7 +1378,24 @@ fn pack_editor(ui: &mut Ui, rule: &mut LootRule) {
                                 earlier.swap(position - 1, position);
                                 pack_button(ui, "◀", "Try it earlier", earlier, &mut next);
                             }
-                            ui.label(mode::pack_label(pack));
+                            ui.menu_button(mode::pack_label(pack), |ui| {
+                                ui.label(RichText::new("Change to").weak());
+                                for other in 0..=9 {
+                                    let changed = mode::pack_replaced(&packs, position, other);
+                                    if ui
+                                        .add_enabled(
+                                            changed.is_some(),
+                                            egui::Button::new(mode::pack_label(other)),
+                                        )
+                                        .clicked()
+                                    {
+                                        next = changed;
+                                        ui.close();
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text("Change this pack");
                             if position + 1 < packs.len() {
                                 let mut later = packs.clone();
                                 later.swap(position, position + 1);
@@ -1395,14 +1412,19 @@ fn pack_editor(ui: &mut Ui, rule: &mut LootRule) {
         }
         ui.menu_button("+ Add pack", |ui| {
             for pack in 0..=9 {
-                let mut more = packs.clone();
-                more.push(pack);
-                let can = !packs.contains(&pack) && mode::pack_count(&more).is_some();
+                let more = mode::pack_added(&packs, pack);
+                // Added to a lone main pack, a pack goes in front of it.
+                let label = match &more {
+                    Some(more) if more.first() == Some(&pack) && !packs.is_empty() => {
+                        format!("{} (first)", mode::pack_label(pack))
+                    }
+                    _ => mode::pack_label(pack),
+                };
                 if ui
-                    .add_enabled(can, egui::Button::new(mode::pack_label(pack)))
+                    .add_enabled(more.is_some(), egui::Button::new(label))
                     .clicked()
                 {
-                    next = Some(more);
+                    next = more;
                     ui.close();
                 }
             }

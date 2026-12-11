@@ -272,6 +272,36 @@ pub fn pack_count(packs: &[u8]) -> Option<i32> {
     })
 }
 
+/// `packs` with `pack` added: last, or, when the main pack is the only one
+/// (and so cannot be followed), first. `None` when `pack` is listed already
+/// or no count can hold the list.
+#[must_use]
+pub fn pack_added(packs: &[u8], pack: u8) -> Option<Vec<u8>> {
+    if packs.contains(&pack) {
+        return None;
+    }
+    let mut last = packs.to_vec();
+    last.push(pack);
+    if pack_count(&last).is_some() {
+        return Some(last);
+    }
+    let mut first = vec![pack];
+    first.extend_from_slice(packs);
+    pack_count(&first).is_some().then_some(first)
+}
+
+/// `packs` with the one at `position` changed to `pack`. `None` when that
+/// changes nothing, `pack` is listed elsewhere, or no count can hold it.
+#[must_use]
+pub fn pack_replaced(packs: &[u8], position: usize, pack: u8) -> Option<Vec<u8>> {
+    if packs.get(position) == Some(&pack) || packs.contains(&pack) {
+        return None;
+    }
+    let mut changed = packs.to_vec();
+    *changed.get_mut(position)? = pack;
+    pack_count(&changed).is_some().then_some(changed)
+}
+
 /// A pack's name: the main pack, or a side pack by its number.
 #[must_use]
 pub fn pack_label(pack: u8) -> String {
@@ -321,6 +351,22 @@ mod tests {
         assert_eq!(pack_count(&[]), None);
         assert_eq!(pack_count(&[9; 9]), Some(999_999_999));
         assert_eq!(pack_count(&[1; 10]), None);
+    }
+
+    #[test]
+    fn a_lone_main_pack_can_be_added_to_and_changed() {
+        // The main pack cannot be followed, so a pack added to it goes first.
+        assert_eq!(pack_added(&[0], 2), Some(vec![2, 0]));
+        assert_eq!(pack_added(&[3], 0), Some(vec![3, 0]));
+        assert_eq!(pack_added(&[3, 1], 2), Some(vec![3, 1, 2]));
+        assert_eq!(pack_added(&[3, 1], 1), None);
+        assert_eq!(pack_added(&[1; 9], 2), None);
+        assert_eq!(pack_replaced(&[0], 0, 4), Some(vec![4]));
+        assert_eq!(pack_replaced(&[4], 0, 0), Some(vec![0]));
+        assert_eq!(pack_replaced(&[4, 2], 0, 0), None);
+        assert_eq!(pack_replaced(&[4, 2], 1, 0), Some(vec![4, 0]));
+        assert_eq!(pack_replaced(&[4, 2], 1, 4), None);
+        assert_eq!(pack_replaced(&[4], 3, 1), None);
     }
 
     #[test]
