@@ -1033,8 +1033,8 @@ impl EditorApp {
                     ui.heading("Update workmanship requirements");
                     ui.label(
                         "Moves the salvage workmanship requirements of every rule with the \
-                         chosen action: \"≥\" ones up by the amount (at most 10), \"≤\" ones \
-                         down (at least 1). For Keep rules it goes the other way, as in \
+                         chosen action: \"≥\" ones up by the amount, \"≤\" ones down, kept \
+                         within 1 to 10. For Keep rules it goes the other way, as in \
                          VTClassic. A negative amount reverses it.",
                     );
                     ui.horizontal(|ui| {

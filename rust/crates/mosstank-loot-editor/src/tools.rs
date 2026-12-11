@@ -235,12 +235,16 @@ pub fn add_salvage_rules(
 
 /// VTClassic's "Update Workmanship Requirements", kept to the salvage
 /// workmanship key: in every rule with `action`, a "workmanship ≥" moves up
-/// by `by` (at most 10) and a "workmanship ≤" down (at least 1). For keep
+/// by `by` and a "workmanship ≤" down, both kept within 1 to 10, the
+/// workmanships salvage has. For keep
 /// rules the direction is reversed, as VTClassic's is, so one number makes
 /// salvage pickier and keeping more generous together. How many
 /// requirements changed.
 pub fn shift_workmanship(rules: &mut [LootRule], action: LootAction, by: f64) -> usize {
     let by = if action == LootAction::Keep { -by } else { by };
+    if by == 0.0 {
+        return 0;
+    }
     let mut changed = 0;
     for rule in rules.iter_mut().filter(|rule| rule.action == action) {
         for requirement in &mut rule.vtank_requirements {
@@ -255,10 +259,11 @@ pub fn shift_workmanship(rules: &mut [LootRule], action: LootAction, by: f64) ->
                 continue;
             };
             let shifted = if requirement.kind == 5 {
-                (value + by).min(10.0)
+                value + by
             } else {
-                (value - by).max(1.0)
-            };
+                value - by
+            }
+            .clamp(1.0, 10.0);
             let text = shifted.to_string();
             if text != lines[0] {
                 lines[0] = text;
@@ -441,5 +446,32 @@ mod tests {
         assert_eq!(rules[0].vtank_requirements[2].payload, "0.5\r\n144\r\n");
         assert_eq!(shift_workmanship(&mut rules, LootAction::Keep, 1.0), 1);
         assert_eq!(rules[1].vtank_requirements[0].payload, "5\r\n167772169\r\n");
+    }
+
+    #[test]
+    fn workmanship_stays_within_one_and_ten_either_way() {
+        let mut rules = vec![
+            rule(
+                "salvage",
+                LootAction::Salvage,
+                &[(5, "2\r\n167772169\r\n"), (4, "9\r\n167772169\r\n")],
+            ),
+            rule("keep", LootAction::Keep, &[(5, "9\r\n167772169\r\n")]),
+        ];
+        // A negative amount moves "≥" down and "≤" up: not past 1 or 10.
+        assert_eq!(shift_workmanship(&mut rules, LootAction::Salvage, -5.0), 2);
+        assert_eq!(rules[0].vtank_requirements[0].payload, "1\r\n167772169\r\n");
+        assert_eq!(
+            rules[0].vtank_requirements[1].payload,
+            "10\r\n167772169\r\n"
+        );
+        // Keep goes the other way: a negative amount moves its "≥" up.
+        assert_eq!(shift_workmanship(&mut rules, LootAction::Keep, -5.0), 1);
+        assert_eq!(
+            rules[1].vtank_requirements[0].payload,
+            "10\r\n167772169\r\n"
+        );
+        // Nothing to move: an out-of-range value is not touched either.
+        assert_eq!(shift_workmanship(&mut rules, LootAction::Salvage, 0.0), 0);
     }
 }

@@ -34,13 +34,17 @@ impl Default for Document {
     }
 }
 
-/// Bytes as text: UTF-8 when they are, else Windows-1252 (what an old
-/// editor on a western Windows wrote).
+/// Bytes as text: UTF-8 wherever they are, and Windows-1252 (what an old
+/// editor on a western Windows wrote) only for the bytes that are not. One
+/// stray byte so leaves the rest of the file as it was written, instead of
+/// turning every UTF-8 "é" into "Ã©".
 fn decode(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => bytes.iter().map(|&byte| windows_1252(byte)).collect(),
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|&byte| windows_1252(byte)));
     }
+    text
 }
 
 fn windows_1252(byte: u8) -> char {
@@ -308,6 +312,15 @@ pub fn salvage_from_ucr(text: &str) -> Result<VtankSalvageCombineSettings, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stray_byte_does_not_change_how_the_rest_is_read() {
+        // UTF-8 "é", then a lone Windows-1252 "é" (0xE9).
+        let bytes = b"Caf\xC3\xA9 \xE9t\xE9";
+        assert_eq!(decode(bytes), "Café été");
+        assert_eq!(decode("Café".as_bytes()), "Café");
+        assert_eq!(decode(b"\x80 \x9D"), "€ \u{9D}");
+    }
 
     fn fixture(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
