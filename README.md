@@ -139,6 +139,22 @@ written back byte for byte.
 - The salvage-combine settings are on a tab of their own, and import from
   and export to VTClassic's `.ucr` combine-ranges files.
 
+The same `.utl` format is read by several tools, so the editor has a mode
+for each, picked under "Profile for" at the right of the menu bar. Opening a
+file picks the mode from its name and folder:
+
+| Mode | Read by | Detected from | Actions |
+| --- | --- | --- | --- |
+| Loot | the looter | any other profile | all, plus the salvage-combine tab and the salvage tools |
+| Autovendor | `/ub autovendor` | the `autovendor` folder | Buy all, Buy up to a number held, Sell, Skip |
+| Autopack | `/ub autopack` | a name ending `.AutoPack.utl` | Pack into (a list of packs in order, the main pack included), Leave in place |
+| Item giver / equip / count | `/ub ig`, `/ub equip`, `/ub count` | the `itemgiver` or `equip` folder | Match, Skip |
+
+The mode changes only the labels and what is offered; the file is saved the
+same way in every mode. A rule whose action the chosen tool does not take is
+marked "ignored": that tool leaves a matching item alone, and the rules below
+it never see the item. The status bar counts these rules.
+
 Run `mosstank-loot-editor [profile.utl]`. Build it with
 `cargo build --release -p mosstank-loot-editor` in `rust/`.
 
