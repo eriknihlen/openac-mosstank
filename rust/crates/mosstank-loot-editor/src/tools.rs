@@ -1,8 +1,12 @@
-//! The bulk edits VTClassic's editor offers on its Edit menu, doing what
-//! its own do: sort the rules, give rules a free-pack-slot requirement,
+//! The bulk edits of the Tools menu, made to do what VTClassic's editor's
+//! do, so a profile edited with either comes out the same: sort the rules, give rules a free-pack-slot requirement,
 //! add or update a salvage rule per material of a tinkering group, and move
 //! salvage workmanship requirements up or down.
 
+use std::sync::OnceLock;
+
+use mosstank_data::material::Material;
+use mosstank_data::tinker;
 use mosstank_formats::utl::{LootAction, LootRule, VtankLootRequirement};
 
 use crate::document;
@@ -13,29 +17,53 @@ const MATERIAL_KEY: &str = "131";
 const SALVAGE_WORKMANSHIP_KEY: &str = "167772169";
 const FREE_PACK_SLOTS: i32 = 1001;
 
-/// Tinkering groups of materials (VTClassic's `getMaterialGroups`).
-pub const MATERIAL_GROUPS: [(&str, &[i32]); 11] = [
-    ("Armor Imbues", &[34, 49, 50]),
-    (
-        "Armor Tinkering",
-        &[66, 53, 58, 1, 68, 34, 55, 64, 8, 49, 50],
-    ),
-    ("Basic Tinkering", &[51, 52]),
-    ("Brass/Granite/Iron/Mahog", &[57, 67, 61, 74]),
-    ("Gearcrafting", &[11, 20, 54, 62, 38, 39]),
-    ("Item Tinkering", &[59, 73, 60, 4, 76, 2, 31, 6, 63, 77]),
-    (
-        "Magic Item Tinkering",
-        &[10, 14, 16, 17, 18, 19, 22, 25, 29, 30, 33, 36, 37, 41],
-    ),
-    ("Protection Tinks", &[66, 53, 58, 1, 68, 55, 64, 8]),
-    ("RG/BG/Jet", &[35, 15, 27]),
-    ("Weapon Imbues", &[13, 15, 21, 26, 27, 35, 47, 41, 16]),
-    (
-        "Weapon Tinkering",
-        &[13, 15, 57, 21, 67, 61, 26, 27, 74, 75, 35, 7, 47],
-    ),
-];
+/// The materials grouped for "Add/update salvage rules": one group per
+/// tinkering skill, the ordinary tinkers and the imbues of each apart, and
+/// every imbue together. Built from the plugin's tinkering data
+/// (`mosstank_data::tinker`); a group comes out sorted by material name.
+#[must_use]
+pub fn material_groups() -> &'static [(String, Vec<i32>)] {
+    static GROUPS: OnceLock<Vec<(String, Vec<i32>)>> = OnceLock::new();
+    GROUPS.get_or_init(|| {
+        let salvage: Vec<(i32, &str)> = Material::ALL
+            .iter()
+            .filter_map(|material| Some((material.id(), material.name()?)))
+            .filter(|&(id, _)| tinker::skill_id(id) != 0)
+            .collect();
+        let group = |name: &str, keep: &dyn Fn(i32) -> bool| {
+            let mut members: Vec<(i32, &str)> = salvage
+                .iter()
+                .copied()
+                .filter(|&(id, _)| keep(id))
+                .collect();
+            members.sort_by_key(|&(_, name)| name);
+            (
+                name.to_owned(),
+                members.into_iter().map(|(id, _)| id).collect::<Vec<i32>>(),
+            )
+        };
+        let imbue = |id: i32| tinker::salvage_kind(id) == tinker::IMBUE_SALVAGE;
+        let mut groups = Vec::new();
+        for (name, skill) in [
+            ("Armor Tinkering", tinker::ARMOR_TINKERING_SKILL),
+            ("Weapon Tinkering", tinker::WEAPON_TINKERING_SKILL),
+            ("Item Tinkering", tinker::ITEM_TINKERING_SKILL),
+            ("Magic Item Tinkering", tinker::MAGIC_ITEM_TINKERING_SKILL),
+        ] {
+            groups.push(group(name, &|id| {
+                tinker::skill_id(id) == skill && !imbue(id)
+            }));
+            let imbues = group(&format!("{name} imbues"), &|id| {
+                tinker::skill_id(id) == skill && imbue(id)
+            });
+            if !imbues.1.is_empty() {
+                groups.push(imbues);
+            }
+        }
+        groups.push(group("Every imbue", &imbue));
+        groups
+    })
+}
 
 fn requirement(kind: i32, lines: &[String]) -> VtankLootRequirement {
     VtankLootRequirement {
@@ -50,8 +78,8 @@ pub fn any_needs_id(rule: &LootRule) -> bool {
     rule.vtank_requirements.iter().any(schema::needs_id)
 }
 
-/// Every one of the rule's requirements waits on an appraisal (VTClassic
-/// draws such a rule dark red: nothing decides it before the ID).
+/// Every one of the rule's requirements waits on an appraisal: nothing
+/// decides the rule before the ID (VTClassic's editor marks these too).
 #[must_use]
 pub fn all_need_id(rule: &LootRule) -> bool {
     !rule.vtank_requirements.is_empty() && rule.vtank_requirements.iter().all(schema::needs_id)
@@ -413,7 +441,8 @@ mod tests {
         assert_eq!(add_salvage_rules(&mut rules, &[61], 9, false), (0, 0, 0));
         assert_eq!(add_salvage_rules(&mut rules, &[61], 9, true), (0, 1, 0));
         assert_eq!(rules[0].vtank_requirements[2].payload, "9\r\n167772169\r\n");
-        for (name, materials) in MATERIAL_GROUPS {
+        for (name, materials) in material_groups() {
+            assert!(!materials.is_empty(), "{name}");
             for &material in materials {
                 assert!(
                     keys::name_in(keys::materials(), i64::from(material)).is_some(),

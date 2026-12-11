@@ -120,9 +120,11 @@ written back byte for byte.
   editors and between profiles. Rules are checked top to bottom, and the
   first that matches decides.
 - Each requirement is a card with a sentence describing it
-  ("ArmorLevel ≥ 300"). Keys, skills, object classes, materials, wield
-  skills, weapon masteries and armor sets are picked by name from searchable
-  lists, under VTClassic's own names, and any number can still be typed in.
+  ("ArmorLevel ≥ 300"). Keys, skills, object classes, materials, weapon
+  masteries and equipment sets are picked by name from searchable lists, the
+  most used keys first, and any number can still be typed in. Keys go by the
+  game's property names; the ones the client adds (the salvage workmanship,
+  the protections) are marked "(client)".
 - Requirements that can only be decided once the item is appraised are
   marked "needs ID". A rule where every requirement needs one is shown in
   red, as VTClassic's editor shows it.

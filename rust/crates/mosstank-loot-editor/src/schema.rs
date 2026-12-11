@@ -1,4 +1,4 @@
-//! The VTClassic requirement types: each one's name, its payload lines
+//! The requirement types a VTank loot profile stores: each one's name, its payload lines
 //! (what each holds and how it is picked), a default for a new one, and a
 //! sentence describing one. The payload stays the text the file holds,
 //! line by line, so a requirement the editor never touches is written back
@@ -74,27 +74,23 @@ pub struct Kind {
     pub id: i32,
     /// What the editor calls it.
     pub label: &'static str,
-    /// VTClassic's own name for it.
-    pub vt_name: &'static str,
     /// Its group.
     pub group: Group,
     /// Its payload lines: a label each and what they hold.
     pub fields: &'static [(&'static str, Field)],
-    /// Kept for old files only: VTClassic no longer offers it.
+    /// Kept for old files only: not offered for new rules.
     pub retired: bool,
 }
 
 const fn kind(
     id: i32,
     label: &'static str,
-    vt_name: &'static str,
     group: Group,
     fields: &'static [(&'static str, Field)],
 ) -> Kind {
     Kind {
         id,
         label,
-        vt_name,
         group,
         fields,
         retired: false,
@@ -129,77 +125,42 @@ pub const KINDS: &[Kind] = &[
     kind(
         7,
         "Object class is",
-        "ObjectClass",
         Group::Item,
         &[("Class", Field::ObjectClass)],
     ),
     kind(
         1,
         "Text value matches",
-        "StringValueMatch",
         Group::Item,
         &[
             ("Pattern", Field::Pattern),
             ("Key", Field::Key(KeyKind::Text)),
         ],
     ),
-    kind(3, "Int value ≥", "LongValKeyGE", Group::Item, INT_COMPARE),
-    kind(2, "Int value ≤", "LongValKeyLE", Group::Item, INT_COMPARE),
-    kind(12, "Int value =", "LongValKeyE", Group::Item, INT_COMPARE),
-    kind(13, "Int value ≠", "LongValKeyNE", Group::Item, INT_COMPARE),
+    kind(3, "Int value ≥", Group::Item, INT_COMPARE),
+    kind(2, "Int value ≤", Group::Item, INT_COMPARE),
+    kind(12, "Int value =", Group::Item, INT_COMPARE),
+    kind(13, "Int value ≠", Group::Item, INT_COMPARE),
     kind(
         11,
         "Int value has flag bits",
-        "LongValKeyFlagExists",
         Group::Item,
         &[("Flag bits", Field::Int), ("Key", Field::Key(KeyKind::Int))],
     ),
-    kind(
-        5,
-        "Double value ≥",
-        "DoubleValKeyGE",
-        Group::Item,
-        DOUBLE_COMPARE,
-    ),
-    kind(
-        4,
-        "Double value ≤",
-        "DoubleValKeyLE",
-        Group::Item,
-        DOUBLE_COMPARE,
-    ),
-    kind(
-        2003,
-        "Buffed int value ≥",
-        "BuffedLongValKeyGE",
-        Group::Item,
-        BUFFED_INT_COMPARE,
-    ),
-    kind(
-        2005,
-        "Buffed double value ≥",
-        "BuffedDoubleValKeyGE",
-        Group::Item,
-        DOUBLE_COMPARE,
-    ),
-    kind(
-        2007,
-        "Total ratings ≥",
-        "TotalRatingsGE",
-        Group::Item,
-        ONE_NUMBER,
-    ),
+    kind(5, "Double value ≥", Group::Item, DOUBLE_COMPARE),
+    kind(4, "Double value ≤", Group::Item, DOUBLE_COMPARE),
+    kind(2003, "Buffed int value ≥", Group::Item, BUFFED_INT_COMPARE),
+    kind(2005, "Buffed double value ≥", Group::Item, DOUBLE_COMPARE),
+    kind(2007, "Total ratings ≥", Group::Item, ONE_NUMBER),
     kind(
         0,
         "Has a spell matching",
-        "SpellNameMatch",
         Group::Spells,
         &[("Spell name pattern", Field::Pattern)],
     ),
     kind(
         9,
         "Count of matching spells ≥",
-        "SpellMatch",
         Group::Spells,
         &[
             ("Spell name pattern", Field::Pattern),
@@ -210,42 +171,21 @@ pub const KINDS: &[Kind] = &[
     kind(
         8,
         "Spell count ≥",
-        "SpellCountGE",
         Group::Spells,
         &[("At least", Field::Int)],
     ),
-    kind(
-        10,
-        "Minimum damage ≥",
-        "MinDamageGE",
-        Group::Weapon,
-        ONE_NUMBER,
-    ),
-    kind(
-        2000,
-        "Buffed median damage ≥",
-        "BuffedMedianDamageGE",
-        Group::Weapon,
-        ONE_NUMBER,
-    ),
-    kind(
-        2001,
-        "Buffed missile damage ≥",
-        "BuffedMissileDamageGE",
-        Group::Weapon,
-        ONE_NUMBER,
-    ),
+    kind(10, "Minimum damage ≥", Group::Weapon, ONE_NUMBER),
+    kind(2000, "Buffed median damage ≥", Group::Weapon, ONE_NUMBER),
+    kind(2001, "Buffed missile damage ≥", Group::Weapon, ONE_NUMBER),
     kind(
         2006,
         "Buffed damage after tinks ≥",
-        "CalcdBuffedTinkedDamageGE",
         Group::Weapon,
         ONE_NUMBER,
     ),
     kind(
         2008,
         "Can be tinked to reach",
-        "CalcedBuffedTinkedTargetMeleeGE",
         Group::Weapon,
         &[
             ("Damage over time", Field::Number),
@@ -253,17 +193,10 @@ pub const KINDS: &[Kind] = &[
             ("Attack bonus", Field::Number),
         ],
     ),
-    kind(
-        14,
-        "Any color similar to",
-        "AnySimilarColor",
-        Group::Color,
-        &COLOR,
-    ),
+    kind(14, "Any color similar to", Group::Color, &COLOR),
     kind(
         15,
         "Armor region color similar to",
-        "SimilarColorArmorType",
         Group::Color,
         &[
             COLOR[0],
@@ -277,7 +210,6 @@ pub const KINDS: &[Kind] = &[
     kind(
         16,
         "Palette slot color similar to",
-        "SlotSimilarColor",
         Group::Color,
         &[
             COLOR[0],
@@ -291,21 +223,18 @@ pub const KINDS: &[Kind] = &[
     kind(
         17,
         "Palette slot is exactly",
-        "SlotExactPalette",
         Group::Color,
         &[("Slot", Field::Int), ("Palette id", Field::Int)],
     ),
     kind(
         1000,
         "Character buffed skill ≥",
-        "CharacterSkillGE",
         Group::Character,
         &[("At least", Field::Int), ("Skill", Field::Skill)],
     ),
     kind(
         1004,
         "Character base skill between",
-        "CharacterBaseSkill",
         Group::Character,
         &[
             ("Skill", Field::Skill),
@@ -313,31 +242,12 @@ pub const KINDS: &[Kind] = &[
             ("Maximum", Field::Int),
         ],
     ),
-    kind(
-        1002,
-        "Character level ≥",
-        "CharacterLevelGE",
-        Group::Character,
-        ONE_INT,
-    ),
-    kind(
-        1003,
-        "Character level ≤",
-        "CharacterLevelLE",
-        Group::Character,
-        ONE_INT,
-    ),
-    kind(
-        1001,
-        "Free main pack slots ≥",
-        "CharacterMainPackEmptySlotsGE",
-        Group::Character,
-        ONE_INT,
-    ),
+    kind(1002, "Character level ≥", Group::Character, ONE_INT),
+    kind(1003, "Character level ≤", Group::Character, ONE_INT),
+    kind(1001, "Free main pack slots ≥", Group::Character, ONE_INT),
     kind(
         9999,
         "Rule disabled",
-        "DisabledRule",
         Group::Other,
         &[("Disabled", Field::Bool)],
     ),
@@ -346,7 +256,6 @@ pub const KINDS: &[Kind] = &[
         ..kind(
             6,
             "Damage percent ≥ (retired: never matches)",
-            "DamagePercentGE",
             Group::Other,
             &[("At least", Field::Number)],
         )
@@ -495,9 +404,9 @@ pub fn describe(requirement: &VtankLootRequirement) -> String {
     }
 }
 
-/// Whether the requirement can only be decided once the item is appraised
-/// (VTClassic's `MayRequireID`): spells and calculated weapon numbers
-/// always, a key comparison when the key arrives with the appraisal.
+/// Whether the requirement can only be decided once the item is appraised:
+/// spells and calculated weapon numbers always, a key comparison when the
+/// key arrives with the appraisal (the plugin's own list).
 #[must_use]
 pub fn needs_id(requirement: &VtankLootRequirement) -> bool {
     let values = lines(requirement);
@@ -586,11 +495,11 @@ mod tests {
                 requirement.payload
             );
             let profile = mosstank_formats::utl::try_read(Some(&text))
-                .unwrap_or_else(|error| panic!("{}: {error}", kind.vt_name));
+                .unwrap_or_else(|error| panic!("{}: {error}", kind.label));
             assert_eq!(
                 profile.rules[0].vtank_requirements[0], requirement,
                 "{}",
-                kind.vt_name
+                kind.label
             );
         }
     }
@@ -603,7 +512,7 @@ mod tests {
                 problem.is_some(),
                 kind.id == 15,
                 "{}: {problem:?}",
-                kind.vt_name
+                kind.label
             );
         }
     }
@@ -626,7 +535,7 @@ mod tests {
             kind: 12,
             payload: "61\r\n131\r\n".to_owned(),
         };
-        assert_eq!(describe(&material), "Material = Iron");
+        assert_eq!(describe(&material), "MaterialType = Iron");
         let class = VtankLootRequirement {
             kind: 7,
             payload: "39\r\n".to_owned(),

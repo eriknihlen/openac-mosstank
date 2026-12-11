@@ -2198,6 +2198,8 @@ dependencies = [
  "mosstank-data",
  "mosstank-formats",
  "mosstank-loot",
+ "mosstank-mag",
+ "mosstank-ub",
  "rfd",
 ]
 

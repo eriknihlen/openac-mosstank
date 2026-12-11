@@ -1006,15 +1006,16 @@ impl EditorApp {
                     ui.horizontal(|ui| {
                         ui.label("Material group");
                         egui::ComboBox::from_id_salt("salvage-group")
-                            .selected_text(tools::MATERIAL_GROUPS[*group].0)
+                            .selected_text(tools::material_groups()[*group].0.as_str())
                             .show_ui(ui, |ui| {
-                                for (index, (name, _)) in tools::MATERIAL_GROUPS.iter().enumerate()
+                                for (index, (name, _)) in
+                                    tools::material_groups().iter().enumerate()
                                 {
-                                    ui.selectable_value(group, index, *name);
+                                    ui.selectable_value(group, index, name.as_str());
                                 }
                             });
                     });
-                    let names: Vec<String> = tools::MATERIAL_GROUPS[*group]
+                    let names: Vec<String> = tools::material_groups()[*group]
                         .1
                         .iter()
                         .map(|&id| {
@@ -1098,7 +1099,7 @@ impl EditorApp {
                 Dialog::SalvageRules { group, workmanship } => {
                     match workmanship.trim().parse::<i32>() {
                         Ok(work) => {
-                            let materials = tools::MATERIAL_GROUPS[*group].1;
+                            let materials = &tools::material_groups()[*group].1;
                             let (added, updated, skipped) =
                                 tools::add_salvage_rules(rules, materials, work, update);
                             self.info(format!(
@@ -1567,7 +1568,7 @@ fn kind_menu(ui: &mut Ui) -> Option<&'static schema::Kind> {
             for kind in KINDS.iter().filter(|k| k.group == group && !k.retired) {
                 if ui
                     .button(kind.label)
-                    .on_hover_text(format!("VTClassic: {} (type {})", kind.vt_name, kind.id))
+                    .on_hover_text(format!("Requirement type {}", kind.id))
                     .clicked()
                 {
                     picked = Some(kind);
@@ -1620,9 +1621,11 @@ fn requirement_card(
                         }
                     })
                     .response
-                    .on_hover_text(kind.map_or_else(String::new, |kind| {
-                        format!("VTClassic: {} (type {})", kind.vt_name, kind.id)
-                    }));
+                    .on_hover_text(
+                        kind.map_or_else(String::new, |kind| {
+                            format!("Requirement type {}", kind.id)
+                        }),
+                    );
                     ui.label(
                         RichText::new(schema::describe(requirement))
                             .weak()
@@ -1899,7 +1902,7 @@ fn picker(
                 if !separated && !entry.common {
                     if table.first().is_some_and(|first| first.common) {
                         ui.separator();
-                        ui.label(RichText::new("Not in VTClassic's list").weak().small());
+                        ui.label(RichText::new("Other keys").weak().small());
                     }
                     separated = true;
                 }

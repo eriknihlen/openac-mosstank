@@ -35,6 +35,7 @@ pub use call::{UbCall, UbServices};
 use jumper::{CommandJump, JumpRequest, JumpTurn};
 use lines::UbLineLog;
 use portal::PortalUse;
+pub use property_dump::PROPERTY_NAMES;
 
 use crate::chat::{self, tools};
 use crate::help;
