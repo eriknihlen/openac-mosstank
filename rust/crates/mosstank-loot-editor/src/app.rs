@@ -1083,9 +1083,12 @@ impl EditorApp {
             match &dialog {
                 Dialog::PackSlots { action, slots } => match slots.trim().parse::<i32>() {
                     Ok(slots) => {
-                        let changed =
+                        let (changed, skipped) =
                             tools::add_pack_slot_requirements(rules, *action, slots, update);
-                        self.info(format!("{changed} rule(s) changed."));
+                        self.info(format!(
+                            "{changed} rule(s) changed.{}",
+                            expression_rules_skipped(skipped)
+                        ));
                     }
                     Err(_) => {
                         self.error("The number of slots is not a whole number.");
@@ -1096,10 +1099,12 @@ impl EditorApp {
                     match workmanship.trim().parse::<i32>() {
                         Ok(work) => {
                             let materials = tools::MATERIAL_GROUPS[*group].1;
-                            let (added, updated) =
+                            let (added, updated, skipped) =
                                 tools::add_salvage_rules(rules, materials, work, update);
                             self.info(format!(
-                                "{added} salvage rule(s) added at the end, {updated} updated."
+                                "{added} salvage rule(s) added at the end, {updated} \
+                                 updated.{}",
+                                expression_rules_skipped(skipped)
                             ));
                         }
                         Err(_) => {
@@ -1235,6 +1240,18 @@ impl eframe::App for EditorApp {
             self.window_title = title;
         }
     }
+}
+
+/// The note on a bulk tool's result about the MossTank expression rules it
+/// left alone, since a requirement would replace their expression.
+fn expression_rules_skipped(skipped: usize) -> String {
+    if skipped == 0 {
+        return String::new();
+    }
+    format!(
+        " {skipped} MossTank expression rule(s) left alone: a requirement would replace \
+         the expression."
+    )
 }
 
 fn rule_matches(rule: &LootRule, needle: &str, mode: Mode) -> bool {

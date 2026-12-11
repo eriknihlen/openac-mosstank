@@ -127,17 +127,22 @@ pub fn culture_compare(a: &str, b: &str) -> std::cmp::Ordering {
 
 /// VTClassic's "Add Packslot Requirements": every rule with `action`
 /// without a free-main-pack-slots requirement gets one for `slots`; with
-/// `update`, the ones that have one are set to `slots` too. How many rules
-/// changed.
+/// `update`, the ones that have one are set to `slots` too. A MossTank
+/// expression rule is left alone: a requirement would decide it in place of
+/// its expression. (changed, expression rules skipped).
 pub fn add_pack_slot_requirements(
     rules: &mut [LootRule],
     action: LootAction,
     slots: i32,
     update: bool,
-) -> usize {
+) -> (usize, usize) {
     let value = vec![slots.to_string()];
-    let mut changed = 0;
+    let (mut changed, mut skipped) = (0, 0);
     for rule in rules.iter_mut().filter(|rule| rule.action == action) {
+        if document::uses_expression(rule) {
+            skipped += 1;
+            continue;
+        }
         match rule
             .vtank_requirements
             .iter_mut()
@@ -156,7 +161,7 @@ pub fn add_pack_slot_requirements(
             }
         }
     }
-    changed
+    (changed, skipped)
 }
 
 fn insert_before_disabled(rule: &mut LootRule, new: VtankLootRequirement) {
@@ -192,14 +197,15 @@ fn salvage_requirements(material: i32, workmanship: i32) -> Vec<VtankLootRequire
 /// VTClassic's "Add/Update Salvage Rules": a salvage rule ("S: Iron") per
 /// material, matching that material at `workmanship` or better. A material
 /// that already has its rule keeps it, or with `update` has it set to these
-/// requirements. (added, updated).
+/// requirements, unless it is a MossTank expression rule, which the
+/// requirements would replace. (added, updated, expression rules skipped).
 pub fn add_salvage_rules(
     rules: &mut Vec<LootRule>,
     materials: &[i32],
     workmanship: i32,
     update: bool,
-) -> (usize, usize) {
-    let (mut added, mut updated) = (0, 0);
+) -> (usize, usize, usize) {
+    let (mut added, mut updated, mut skipped) = (0, 0, 0);
     for &material in materials {
         let name = salvage_rule_name(material);
         let wanted = salvage_requirements(material, workmanship);
@@ -207,6 +213,7 @@ pub fn add_salvage_rules(
             .iter_mut()
             .find(|rule| rule.action == LootAction::Salvage && rule.name == name)
         {
+            Some(rule) if update && document::uses_expression(rule) => skipped += 1,
             Some(rule) => {
                 if update && rule.vtank_requirements != wanted {
                     rule.vtank_requirements = wanted;
@@ -223,7 +230,7 @@ pub fn add_salvage_rules(
             }
         }
     }
-    (added, updated)
+    (added, updated, skipped)
 }
 
 /// VTClassic's "Update Workmanship Requirements", kept to the salvage
@@ -332,7 +339,7 @@ mod tests {
         ];
         assert_eq!(
             add_pack_slot_requirements(&mut rules, LootAction::Keep, 5, false),
-            1
+            (1, 0)
         );
         assert_eq!(rules[0].vtank_requirements[0].payload, "5\r\n");
         assert_eq!(rules[0].vtank_requirements[1].kind, 9999);
@@ -340,15 +347,48 @@ mod tests {
         assert!(rules[2].vtank_requirements.is_empty());
         assert_eq!(
             add_pack_slot_requirements(&mut rules, LootAction::Keep, 5, true),
-            1
+            (1, 0)
         );
         assert_eq!(rules[1].vtank_requirements[0].payload, "5\r\n");
+    }
+
+    /// A MossTank rule decided by its expression (`Name ~ Pea`).
+    fn expression_rule(name: &str, action: LootAction) -> LootRule {
+        let mut rule = LootRule::named(name, "Name ~ Pea");
+        rule.action = action;
+        assert!(document::uses_expression(&rule));
+        rule
+    }
+
+    #[test]
+    fn pack_slot_requirements_leave_expression_rules_alone() {
+        let mut rules = vec![expression_rule("peas", LootAction::Keep)];
+        assert_eq!(
+            add_pack_slot_requirements(&mut rules, LootAction::Keep, 5, true),
+            (0, 1)
+        );
+        assert!(rules[0].vtank_requirements.is_empty());
+        assert!(document::uses_expression(&rules[0]));
+        assert_eq!(rules[0].expression(), "Name ~ Pea");
+    }
+
+    #[test]
+    fn salvage_rule_updates_leave_expression_rules_alone() {
+        let mut rules = vec![expression_rule("S: Iron", LootAction::Salvage)];
+        assert_eq!(add_salvage_rules(&mut rules, &[61], 7, true), (0, 0, 1));
+        assert_eq!(rules.len(), 1);
+        assert!(document::uses_expression(&rules[0]));
+        assert_eq!(add_salvage_rules(&mut rules, &[61], 7, false), (0, 0, 0));
+        assert!(document::uses_expression(&rules[0]));
     }
 
     #[test]
     fn salvage_rules_are_named_per_material_like_vtclassics() {
         let mut rules = Vec::new();
-        assert_eq!(add_salvage_rules(&mut rules, &[61, 57], 7, false), (2, 0));
+        assert_eq!(
+            add_salvage_rules(&mut rules, &[61, 57], 7, false),
+            (2, 0, 0)
+        );
         assert_eq!(rules[0].name, "S: Iron");
         assert_eq!(rules[0].action, LootAction::Salvage);
         let payloads: Vec<(i32, &str)> = rules[0]
@@ -364,9 +404,9 @@ mod tests {
                 (5, "7\r\n167772169\r\n")
             ]
         );
-        assert_eq!(add_salvage_rules(&mut rules, &[61], 7, true), (0, 0));
-        assert_eq!(add_salvage_rules(&mut rules, &[61], 9, false), (0, 0));
-        assert_eq!(add_salvage_rules(&mut rules, &[61], 9, true), (0, 1));
+        assert_eq!(add_salvage_rules(&mut rules, &[61], 7, true), (0, 0, 0));
+        assert_eq!(add_salvage_rules(&mut rules, &[61], 9, false), (0, 0, 0));
+        assert_eq!(add_salvage_rules(&mut rules, &[61], 9, true), (0, 1, 0));
         assert_eq!(rules[0].vtank_requirements[2].payload, "9\r\n167772169\r\n");
         for (name, materials) in MATERIAL_GROUPS {
             for &material in materials {
