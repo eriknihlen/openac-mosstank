@@ -136,8 +136,9 @@ editor made; and its auto-sort orders rules as that editor's does. Its other
 bulk tools do the same kinds of edit but are its own: the salvage-rule tool
 groups materials by MossTank's tinkering data (below), not by that editor's
 material groups, so the two offer different groups. That is for
-interoperability only: no VTClassic code, tables or names are included. VTClassic's license is not known; this
-notice claims no license to it and grants none.
+interoperability only: no VTClassic code, tables or names are included.
+VTClassic's license is not known; this notice claims no license to it and
+grants none.
 
 The names the editor shows come from:
 

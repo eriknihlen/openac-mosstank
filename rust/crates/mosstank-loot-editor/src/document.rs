@@ -22,6 +22,8 @@ pub struct Document {
     had_expressions: bool,
     /// The file started with a byte-order mark: it is written back.
     had_bom: bool,
+    /// The encoding the file was read in, and is written back in.
+    encoding: Encoding,
     undo: Vec<VtankLootProfile>,
     redo: Vec<VtankLootProfile>,
     /// The state the next change is undone to.
@@ -31,6 +33,95 @@ pub struct Document {
 impl Default for Document {
     fn default() -> Self {
         Self::from_profile(None, VtankLootProfile::default(), false, false)
+    }
+}
+
+/// How a profile file is encoded. The plugin's host reads a profile the way
+/// .NET's `File.ReadAllText` does: a UTF-16 or UTF-32 byte-order mark picks
+/// that encoding, anything else is UTF-8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Encoding {
+    #[default]
+    Utf8,
+    Utf16 {
+        big_endian: bool,
+    },
+    Utf32 {
+        big_endian: bool,
+    },
+}
+
+/// A file's bytes as text, and the encoding they were in. A UTF-16 or
+/// UTF-32 byte-order mark is kept in the text as U+FEFF, as a UTF-8 one is.
+fn read_text(bytes: &[u8]) -> (String, Encoding) {
+    fn units16(bytes: &[u8], big_endian: bool) -> String {
+        let units: Vec<u16> = bytes
+            .chunks(2)
+            .map(|pair| {
+                let pair = [pair[0], pair.get(1).copied().unwrap_or(0)];
+                if big_endian {
+                    u16::from_be_bytes(pair)
+                } else {
+                    u16::from_le_bytes(pair)
+                }
+            })
+            .collect();
+        String::from_utf16_lossy(&units)
+    }
+    fn units32(bytes: &[u8], big_endian: bool) -> String {
+        bytes
+            .chunks(4)
+            .map(|chunk| {
+                let mut quad = [0_u8; 4];
+                quad[..chunk.len()].copy_from_slice(chunk);
+                let value = if big_endian {
+                    u32::from_be_bytes(quad)
+                } else {
+                    u32::from_le_bytes(quad)
+                };
+                char::from_u32(value).unwrap_or(char::REPLACEMENT_CHARACTER)
+            })
+            .collect()
+    }
+    let (text, encoding) = match bytes {
+        [0xFF, 0xFE, 0, 0, rest @ ..] => {
+            (units32(rest, false), Encoding::Utf32 { big_endian: false })
+        }
+        [0, 0, 0xFE, 0xFF, rest @ ..] => {
+            (units32(rest, true), Encoding::Utf32 { big_endian: true })
+        }
+        [0xEF, 0xBB, 0xBF, ..] => return (decode(bytes), Encoding::Utf8),
+        [0xFF, 0xFE, rest @ ..] => (units16(rest, false), Encoding::Utf16 { big_endian: false }),
+        [0xFE, 0xFF, rest @ ..] => (units16(rest, true), Encoding::Utf16 { big_endian: true }),
+        _ => return (decode(bytes), Encoding::Utf8),
+    };
+    (format!("{BOM}{text}"), encoding)
+}
+
+/// Text in `encoding` (its byte-order mark is in the text, if it has one).
+fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
+    match encoding {
+        Encoding::Utf8 => text.as_bytes().to_vec(),
+        Encoding::Utf16 { big_endian } => text
+            .encode_utf16()
+            .flat_map(|unit| {
+                if big_endian {
+                    unit.to_be_bytes()
+                } else {
+                    unit.to_le_bytes()
+                }
+            })
+            .collect(),
+        Encoding::Utf32 { big_endian } => text
+            .chars()
+            .flat_map(|ch| {
+                if big_endian {
+                    u32::from(ch).to_be_bytes()
+                } else {
+                    u32::from(ch).to_le_bytes()
+                }
+            })
+            .collect(),
     }
 }
 
@@ -73,6 +164,7 @@ impl Document {
             profile,
             had_expressions,
             had_bom,
+            encoding: Encoding::default(),
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -100,7 +192,10 @@ impl Document {
     /// The file does not read, or is not a loot profile.
     pub fn open(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        Self::parse(Some(path.to_owned()), &decode(&bytes))
+        let (text, encoding) = read_text(&bytes);
+        let mut document = Self::parse(Some(path.to_owned()), &text)?;
+        document.encoding = encoding;
+        Ok(document)
     }
 
     /// What can be saved of a damaged profile file: the rules read before
@@ -109,7 +204,7 @@ impl Document {
     /// rule reads.
     #[must_use]
     pub fn recover(path: &Path) -> Option<(Self, String)> {
-        let text = decode(&std::fs::read(path).ok()?);
+        let (text, _) = read_text(&std::fs::read(path).ok()?);
         let text = text.strip_prefix(BOM).unwrap_or(&text);
         let read = utl::read_allowing_partial(Some(text));
         if read.is_complete || read.profile.rules.is_empty() {
@@ -140,17 +235,19 @@ impl Document {
     /// Saves to `path` (written beside it first, then moved over it, so a
     /// failed write leaves the old file whole).
     ///
-    /// Always as UTF-8, even when the file held Windows-1252 bytes: MossTank
-    /// and VTank read a profile as UTF-8, a lone Windows-1252 byte as "�".
+    /// A file read as UTF-16 or UTF-32 is written back in that encoding,
+    /// with its byte-order mark, which MossTank reads the same way. Any
+    /// other file is written as UTF-8, even when it held Windows-1252 bytes:
+    /// MossTank and VTank read it as UTF-8, a lone Windows-1252 byte as "�".
     /// Saved as UTF-8, the character the editor read from that byte is the
     /// one they read; written back as the byte, it would stay "�" to them.
     ///
     /// # Errors
     /// The file could not be written.
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
-        let text = self.text();
+        let bytes = encode(&self.text(), self.encoding);
         let temporary = path.with_extension("utl.saving");
-        std::fs::write(&temporary, text.as_bytes())
+        std::fs::write(&temporary, bytes)
             .and_then(|()| std::fs::rename(&temporary, path))
             .map_err(|error| {
                 let _ = std::fs::remove_file(&temporary);
@@ -429,6 +526,28 @@ mod tests {
         let old = salvage_from_ucr("1\r\n1-10\r\n0\r\n").expect("reads");
         assert_eq!(old.default_combine_string, "1-10");
         assert!(salvage_from_ucr("nonsense").is_err());
+    }
+
+    #[test]
+    fn a_utf16_profile_opens_and_saves_back_as_utf16() {
+        let utf8 = Document::open(&fixture("vtank/loot-a.utl")).expect("fixture");
+        let text = format!("{BOM}{}", utf8.text());
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let directory = std::env::temp_dir();
+        let path = directory.join(format!("loot-editor-utf16-{}.utl", std::process::id()));
+        let copy = directory.join(format!(
+            "loot-editor-utf16-{}-saved.utl",
+            std::process::id()
+        ));
+        std::fs::write(&path, &bytes).expect("written");
+        let opened = Document::open(&path);
+        let _ = std::fs::remove_file(&path);
+        let mut document = opened.expect("a UTF-16 profile opens");
+        assert_eq!(document.profile, utf8.profile);
+        document.save_to(&copy).expect("saved");
+        let saved = std::fs::read(&copy).expect("read back");
+        let _ = std::fs::remove_file(&copy);
+        assert_eq!(saved, bytes);
     }
 
     #[test]
