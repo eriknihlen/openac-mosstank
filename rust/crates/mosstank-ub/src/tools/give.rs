@@ -656,9 +656,8 @@ impl ProfileGiveController {
             self.waiting_object_id = 0;
             // The client takes a given item out of the packs, or shrinks its
             // stack, as it reads the answer, never after: an answer without
-            // an error whose item is still there as it was took nothing.
-            let took_part = current.is_some_and(|size| size != self.waiting_stack);
-            if !still_owned || (completion.weenie_error == 0 && took_part) {
+            // an error whose item is still there, no smaller, took nothing.
+            if !still_owned || (completion.weenie_error == 0 && self.took_part(current)) {
                 self.pending.pop_front();
                 self.given += 1;
             } else if completion.weenie_error == 0 {
@@ -686,6 +685,20 @@ impl ProfileGiveController {
             // of the queue, to be asked for again.
         }
 
+        if let Some((asked, _)) = self.unexplained {
+            // An item that went after all, while the run waited, was given.
+            let current = call
+                .host
+                .owned_items_shared()
+                .iter()
+                .find(|item| item.object_id == asked)
+                .map(|item| item.stack_size);
+            if current.is_none() || self.took_part(current) {
+                self.unexplained = None;
+                self.pending.retain(|give| give.object_id != asked);
+                self.given += 1;
+            }
+        }
         if let Some((asked, waited)) = self.unexplained {
             match self.excuse {
                 // A busy target is asked again after a pause, on the same
@@ -803,6 +816,13 @@ impl ProfileGiveController {
             );
             self.stop(&status);
         }
+    }
+
+    /// Whether the stack asked for (its size now, if still in the packs) is
+    /// smaller than when it was asked for: the target took part of it. A
+    /// stack that grew meanwhile gave nothing.
+    fn took_part(&self, current: Option<i32>) -> bool {
+        current.is_some_and(|size| size < self.waiting_stack)
     }
 
     /// Drops an item the target did not take from this run: not given, and

@@ -1358,3 +1358,96 @@ fn a_refusal_by_the_targets_own_answer_leaves_the_run_on_the_first_answer() {
     assert!(give(&mut rig).status().contains("finished"));
     assert!(give(&mut rig).status().contains("1 not taken"));
 }
+
+#[test]
+fn an_item_that_leaves_the_packs_while_the_give_waits_for_a_line_counts_as_given() {
+    let mut rig = collector(vec![
+        item(10, "Prismatic Taper"),
+        item(11, "Prismatic Taper"),
+    ]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+    // The item goes a frame after the answer.
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 10);
+    tick(&mut rig, 0.1);
+
+    assert_eq!(vec![10, 11], gives(&rig));
+    give_eleven_and_finish(&mut rig);
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 2 item(s). 0"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+    assert!(!give(&mut rig).status().contains("not taken"));
+}
+
+#[test]
+fn a_stack_that_grew_while_the_give_waited_is_not_counted_as_given() {
+    let mut rig = collector(vec![stack(10, "Prismatic Taper", 5)]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    // More of the same arrives in the stack; none of it went.
+    rig.host.meta.owned_items[0].stack_size = 6;
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+    assert!(give(&mut rig).is_running());
+
+    tick_until_asked(&mut rig, 2, 1.5);
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(vec![10], gives(&rig));
+    assert!(give(&mut rig).status().contains("0 item(s)"));
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
+
+/// Runs one give of item 10 that is answered without an error, hears
+/// `line` with it, and runs a second and a half on.
+fn answer_with(rig: &mut Rig, line: ChatLine) {
+    give_tapers(rig, "Collector");
+    tick(rig, 0.1);
+    complete(rig, 1, 10, 0);
+    give(rig).observe_chat_line(&line);
+    tick_until_asked(rig, 2, 1.5);
+}
+
+#[test]
+fn a_busy_line_that_is_not_a_system_line_is_not_heard() {
+    let mut rig = collector(vec![item(10, "Prismatic Taper")]);
+    answer_with(
+        &mut rig,
+        ChatLine {
+            kind: 0,
+            sender: "Prankster".to_owned(),
+            text: TOO_BUSY.to_owned(),
+            ..ChatLine::default()
+        },
+    );
+
+    // Not asked again: the item left the run as one the target did not take.
+    assert_eq!(vec![10], gives(&rig));
+    assert!(!give(&mut rig).is_running());
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
+
+#[test]
+fn a_busy_line_naming_another_character_is_not_heard() {
+    let mut rig = collector(vec![item(10, "Prismatic Taper")]);
+    answer_with(
+        &mut rig,
+        ChatLine {
+            kind: 4,
+            text: "Other Collector is too busy to accept gifts right now.".to_owned(),
+            ..ChatLine::default()
+        },
+    );
+
+    assert_eq!(vec![10], gives(&rig));
+    assert!(!give(&mut rig).is_running());
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
