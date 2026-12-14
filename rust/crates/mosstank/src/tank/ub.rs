@@ -30,7 +30,7 @@ use mosstank_settings::ub::{
 use mosstank_stores::storage::{RecordingLog, Root};
 use mosstank_stores::ub_store::UbSettingStore;
 use mosstank_ub::catalog::{UbCatalog, message_display};
-use mosstank_ub::commands::{UbCall, UbCommands, UbServices};
+use mosstank_ub::commands::{LoadedRules, UbCall, UbCommands, UbServices};
 use mosstank_ub::expressions::UbExpressions;
 use mosstank_ub::host::UbHost;
 
@@ -716,7 +716,7 @@ impl UbServices for ShellUbServices<'_, '_> {
     }
 
     /// `TryLoadItemGiver`; a storage failure is logged and reads as no file.
-    fn item_giver_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<Vec<LootRule>> {
+    fn item_giver_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<LoadedRules> {
         let mut client = self.client.0.borrow_mut();
         let mut rules = Vec::new();
         let loaded = self.core.0.borrow().loot_profiles.try_load_item_giver(
@@ -724,19 +724,21 @@ impl UbServices for ShellUbServices<'_, '_> {
             Some(name),
             &mut rules,
         );
-        loaded_rules(&mut **client, loaded, rules)
+        let key = mosstank_stores::layout::item_giver_profile_key(name);
+        loaded_rules(&mut **client, loaded, key, rules)
     }
 
     /// `TryLoadNamed`; a storage failure is logged and reads as no file.
-    fn loot_profile_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<Vec<LootRule>> {
+    fn loot_profile_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<LoadedRules> {
         let mut client = self.client.0.borrow_mut();
         let mut rules = Vec::new();
-        let loaded = self.core.0.borrow().loot_profiles.try_load_named(
-            client.stores(),
-            Some(name),
-            &mut rules,
-        );
-        loaded_rules(&mut **client, loaded, rules)
+        let core = self.core.0.borrow();
+        let loaded = core
+            .loot_profiles
+            .try_load_named(client.stores(), Some(name), &mut rules);
+        let key = core.loot_profiles.named_key(Some(name)).unwrap_or_default();
+        drop(core);
+        loaded_rules(&mut **client, loaded, key, rules)
     }
 
     /// The looter's own decision, asked as the Mag tab's item info line
@@ -1208,10 +1210,11 @@ impl TankServices<'_, '_> {
 fn loaded_rules(
     client: &mut dyn TankClient,
     loaded: Result<bool, mosstank_stores::storage::StorageError>,
+    key: String,
     rules: Vec<LootRule>,
-) -> Option<Vec<LootRule>> {
+) -> Option<LoadedRules> {
     match loaded {
-        Ok(true) => Some(rules),
+        Ok(true) => Some(LoadedRules { key, rules }),
         Ok(false) => None,
         Err(error) => {
             client.meta().log(

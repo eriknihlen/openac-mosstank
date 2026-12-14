@@ -725,6 +725,21 @@ impl LootProfileStore {
         }
     }
 
+    /// The key [`Self::try_load_named`] reads for `name`; `None` for a
+    /// blank name.
+    #[must_use]
+    pub fn named_key(&self, name: Option<&str>) -> Option<String> {
+        let normalized = without_utl(name.map(str::trim).unwrap_or_default());
+        if normalized.is_empty() {
+            return None;
+        }
+        Some(if ordinal::equals_ignore_case(normalized, BY_CHARACTER) {
+            self.current_file_name()
+        } else {
+            to_file_name(normalized)
+        })
+    }
+
     /// Loads a named profile's rules without selecting it; false when there
     /// is no such file or it will not read.
     ///
@@ -736,14 +751,8 @@ impl LootProfileStore {
         name: Option<&str>,
         target: &mut Vec<LootRule>,
     ) -> Result<bool, StoreError> {
-        let normalized = without_utl(name.map(str::trim).unwrap_or_default());
-        if normalized.is_empty() {
+        let Some(file_name) = self.named_key(name) else {
             return Ok(false);
-        }
-        let file_name = if ordinal::equals_ignore_case(normalized, BY_CHARACTER) {
-            self.current_file_name()
-        } else {
-            to_file_name(normalized)
         };
         if !host.storage(Root::Profiles).is_available() {
             return Ok(false);

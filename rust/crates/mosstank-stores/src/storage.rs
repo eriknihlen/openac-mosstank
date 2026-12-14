@@ -242,6 +242,51 @@ pub fn display_path(root: &str, relative: &str) -> String {
     }
 }
 
+/// Where a key of `storage` is on disk, as a chat line shows it: the full
+/// path with the user's home folder written as `%USERPROFILE%` (Windows) or
+/// `~` (elsewhere), so a screenshot of the line does not show the account
+/// name; the key alone when the storage has no folder.
+#[must_use]
+pub fn shown_key_path(storage: &mut dyn PluginStorage, key: &str) -> String {
+    match storage.root_path() {
+        Some(root) if !root.is_empty() => without_home_folder(&display_path(&root, key)),
+        _ => key.to_owned(),
+    }
+}
+
+/// `path` with a leading home folder (`C:\Users\<name>`, `/home/<name>`,
+/// `/Users/<name>`) written as `%USERPROFILE%` or `~`; any other path as it
+/// is.
+#[must_use]
+pub fn without_home_folder(path: &str) -> String {
+    let bytes = path.as_bytes();
+    let windows = bytes.len() > 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let (users_at, home) = if windows {
+        (3, "%USERPROFILE%")
+    } else if path.starts_with('/') {
+        (1, "~")
+    } else {
+        return path.to_owned();
+    };
+    let rest = &path[users_at..];
+    let after_users = ["Users", "home"].iter().find_map(|folder| {
+        rest.get(..folder.len())
+            .filter(|head| head.eq_ignore_ascii_case(folder))
+            .and_then(|_| rest[folder.len()..].strip_prefix(['\\', '/']))
+    });
+    let Some(after_users) = after_users else {
+        return path.to_owned();
+    };
+    let name_end = after_users.find(['\\', '/']).unwrap_or(after_users.len());
+    if name_end == 0 {
+        return path.to_owned();
+    }
+    format!("{home}{}", &after_users[name_end..])
+}
+
 /// Files kept in memory: the test double of every storage the C# tests
 /// fake, and a session's storage when nothing else is given.
 #[derive(Debug, Clone)]
@@ -486,6 +531,31 @@ mod tests {
             "/home/a/mosstank/ub"
         );
         assert_eq!(display_path("C:\\memory\\", "x"), "C:\\memory\\x");
+    }
+
+    #[test]
+    fn a_shown_path_hides_the_account_name() {
+        assert_eq!(
+            without_home_folder("C:\\Users\\erik\\Documents\\Decal Plugins\\x.utl"),
+            "%USERPROFILE%\\Documents\\Decal Plugins\\x.utl"
+        );
+        assert_eq!(
+            without_home_folder("c:/users/erik/x.utl"),
+            "%USERPROFILE%/x.utl"
+        );
+        assert_eq!(
+            without_home_folder("/home/erik/.local/x.utl"),
+            "~/.local/x.utl"
+        );
+        assert_eq!(
+            without_home_folder("/Users/erik/Library/x.utl"),
+            "~/Library/x.utl"
+        );
+        assert_eq!(without_home_folder("D:\\AC\\x.utl"), "D:\\AC\\x.utl");
+        assert_eq!(without_home_folder("/opt/ac/x.utl"), "/opt/ac/x.utl");
+        assert_eq!(without_home_folder("C:\\Users\\"), "C:\\Users\\");
+        assert_eq!(without_home_folder("C:\\Usersx\\a\\b"), "C:\\Usersx\\a\\b");
+        assert_eq!(without_home_folder("mosstank/x.utl"), "mosstank/x.utl");
     }
 
     #[test]

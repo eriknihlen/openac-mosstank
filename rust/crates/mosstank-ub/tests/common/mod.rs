@@ -23,7 +23,7 @@ use mosstank_settings::ub::{
     UbSettingBinding, UbSettingCatalog, UbSettingValue, UbSettingValueBag,
 };
 use mosstank_stores::ub_store::UbSettingStore;
-use mosstank_ub::commands::{UbCall, UbCommands, UbServices};
+use mosstank_ub::commands::{LoadedRules, UbCall, UbCommands, UbServices};
 use mosstank_ub::expressions::RuntimeExpressions;
 use mosstank_ub::host::UbHost;
 use mosstank_ub::testing::FakeUbHost;
@@ -160,12 +160,18 @@ impl UbServices for Services {
         }
     }
 
-    fn item_giver_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<Vec<LootRule>> {
-        named(&self.item_giver_profiles, name)
+    fn item_giver_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<LoadedRules> {
+        named(&self.item_giver_profiles, name).map(|rules| LoadedRules {
+            key: format!("itemgiver/{}.utl", name.trim_end_matches(".utl")),
+            rules,
+        })
     }
 
-    fn loot_profile_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<Vec<LootRule>> {
-        named(&self.loot_profiles, name)
+    fn loot_profile_rules(&mut self, _host: &mut dyn UbHost, name: &str) -> Option<LoadedRules> {
+        named(&self.loot_profiles, name).map(|rules| LoadedRules {
+            key: format!("{}.utl", name.trim_end_matches(".utl")),
+            rules,
+        })
     }
 
     fn corpse_identifier_busy(&mut self) -> bool {

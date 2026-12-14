@@ -17,7 +17,9 @@ use openac_plugin_compat::number::{self, NumberStyles};
 use openac_plugin_compat::regex::{DotNetRegex, RegexOptions};
 
 use crate::chat::{self, tools};
-use crate::commands::{GiveNameMatch, UbCall, split_at_first, split_head, strip_extension};
+use crate::commands::{
+    GiveNameMatch, LoadedRules, UbCall, split_at_first, split_head, strip_extension,
+};
 use crate::search;
 
 /// How long a run may go without moving on to its next item before it
@@ -313,11 +315,12 @@ impl ProfileGiveController {
             .services
             .item_giver_rules(call.host, &requested)
             .or_else(|| call.services.loot_profile_rules(call.host, &requested));
-        let Some(rules) = rules else {
+        let Some(LoadedRules { key, rules }) = rules else {
             self.status = format!("Item giver profile not found: {requested}.");
             self.refusal = format!("ItemGiver Profile does not exist: {requested}");
             return false;
         };
+        call.say_profile_loaded(tools::INVENTORY_MANAGER, &key);
 
         let takes_everything = takes_everything(&target);
         let owned = call.host.owned_items_shared();

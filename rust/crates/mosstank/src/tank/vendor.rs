@@ -69,6 +69,11 @@ impl VendorContext for ShellVendor<'_> {
             .resolve_profile_key(storage, folder, file_name)
     }
 
+    fn profile_path(&mut self, key: &str) -> String {
+        let storage = self.client.stores().storage(Root::Profiles);
+        mosstank_stores::storage::shown_key_path(storage, key)
+    }
+
     fn read_profile(&mut self, key: &str) -> Result<Option<String>, StorageError> {
         let storage = self.client.stores().storage(Root::Profiles);
         if !storage.is_available() {

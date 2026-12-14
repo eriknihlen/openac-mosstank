@@ -1135,3 +1135,23 @@ fn a_pet_notice_heard_before_the_ask_does_not_spare_an_attuned_refusal() {
     give_tapers(&mut rig, "Mule");
     assert_eq!(vec![12], queued(&mut rig));
 }
+
+// Source: MossTank's own line (a UB tool says which profile file it read).
+#[test]
+fn a_profile_give_says_which_file_it_read() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(&mut rig, vec![item(10, "Trade Pyreal")]);
+    rig.services
+        .loot_profiles
+        .push(("Mule Items".to_owned(), trade_profile()));
+
+    assert!(by_profile(&mut rig, "Mule Items.utl", "Mule", false));
+
+    let messages = rig.messages();
+    assert!(
+        messages
+            .iter()
+            .any(|line| line == "[UB] InventoryManager: Loaded profile: Mule Items.utl"),
+        "{messages:?}"
+    );
+}

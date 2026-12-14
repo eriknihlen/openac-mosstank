@@ -1267,3 +1267,24 @@ fn a_restack_that_stays_busy_runs_out_the_bail_timer() {
     assert!(!shop.controller.is_running());
     assert!(shop.controller.status().contains("timeout expired"));
 }
+
+// Source: MossTank's own line (a UB tool says which profile file it read).
+#[test]
+fn opening_a_vendor_says_which_profile_file_it_read() {
+    let mut automation = shop_with_rations(true);
+    automation.owned = vec![coin(100)];
+    let mut shop = shop(automation, VendorTradeSettings::default(), None);
+    shop.write_profile("mosstank/ub/autovendor/Shopkeeper.utl");
+
+    shop.open(SHOPKEEPER);
+    shop.tick(0.1, true);
+
+    let messages = shop.fake().messages.clone();
+    assert!(
+        messages
+            .iter()
+            .any(|line| line
+                == "[UB] AutoVendor: Loaded profile: mosstank/ub/autovendor/Shopkeeper.utl"),
+        "{messages:?}"
+    );
+}
