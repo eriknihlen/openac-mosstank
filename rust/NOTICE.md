@@ -132,9 +132,11 @@ VTClassic's own editor: it reads and writes the `.utl` format (its
 requirement type numbers and the lines each one holds), the bare rule record
 that editor puts on the clipboard, and its `.ucr` combine-range files; it
 names a material's salvage rule "S: <material>" so it finds the ones that
-editor made; and its auto-sort and bulk tools are written to give the same
-result as that editor's. That is for interoperability only: no VTClassic
-code, tables or names are included. VTClassic's license is not known; this
+editor made; and its auto-sort orders rules as that editor's does. Its other
+bulk tools do the same kinds of edit but are its own: the salvage-rule tool
+groups materials by MossTank's tinkering data (below), not by that editor's
+material groups, so the two offer different groups. That is for
+interoperability only: no VTClassic code, tables or names are included. VTClassic's license is not known; this
 notice claims no license to it and grants none.
 
 The names the editor shows come from:

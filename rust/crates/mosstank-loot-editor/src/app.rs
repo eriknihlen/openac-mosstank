@@ -1000,8 +1000,8 @@ impl EditorApp {
                 Dialog::SalvageRules { group, workmanship } => {
                     ui.heading("Add/update salvage rules");
                     ui.label(
-                        "Adds a salvage rule (\"S: Iron\") for each material of a tinkering \
-                         group, matching that material at the workmanship given or better.",
+                        "Adds a salvage rule (\"S: Iron\") for each material of a group, \
+                         matching that material at the workmanship given or better.",
                     );
                     ui.horizontal(|ui| {
                         ui.label("Material group");
@@ -1044,7 +1044,12 @@ impl EditorApp {
                     });
                     ui.horizontal(|ui| {
                         ui.label("Change by");
-                        number_field(ui, by, false);
+                        let valid = tools::workmanship_shift(by).is_some();
+                        let mut edit = TextEdit::singleline(by).desired_width(110.0);
+                        if !valid {
+                            edit = edit.text_color(Color32::from_rgb(230, 90, 80));
+                        }
+                        ui.add(edit).on_hover_text("A number from -9 to 9");
                     });
                 }
             }
@@ -1114,18 +1119,16 @@ impl EditorApp {
                         }
                     }
                 }
-                Dialog::Workmanship { action, by } => {
-                    match by.trim().replace(',', ".").parse::<f64>() {
-                        Ok(by) => {
-                            let changed = tools::shift_workmanship(rules, *action, by);
-                            self.info(format!("{changed} requirement(s) changed."));
-                        }
-                        Err(_) => {
-                            self.error("The amount is not a number.");
-                            close = false;
-                        }
+                Dialog::Workmanship { action, by } => match tools::workmanship_shift(by) {
+                    Some(by) => {
+                        let changed = tools::shift_workmanship(rules, *action, by);
+                        self.info(format!("{changed} requirement(s) changed."));
                     }
-                }
+                    None => {
+                        self.error("The amount is not a number from -9 to 9.");
+                        close = false;
+                    }
+                },
             }
         }
         if !close {
@@ -1459,7 +1462,7 @@ fn pack_button(
     if ui
         .add_enabled(valid, egui::Button::new(text).small())
         .on_hover_text(hover)
-        .on_disabled_hover_text("The main pack can only come first when it is the only one.")
+        .on_disabled_hover_text(mode::pack_count_refusal(&candidate))
         .clicked()
     {
         *next = Some(candidate);
@@ -1810,8 +1813,8 @@ fn number_field(ui: &mut Ui, text: &mut String, whole: bool) {
 }
 
 fn range_field(ui: &mut Ui, text: &mut String) {
-    // VTClassic's reading: ranges split by commas or semicolons, each one
-    // number or "low-high", decimals allowed.
+    // Ranges separated by commas or semicolons, each one number or
+    // "low-high", decimals allowed.
     let valid = text
         .split([',', ';'])
         .map(str::trim)

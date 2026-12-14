@@ -272,6 +272,22 @@ pub fn pack_count(packs: &[u8]) -> Option<i32> {
     })
 }
 
+/// Why [`pack_count`] cannot hold `packs`, for a greyed-out button. A count
+/// read from a file can list ten packs; a change that keeps ten is refused
+/// until one is removed.
+#[must_use]
+pub fn pack_count_refusal(packs: &[u8]) -> &'static str {
+    if packs.is_empty() {
+        "A rule needs at least one pack."
+    } else if packs.len() > MAXIMUM_PACKS {
+        "A rule can list at most 9 packs: remove one first."
+    } else if packs.iter().any(|&pack| pack > 9) {
+        "Packs are numbered 0 to 9."
+    } else {
+        "The main pack can only come first when it is the only one."
+    }
+}
+
 /// `packs` with `pack` added: last, or, when the main pack is the only one
 /// (and so cannot be followed), first. `None` when `pack` is listed already
 /// or no count can hold the list.
@@ -351,6 +367,19 @@ mod tests {
         assert_eq!(pack_count(&[]), None);
         assert_eq!(pack_count(&[9; 9]), Some(999_999_999));
         assert_eq!(pack_count(&[1; 10]), None);
+    }
+
+    #[test]
+    fn a_refused_pack_list_says_why() {
+        assert_eq!(
+            pack_count_refusal(&[0, 1]),
+            "The main pack can only come first when it is the only one."
+        );
+        // A count read from a file can list ten packs; reordering keeps ten.
+        assert_eq!(
+            pack_count_refusal(&[2, 1, 3, 4, 5, 6, 7, 8, 9, 0]),
+            "A rule can list at most 9 packs: remove one first."
+        );
     }
 
     #[test]

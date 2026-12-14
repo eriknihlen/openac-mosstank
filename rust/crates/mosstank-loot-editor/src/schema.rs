@@ -2,7 +2,7 @@
 //! (what each holds and how it is picked), a default for a new one, and a
 //! sentence describing one. The payload stays the text the file holds,
 //! line by line, so a requirement the editor never touches is written back
-//! byte for byte.
+//! as it was.
 
 use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::world::ItemProperties;

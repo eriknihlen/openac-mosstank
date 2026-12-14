@@ -1,7 +1,8 @@
-//! The bulk edits of the Tools menu, made to do what VTClassic's editor's
-//! do, so a profile edited with either comes out the same: sort the rules, give rules a free-pack-slot requirement,
-//! add or update a salvage rule per material of a tinkering group, and move
-//! salvage workmanship requirements up or down.
+//! The bulk edits of the Tools menu, the same kinds of edit as VTClassic's
+//! editor's: sort the rules (in that editor's order), give rules a
+//! free-pack-slot requirement, add or update a salvage rule per material of
+//! a group (MossTank's own groups, not that editor's), and move salvage
+//! workmanship requirements up or down.
 
 use std::sync::OnceLock;
 
@@ -18,9 +19,11 @@ const SALVAGE_WORKMANSHIP_KEY: &str = "167772169";
 const FREE_PACK_SLOTS: i32 = 1001;
 
 /// The materials grouped for "Add/update salvage rules": one group per
-/// tinkering skill, the ordinary tinkers and the imbues of each apart, and
-/// every imbue together. Built from the plugin's tinkering data
-/// (`mosstank_data::tinker`); a group comes out sorted by material name.
+/// tinkering skill, the ordinary tinkers and the imbues of each apart, the
+/// materials no tinkering skill uses (Ivory, Leather and the like, still
+/// salvage), and every imbue together, so every material is in a group.
+/// Built from the plugin's own data (`mosstank_data`); a group comes out
+/// sorted by material name.
 #[must_use]
 pub fn material_groups() -> &'static [(String, Vec<i32>)] {
     static GROUPS: OnceLock<Vec<(String, Vec<i32>)>> = OnceLock::new();
@@ -28,7 +31,6 @@ pub fn material_groups() -> &'static [(String, Vec<i32>)] {
         let salvage: Vec<(i32, &str)> = Material::ALL
             .iter()
             .filter_map(|material| Some((material.id(), material.name()?)))
-            .filter(|&(id, _)| tinker::skill_id(id) != 0)
             .collect();
         let group = |name: &str, keep: &dyn Fn(i32) -> bool| {
             let mut members: Vec<(i32, &str)> = salvage
@@ -60,6 +62,7 @@ pub fn material_groups() -> &'static [(String, Vec<i32>)] {
                 groups.push(imbues);
             }
         }
+        groups.push(group("No tinkering skill", &|id| tinker::skill_id(id) == 0));
         groups.push(group("Every imbue", &imbue));
         groups
     })
@@ -103,9 +106,8 @@ pub fn auto_sort(rules: &mut [LootRule]) -> bool {
     unsorted.as_slice() != &*rules
 }
 
-/// Where symbols sort among themselves in .NET's culture-aware comparison
-/// (Windows' word sort, as VTClassic's `string.CompareTo` ran it): all of
-/// them ahead of the digits, the digits ahead of the letters.
+/// Where symbols sort among themselves in the auto-sort's name order: all
+/// of them ahead of the digits, the digits ahead of the letters.
 const SYMBOL_ORDER: &str = "_,;:!?.\"()[]{}@*/\\&#%`^+<=>|~$";
 
 /// A character's place at the first level of the comparison: its class
@@ -132,8 +134,8 @@ fn primary(ch: char) -> Option<(u8, u32)> {
     Some((4, u32::from(ch)))
 }
 
-/// Two names as .NET's culture-aware `string.CompareTo` orders them, which
-/// is what VTClassic's auto-sort used: letters by letter regardless of
+/// Two names in the order VTClassic's editor sorts them (a culture-aware
+/// word sort, as Windows sorts words): letters by letter regardless of
 /// case, symbols before digits before letters, hyphens and apostrophes
 /// skipped; then, for names equal so far, lowercase ahead of uppercase,
 /// then the skipped characters, then the text itself.
@@ -261,16 +263,29 @@ pub fn add_salvage_rules(
     (added, updated, skipped)
 }
 
+/// The amount typed in the "Update workmanship requirements" dialog, read
+/// with a comma or a point; `None` unless it is a number from -9 to 9, as
+/// far as a workmanship (1 to 10) can move. "NaN" and infinities parse as
+/// numbers but are not amounts.
+#[must_use]
+pub fn workmanship_shift(text: &str) -> Option<f64> {
+    text.trim()
+        .replace(',', ".")
+        .parse::<f64>()
+        .ok()
+        .filter(|by| by.is_finite() && by.abs() <= 9.0)
+}
+
 /// VTClassic's "Update Workmanship Requirements", kept to the salvage
 /// workmanship key: in every rule with `action`, a "workmanship ≥" moves up
 /// by `by` and a "workmanship ≤" down, both kept within 1 to 10, the
 /// workmanships salvage has. For keep
 /// rules the direction is reversed, as VTClassic's is, so one number makes
-/// salvage pickier and keeping more generous together. How many
-/// requirements changed.
+/// salvage pickier and keeping more generous together. An amount that is
+/// not a finite number changes nothing. How many requirements changed.
 pub fn shift_workmanship(rules: &mut [LootRule], action: LootAction, by: f64) -> usize {
     let by = if action == LootAction::Keep { -by } else { by };
-    if by == 0.0 {
+    if by == 0.0 || !by.is_finite() {
         return 0;
     }
     let mut changed = 0;
@@ -347,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn names_compare_as_dotnet_culture_comparison_does() {
+    fn names_compare_in_word_sort_order() {
         use std::cmp::Ordering::{Equal, Greater, Less};
         assert_eq!(culture_compare("_trash", "1 thing"), Less);
         assert_eq!(culture_compare("1 thing", "axe"), Less);
@@ -475,6 +490,46 @@ mod tests {
         assert_eq!(rules[0].vtank_requirements[2].payload, "0.5\r\n144\r\n");
         assert_eq!(shift_workmanship(&mut rules, LootAction::Keep, 1.0), 1);
         assert_eq!(rules[1].vtank_requirements[0].payload, "5\r\n167772169\r\n");
+    }
+
+    #[test]
+    fn only_a_shift_of_at_most_nine_either_way_is_taken() {
+        assert_eq!(workmanship_shift(" 2 "), Some(2.0));
+        assert_eq!(workmanship_shift("-1,5"), Some(-1.5));
+        assert_eq!(workmanship_shift("9"), Some(9.0));
+        assert_eq!(workmanship_shift("-9"), Some(-9.0));
+        assert_eq!(workmanship_shift("0"), Some(0.0));
+        for text in [
+            "NaN", "nan", "inf", "-inf", "infinity", "1e300", "9.5", "-10", "", "x",
+        ] {
+            assert_eq!(workmanship_shift(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_shift_that_is_not_a_finite_number_changes_nothing() {
+        let mut rules = vec![rule(
+            "salvage",
+            LootAction::Salvage,
+            &[(5, "7\r\n167772169\r\n"), (4, "8\r\n167772169\r\n")],
+        )];
+        for by in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(shift_workmanship(&mut rules, LootAction::Salvage, by), 0);
+            assert_eq!(rules[0].vtank_requirements[0].payload, "7\r\n167772169\r\n");
+            assert_eq!(rules[0].vtank_requirements[1].payload, "8\r\n167772169\r\n");
+        }
+    }
+
+    #[test]
+    fn every_salvage_material_has_a_group() {
+        for material in mosstank_data::material::named() {
+            assert!(
+                material_groups()
+                    .iter()
+                    .any(|(_, members)| members.contains(&material.id())),
+                "{material:?}"
+            );
+        }
     }
 
     #[test]

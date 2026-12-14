@@ -111,8 +111,19 @@ loaded and when the next check is due; `/vt gamedb update` checks now.
 MossTank Loot Editor (`mosstank-loot-editor`) is a standalone desktop editor
 for `.utl` loot profiles, in place of the old VTClassic settings editor. It
 reads and writes with the plugin's own loot-profile code, so what it saves is
-exactly what MossTank (and VTank) reads back, and a rule you did not touch is
-written back byte for byte.
+exactly what MossTank (and VTank) reads back, and the text of a rule you did
+not touch is written back as it was.
+
+What a save can change in a file you did not otherwise edit:
+
+- The file is written as UTF-8, the way MossTank and VTank read a profile.
+  A file from an old editor may hold a lone Windows-1252 byte (an "é" as the
+  single byte E9): the editor shows it as that character and saves it as
+  UTF-8 (the bytes C3 A9). Both plugins read a lone byte like that as "�",
+  so the save makes them read the "é" the editor showed. A byte-order mark
+  at the start is kept.
+- The salvage-combine settings list their materials lowest id first, which
+  reads back the same.
 
 - The rules are a filterable list. Each one shows its action and whether it is
   enabled, and you can reorder, duplicate, copy and paste rules. A copied rule
@@ -128,9 +139,13 @@ written back byte for byte.
 - Requirements that can only be decided once the item is appraised are
   marked "needs ID". A rule where every requirement needs one is shown in
   red, as VTClassic's editor shows it.
-- The Tools menu has VTClassic's bulk edits: auto-sort the rules, add
-  free-pack-slot requirements, add or update a salvage rule per material of a
-  tinkering group, and move salvage workmanship requirements up or down.
+- The Tools menu has bulk edits like VTClassic's: auto-sort the rules (in
+  the same order as VTClassic's editor), add free-pack-slot requirements, add
+  or update a salvage rule per material of a group, and move salvage
+  workmanship requirements up or down. The salvage groups are MossTank's own,
+  by tinkering skill (the imbue materials apart), with the materials no
+  tinkering skill uses in a group of their own; they are not VTClassic's
+  groups.
 - A requirement the plugin could not read (a bad number, a pattern that does
   not compile) is marked, in the plugin's own words.
 - There is undo and redo; closing with unsaved changes asks first; you can

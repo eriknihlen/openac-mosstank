@@ -140,6 +140,11 @@ impl Document {
     /// Saves to `path` (written beside it first, then moved over it, so a
     /// failed write leaves the old file whole).
     ///
+    /// Always as UTF-8, even when the file held Windows-1252 bytes: MossTank
+    /// and VTank read a profile as UTF-8, a lone Windows-1252 byte as "�".
+    /// Saved as UTF-8, the character the editor read from that byte is the
+    /// one they read; written back as the byte, it would stay "�" to them.
+    ///
     /// # Errors
     /// The file could not be written.
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
@@ -343,7 +348,7 @@ mod tests {
             let saved = document.text();
             let again = Document::parse(None, &saved).expect("saved text reads");
             assert_eq!(again.profile, document.profile, "{name}");
-            // The rules are written byte for byte; the salvage materials
+            // The rules' text is written as it was; the salvage materials
             // come out in id order, which reads the same.
             if original.starts_with("UTL\r\n") {
                 let rules = |text: &str| text.split("SalvageCombine").next().map(str::to_owned);
