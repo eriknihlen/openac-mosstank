@@ -5,12 +5,13 @@ mod common;
 
 use std::cell::RefMut;
 
+use ac_plugin_abi::ChatLine;
 use ac_plugin_abi::items::{InventoryCommandKind, InventoryCompletion, InventoryItem, ItemStatus};
 use ac_plugin_abi::world::{ItemProperties, ObjectClass, Position, WorldObject};
 use common::Rig;
 use mosstank_formats::utl::{LootAction, LootRule};
 use mosstank_ub::commands::GiveNameMatch;
-use mosstank_ub::tools::give::{CANNOT_BE_GIVEN, ProfileGiveController};
+use mosstank_ub::tools::give::{CANNOT_BE_GIVEN, ProfileGiveController, REFUSED_BY_EMOTE};
 
 const MULE: u32 = 100;
 
@@ -173,6 +174,12 @@ fn named_profile_gives_only_keep_matches_and_waits_for_completion() {
 
     assert!(tick(&mut rig, 0.1));
     assert_eq!(1, rig.host.gives.len());
+    // A give that went through takes the item out of the packs as the
+    // answer comes.
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 10);
     complete(&mut rig, 1, 10, 0);
     // The answer and the end of the run arrive on the same step.
     assert!(!tick(&mut rig, 0.1));
@@ -783,8 +790,8 @@ fn the_item_giver_splits_a_line_with_an_accented_profile_name() {
     ));
 }
 
-// Attuned items can't be handed to anyone but the Town Crier, who takes
-// every item in the game; bonded items go to anyone.
+// Attuned items can't be handed to another player, but any non-player
+// character can be given them; bonded items go to anyone.
 
 /// Gives an item an integer property, as its appraisal would.
 fn mark(rig: &mut Rig, object_id: u32, property: u32) {
@@ -867,8 +874,8 @@ fn a_profile_give_passes_over_attuned_items_but_gives_bonded_ones() {
 }
 
 #[test]
-fn the_town_crier_takes_attuned_items() {
-    let mut rig = nearby("Town Crier", 1.0);
+fn a_non_player_character_is_given_attuned_and_bonded_items() {
+    let mut rig = nearby("Collector", 1.0);
     rig.host.meta.objects[0].object_class = ObjectClass::Npc;
     owned(
         &mut rig,
@@ -880,14 +887,14 @@ fn the_town_crier_takes_attuned_items() {
         .loot_profiles
         .push(("Mule Items".to_owned(), trade_profile()));
 
-    assert!(by_profile(&mut rig, "Mule Items", "town crier", false));
+    assert!(by_profile(&mut rig, "Mule Items", "collector", false));
     assert_eq!(vec![10, 11], queued(&mut rig));
     assert!(by_name(
         &mut rig,
         "trade",
         GiveNameMatch::Partial,
         0,
-        "Town Crier",
+        "Collector",
         false
     ));
     assert_eq!(vec![10, 11], queued(&mut rig));
@@ -915,7 +922,7 @@ fn a_player_named_town_crier_takes_no_attuned_item() {
 
 // An item the client never appraised carries no Attuned property, so the
 // server's refusal is what marks it: it leaves the run at once and later
-// gives this session pass over it, except to the Town Crier.
+// gives to players this session pass over it.
 
 /// Starts a name give of every "Prismatic Taper" to `target`.
 fn give_tapers(rig: &mut Rig, target: &str) {
@@ -1008,12 +1015,12 @@ fn a_later_give_passes_over_an_item_the_server_refused() {
 }
 
 #[test]
-fn the_town_crier_still_gets_an_item_the_server_refused() {
+fn a_non_player_character_still_gets_an_item_refused_for_a_player() {
     let mut rig = nearby("Mule", 1.0);
     rig.host
         .meta
         .objects
-        .push(standing("Town Crier", MULE + 1, 2.0 / 240.0, 0.0));
+        .push(standing("Collector", MULE + 1, 2.0 / 240.0, 0.0));
     rig.host.meta.objects[1].object_class = ObjectClass::Npc;
     owned(
         &mut rig,
@@ -1024,7 +1031,7 @@ fn the_town_crier_still_gets_an_item_the_server_refused() {
     assert!(!give(&mut rig).is_running());
 
     owned(&mut rig, vec![item(10, "Prismatic Taper")]);
-    give_tapers(&mut rig, "Town Crier");
+    give_tapers(&mut rig, "Collector");
     assert_eq!(vec![10], queued(&mut rig));
 }
 
@@ -1154,4 +1161,319 @@ fn a_profile_give_says_which_file_it_read() {
             .any(|line| line == "[UB] InventoryManager: Loaded profile: Mule Items.utl"),
         "{messages:?}"
     );
+}
+
+// A give the server answers with no error code can still leave the item in
+// the packs: a non-player character that has no use for the item, or one
+// busy with something else, answers that way, each with a system line
+// naming it. Only an item that left the packs, or a stack it took part of,
+// counts as given.
+
+/// A non-player character called "Collector" beside the character, with
+/// the items to give.
+fn collector(items: Vec<InventoryItem>) -> Rig {
+    let mut rig = nearby("Collector", 1.0);
+    rig.host.meta.objects[0].object_class = ObjectClass::Npc;
+    owned(&mut rig, items);
+    rig
+}
+
+/// A system line in chat, as the client writes the server's message.
+fn hear(rig: &mut Rig, text: &str) {
+    let line = ChatLine {
+        kind: 4,
+        text: text.to_owned(),
+        ..ChatLine::default()
+    };
+    give(rig).observe_chat_line(&line);
+}
+
+const DOES_NOT_WANT: &str = "Collector doesn't know what to do with that.";
+const TOO_BUSY: &str = "Collector is too busy to accept gifts right now.";
+
+/// Ticks a tenth of a second at a time until the give has asked `asks`
+/// times in all or `seconds` have gone by.
+fn tick_until_asked(rig: &mut Rig, asks: usize, seconds: f64) {
+    let mut left = seconds;
+    while rig.host.gives.len() < asks && left > 0.0 {
+        tick(rig, 0.1);
+        left -= 0.1;
+    }
+}
+
+/// Hands over item 11 and runs the give to its end.
+fn give_eleven_and_finish(rig: &mut Rig) {
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 11);
+    complete(rig, 9, 11, 0);
+    tick(rig, 0.1);
+    assert!(!give(rig).is_running());
+}
+
+#[test]
+fn an_answer_without_an_error_that_leaves_the_item_does_not_count_it_given() {
+    let mut rig = collector(vec![
+        item(10, "Prismatic Taper"),
+        item(11, "Prismatic Taper"),
+    ]);
+    rig.live.give_failure_limit.set(0);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    complete(&mut rig, 1, 10, 0);
+
+    // No line says why yet: the give waits a moment for one before it asks
+    // for anything else.
+    tick(&mut rig, 0.1);
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10], gives(&rig));
+
+    // None comes: the item leaves this run, not given and not a failure.
+    tick_until_asked(&mut rig, 2, 2.0);
+    assert_eq!(vec![10, 11], gives(&rig));
+    give_eleven_and_finish(&mut rig);
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 1 item(s). 1"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+    assert!(give(&mut rig).status().contains("finished"));
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
+
+#[test]
+fn a_stack_the_target_took_part_of_counts_as_given() {
+    let mut rig = collector(vec![stack(10, "Prismatic Taper", 5)]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    // A character that takes items one at a time takes one of the stack.
+    rig.host.meta.owned_items[0].stack_size = 4;
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(vec![10], gives(&rig));
+    assert!(give(&mut rig).status().contains("1 item(s)"));
+}
+
+#[test]
+fn an_item_the_target_does_not_want_leaves_the_run_at_once() {
+    let mut rig = collector(vec![
+        item(10, "Prismatic Taper"),
+        item(11, "Prismatic Taper"),
+    ]);
+    rig.live.give_failure_limit.set(0);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    // The server names the character before it answers the give.
+    hear(&mut rig, DOES_NOT_WANT);
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+
+    assert_eq!(vec![10, 11], gives(&rig));
+    give_eleven_and_finish(&mut rig);
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 1 item(s). 1"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
+
+#[test]
+fn every_item_the_target_does_not_want_ends_the_run_with_nothing_given() {
+    let mut rig = collector((10..14).map(|id| item(id, "Prismatic Taper")).collect());
+    rig.live.give_failure_limit.set(0);
+    give_tapers(&mut rig, "Collector");
+    for (revision, id) in (10..14).enumerate() {
+        tick_until_asked(&mut rig, revision + 1, 1.0);
+        hear(&mut rig, DOES_NOT_WANT);
+        complete(&mut rig, i64::try_from(revision).unwrap() + 1, id, 0);
+    }
+    tick(&mut rig, 0.1);
+
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(vec![10, 11, 12, 13], gives(&rig));
+    assert!(give(&mut rig).status().contains("finished"));
+    assert!(give(&mut rig).status().contains("0 item(s)"));
+    assert!(give(&mut rig).status().contains("4 not taken"));
+}
+
+#[test]
+fn a_target_too_busy_for_a_gift_is_asked_again_after_a_pause() {
+    let mut rig = collector(vec![item(10, "Prismatic Taper")]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    // The line naming the busy character can come with the answer...
+    complete(&mut rig, 1, 10, 0);
+    hear(&mut rig, TOO_BUSY);
+    tick(&mut rig, 0.1);
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10], gives(&rig), "asked again without a pause");
+    tick_until_asked(&mut rig, 2, 1.5);
+    assert_eq!(vec![10, 10], gives(&rig));
+
+    // ...or just after it.
+    complete(&mut rig, 2, 10, 0);
+    tick(&mut rig, 0.1);
+    hear(&mut rig, TOO_BUSY);
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10, 10], gives(&rig), "asked again without a pause");
+    tick_until_asked(&mut rig, 3, 1.5);
+    assert_eq!(vec![10, 10, 10], gives(&rig));
+
+    rig.host.meta.owned_items.clear();
+    complete(&mut rig, 3, 10, 0);
+    tick(&mut rig, 0.1);
+    assert!(!give(&mut rig).is_running());
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 1 item(s). 2"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+}
+
+#[test]
+fn a_refusal_by_the_targets_own_answer_leaves_the_run_on_the_first_answer() {
+    let mut rig = collector(vec![
+        item(10, "Prismatic Taper"),
+        item(11, "Prismatic Taper"),
+    ]);
+    rig.live.give_busy_retry_limit.set(4);
+    rig.live.give_failure_limit.set(0);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    complete(&mut rig, 1, 10, REFUSED_BY_EMOTE);
+    tick(&mut rig, 0.1);
+
+    assert_eq!(vec![10, 11], gives(&rig));
+    give_eleven_and_finish(&mut rig);
+    assert!(give(&mut rig).status().contains("finished"));
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
+
+#[test]
+fn an_item_that_leaves_the_packs_while_the_give_waits_for_a_line_counts_as_given() {
+    let mut rig = collector(vec![
+        item(10, "Prismatic Taper"),
+        item(11, "Prismatic Taper"),
+    ]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+    // The item goes a frame after the answer.
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 10);
+    tick(&mut rig, 0.1);
+
+    assert_eq!(vec![10, 11], gives(&rig));
+    give_eleven_and_finish(&mut rig);
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 2 item(s). 0"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+    assert!(!give(&mut rig).status().contains("not taken"));
+}
+
+#[test]
+fn a_stack_that_grew_while_the_give_waited_is_not_counted_as_given() {
+    let mut rig = collector(vec![stack(10, "Prismatic Taper", 5)]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    // More of the same arrives in the stack; none of it went.
+    rig.host.meta.owned_items[0].stack_size = 6;
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+    assert!(give(&mut rig).is_running());
+
+    tick_until_asked(&mut rig, 2, 1.5);
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(vec![10], gives(&rig));
+    assert!(give(&mut rig).status().contains("0 item(s)"));
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
+
+/// Runs one give of item 10 that is answered without an error, hears
+/// `line` with it, and runs a second and a half on.
+fn answer_with(rig: &mut Rig, line: ChatLine) {
+    give_tapers(rig, "Collector");
+    tick(rig, 0.1);
+    complete(rig, 1, 10, 0);
+    give(rig).observe_chat_line(&line);
+    tick_until_asked(rig, 2, 1.5);
+}
+
+#[test]
+fn a_busy_line_that_is_not_a_system_line_is_not_heard() {
+    let mut rig = collector(vec![item(10, "Prismatic Taper")]);
+    answer_with(
+        &mut rig,
+        ChatLine {
+            kind: 0,
+            sender: "Prankster".to_owned(),
+            text: TOO_BUSY.to_owned(),
+            ..ChatLine::default()
+        },
+    );
+
+    // Not asked again: the item left the run as one the target did not take.
+    assert_eq!(vec![10], gives(&rig));
+    assert!(!give(&mut rig).is_running());
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
+
+#[test]
+fn a_busy_line_naming_another_character_is_not_heard() {
+    let mut rig = collector(vec![item(10, "Prismatic Taper")]);
+    answer_with(
+        &mut rig,
+        ChatLine {
+            kind: 4,
+            text: "Other Collector is too busy to accept gifts right now.".to_owned(),
+            ..ChatLine::default()
+        },
+    );
+
+    assert_eq!(vec![10], gives(&rig));
+    assert!(!give(&mut rig).is_running());
+    assert!(give(&mut rig).status().contains("1 not taken"));
+}
+
+#[test]
+fn a_stack_that_shrinks_while_the_give_waits_for_a_line_counts_as_given() {
+    let mut rig = collector(vec![
+        stack(10, "Prismatic Taper", 5),
+        item(11, "Prismatic Taper"),
+    ]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+    // The target's share of the stack goes a frame after the answer.
+    rig.host.meta.owned_items[0].stack_size = 4;
+    tick(&mut rig, 0.1);
+
+    assert_eq!(vec![10, 11], gives(&rig));
+    give_eleven_and_finish(&mut rig);
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 2 item(s). 0"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+    assert!(!give(&mut rig).status().contains("not taken"));
 }
