@@ -273,3 +273,66 @@ fn a_pet_device_refused_while_its_pet_is_out_is_asked_for_again_later() {
     world.ticks(&mut plugin, ticks_for(0.3));
     assert_eq!(2, world.requests::<calls::ItemsGive>().len());
 }
+
+// Not a port of a C# test: the plugin hands the give the system line that
+// names a non-player character too busy to take a gift, so the give asks
+// again after a pause rather than dropping the item.
+
+#[test]
+fn a_target_too_busy_for_a_gift_is_asked_again_once_the_line_says_so() {
+    use ac_plugin_abi::items::{InventoryCommandKind, InventoryCompletion, ItemState};
+    use ac_plugin_abi::navigation::NavigationSnapshot;
+    use ac_plugin_abi::world::{ObjectClass, Position, WorldObject};
+    use ac_plugin_abi::{ChatLine, Event};
+
+    let mut world = World::with_character("Barris");
+    let here = Position {
+        cell_id: 0x0001_0001,
+        is_outdoor: true,
+        ..Position::default()
+    };
+    world.set_reply::<calls::NavigationSnapshot>(&NavigationSnapshot {
+        is_available: true,
+        local_object_id: 1,
+        position: here.clone(),
+        ..NavigationSnapshot::default()
+    });
+    let collector = WorldObject {
+        object_id: 0x7000_0ABC,
+        name: "Collector".to_owned(),
+        object_class: ObjectClass::Npc,
+        position: Some(here),
+        ..WorldObject::default()
+    };
+    world.set_reply::<calls::WorldObjects>(&vec![collector.clone()]);
+    world.set_reply::<calls::WorldObject>(&Some(collector));
+    world.set_reply::<calls::ItemsOwned>(&vec![bare(0x8000_0010, "Golem Essence")]);
+    world.set_reply::<calls::ItemsGive>(&ItemResult::of(ItemStatus::Started));
+    let mut plugin = world.enable();
+    world.tick(&mut plugin);
+
+    world.command(&mut plugin, "ub", "give Golem Essence to Collector");
+    world.ticks(&mut plugin, ticks_for(0.3));
+    assert_eq!(1, world.requests::<calls::ItemsGive>().len());
+    // The answer carries no error and the item stays in the packs.
+    world.set_reply::<calls::ItemsState>(&ItemState {
+        is_available: true,
+        last_inventory_completion: InventoryCompletion {
+            revision: 1,
+            kind: InventoryCommandKind::Give,
+            source_id: 0x8000_0010,
+            weenie_error: 0,
+        },
+        ..ItemState::default()
+    });
+    world.send(
+        &mut plugin,
+        Event::ChatReceived(ChatLine {
+            kind: 4,
+            text: "Collector is too busy to accept gifts right now.".to_owned(),
+            ..ChatLine::default()
+        }),
+    );
+    world.ticks(&mut plugin, ticks_for(2.0));
+    assert_eq!(2, world.requests::<calls::ItemsGive>().len());
+}

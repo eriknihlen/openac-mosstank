@@ -1364,6 +1364,17 @@ impl Tank {
                         .observe_status_text(text);
                 });
             }
+            // The server says why a character it answered without an error
+            // did not take a give in a system line. Chat comes often, so
+            // the give hears it without a whole call around it.
+            Event::ChatReceived(line) => {
+                cx.ub
+                    .commands
+                    .tools()
+                    .give
+                    .borrow_mut()
+                    .observe_chat_line(line);
+            }
             // The vendor run hears the counter open, close and answer
             // (register VEND-2).
             Event::Vendor(vendor) => match vendor {

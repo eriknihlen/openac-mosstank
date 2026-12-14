@@ -7,6 +7,7 @@
 
 use std::collections::{HashSet, VecDeque};
 
+use ac_plugin_abi::ChatLine;
 use ac_plugin_abi::items::{InventoryCommandKind, InventoryItem};
 use ac_plugin_abi::world::{ItemProperties, ObjectClass, WorldObject};
 use mosstank_automation::locks::ActionLockKind;
@@ -50,6 +51,45 @@ pub const CANNOT_BE_GIVEN: u32 = 0x0426;
 /// The status-line notice the server sends just before refusing a pet
 /// device whose pet is out: that item can go once the pet is put away.
 const PET_IS_OUT: &str = "You must unsummon your pet before you can transfer this item!";
+
+/// The server's answer to a give a non-player character turned down with a
+/// refusal of its own: it looks the item over and hands it back.
+pub const REFUSED_BY_EMOTE: u32 = 0x04CD;
+
+/// The kind of a system line in chat.
+const SYSTEM_LINE: u32 = 4;
+
+/// What follows a non-player character's name in the system line the
+/// server sends when it has no use for an item. The give's answer that
+/// goes with it carries no error code.
+const DOES_NOT_WANT: &str = " doesn't know what to do with that.";
+
+/// What follows a non-player character's name in the system line the
+/// server sends when it is too busy for a gift; that give's answer carries
+/// no error code either.
+const TOO_BUSY: &str = " is too busy to accept gifts right now.";
+
+/// How long a give answered without an error, its item still in the packs
+/// as it was, waits for the line that says why. The server sends the line
+/// with the answer, but the client may hand it over a frame before or
+/// after the answer shows.
+const EXCUSE_WAIT_SECONDS: f64 = 1.0;
+
+/// The pause before a character too busy for a gift is asked again.
+const BUSY_PAUSE_SECONDS: f64 = 1.0;
+
+/// Why the target last turned an item down without an error code, as the
+/// server's system line said.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Excuse {
+    /// No line yet.
+    #[default]
+    None,
+    /// It has no use for the item.
+    DoesNotWant,
+    /// It is busy with something else.
+    Busy,
+}
 
 /// The words that call a run off.
 const STOP_WORDS: [&str; 4] = ["stop", "cancel", "quit", "abort"];
@@ -98,6 +138,18 @@ pub struct ProfileGiveController {
     refused: HashSet<u32>,
     /// The pet-is-out notice came while the last ask waited for its answer.
     heard_pet_is_out: bool,
+    /// The size of the stack asked for, when it was asked for.
+    waiting_stack: i32,
+    /// The line the server sent about the last ask, if any.
+    excuse: Excuse,
+    /// An item whose give was answered without an error but is still in
+    /// the packs as it was, and how long the run has waited for the line
+    /// that says why.
+    unexplained: Option<(u32, f64)>,
+    /// What is left of the pause before a busy target is asked again.
+    busy_pause: f64,
+    /// The items the target did not take this run.
+    not_taken: i32,
 }
 
 impl Default for ProfileGiveController {
@@ -134,6 +186,11 @@ impl ProfileGiveController {
             holds_locks: false,
             refused: HashSet::new(),
             heard_pet_is_out: false,
+            waiting_stack: 0,
+            excuse: Excuse::None,
+            unexplained: None,
+            busy_pause: 0.0,
+            not_taken: 0,
         }
     }
 
@@ -563,6 +620,17 @@ impl ProfileGiveController {
         if self.since_give < 1e9 {
             self.since_give += step;
         }
+        if let Some((_, waited)) = self.unexplained.as_mut() {
+            *waited += step;
+        }
+        // The pause before a busy target is asked again, counted from its
+        // answer.
+        if self.busy_pause > 0.0 {
+            self.busy_pause = (self.busy_pause - step).max(0.0);
+            if self.busy_pause > 0.0 {
+                return (true, false);
+            }
+        }
         // A pause between asks, counted from the last ask; zero is none.
         let settings = call.services.inventory_settings();
         if self.since_give < settings.give_delay_seconds.max(0.0) {
@@ -571,11 +639,13 @@ impl ProfileGiveController {
 
         if self.waiting_object_id != 0 {
             let completion = call.host.item_state().last_inventory_completion;
-            let still_owned = call
+            let current = call
                 .host
                 .owned_items_shared()
                 .iter()
-                .any(|item| item.object_id == self.waiting_object_id);
+                .find(|item| item.object_id == self.waiting_object_id)
+                .map(|item| item.stack_size);
+            let still_owned = current.is_some();
             let answered = completion.revision > self.completion_revision
                 && completion.kind == InventoryCommandKind::Give
                 && completion.source_id == self.waiting_object_id;
@@ -584,10 +654,21 @@ impl ProfileGiveController {
             }
             let asked = self.waiting_object_id;
             self.waiting_object_id = 0;
-            let succeeded = completion.revision != 0 && completion.weenie_error == 0;
-            if !still_owned || succeeded {
+            // The client takes a given item out of the packs, or shrinks its
+            // stack, as it reads the answer, never after: an answer without
+            // an error whose item is still there as it was took nothing.
+            let took_part = current.is_some_and(|size| size != self.waiting_stack);
+            if !still_owned || (completion.weenie_error == 0 && took_part) {
                 self.pending.pop_front();
                 self.given += 1;
+            } else if completion.weenie_error == 0 {
+                // The line that says why comes with the answer, a frame
+                // either side of it.
+                self.unexplained = Some((asked, 0.0));
+            } else if completion.weenie_error == REFUSED_BY_EMOTE {
+                // The target turned the item down with an answer of its own:
+                // it will do so however often it is asked.
+                self.not_taken(call, asked);
             } else if answered && completion.weenie_error == CANNOT_BE_GIVEN {
                 // The server won't let this item go, however often it is
                 // asked: it leaves the queue without counting as given or
@@ -605,12 +686,40 @@ impl ProfileGiveController {
             // of the queue, to be asked for again.
         }
 
+        if let Some((asked, waited)) = self.unexplained {
+            match self.excuse {
+                // A busy target is asked again after a pause, on the same
+                // count of asks as any other retry.
+                Excuse::Busy => {
+                    self.unexplained = None;
+                    self.busy_pause = BUSY_PAUSE_SECONDS;
+                    self.status = format!("{} is busy; asking again\u{2026}", self.target_name);
+                    return (true, false);
+                }
+                Excuse::None if waited < EXCUSE_WAIT_SECONDS => return (true, false),
+                // One with no use for the item, or one that said nothing,
+                // did not take it: asking again would only be turned down
+                // again.
+                Excuse::DoesNotWant | Excuse::None => {
+                    self.unexplained = None;
+                    self.not_taken(call, asked);
+                }
+            }
+        }
+
         self.count_items_that_left(call);
         if self.pending.is_empty() {
-            let status = format!(
-                "Item giver finished: {} item(s) given to {}.",
-                self.given, self.target_name
-            );
+            let status = if self.not_taken > 0 {
+                format!(
+                    "Item giver finished: {} item(s) given to {}; {} not taken.",
+                    self.given, self.target_name, self.not_taken
+                )
+            } else {
+                format!(
+                    "Item giver finished: {} item(s) given to {}.",
+                    self.given, self.target_name
+                )
+            };
             self.stop(&status);
             return (false, false);
         }
@@ -655,7 +764,14 @@ impl ProfileGiveController {
         self.give_calls += 1;
 
         let baseline = call.host.item_state().last_inventory_completion.revision;
+        self.waiting_stack = call
+            .host
+            .owned_items_shared()
+            .iter()
+            .find(|item| item.object_id == next.object_id)
+            .map_or(0, |item| item.stack_size);
         self.heard_pet_is_out = false;
+        self.excuse = Excuse::None;
         let result = call
             .host
             .give_item(next.object_id, self.target_object_id, next.amount);
@@ -689,6 +805,43 @@ impl ProfileGiveController {
         }
     }
 
+    /// Drops an item the target did not take from this run: not given, and
+    /// not a failure, so a target that wants none of the items ends the run
+    /// only when the queue runs dry.
+    fn not_taken(&mut self, call: &mut UbCall<'_>, asked: u32) {
+        self.pending.retain(|give| give.object_id != asked);
+        self.not_taken += 1;
+        let item = call
+            .host
+            .owned_items_shared()
+            .iter()
+            .find(|item| item.object_id == asked)
+            .map_or_else(|| format!("item 0x{asked:08X}"), name_with_material);
+        self.status = format!("{} did not take {item}.", self.target_name);
+        call.write_ub_tool_debug(tools::INVENTORY_MANAGER, &self.status);
+    }
+
+    /// A chat line the client heard. The server names a target that has no
+    /// use for an item, or is too busy for a gift, in a system line that
+    /// comes with its answer to the give; it is kept only while an ask
+    /// waits for its answer or for that line.
+    pub fn observe_chat_line(&mut self, line: &ChatLine) {
+        if line.kind != SYSTEM_LINE
+            || (self.waiting_object_id == 0 && self.unexplained.is_none())
+            || self.target_name.is_empty()
+        {
+            return;
+        }
+        let Some(rest) = line.text.trim().strip_prefix(self.target_name.as_str()) else {
+            return;
+        };
+        if rest == DOES_NOT_WANT {
+            self.excuse = Excuse::DoesNotWant;
+        } else if rest == TOO_BUSY {
+            self.excuse = Excuse::Busy;
+        }
+    }
+
     /// A status-line notice the client heard. The server sends the
     /// pet-is-out notice just before its refusal of the give, so it is kept
     /// only while an ask waits for its answer.
@@ -704,6 +857,9 @@ impl ProfileGiveController {
         self.pending.clear();
         self.refused.clear();
         self.heard_pet_is_out = false;
+        self.excuse = Excuse::None;
+        self.unexplained = None;
+        self.busy_pause = 0.0;
         self.target_object_id = 0;
         self.waiting_object_id = 0;
         self.current_object_id = 0;
@@ -727,6 +883,10 @@ impl ProfileGiveController {
         self.attempts = 0;
         self.given = 0;
         self.failed = 0;
+        self.not_taken = 0;
+        self.excuse = Excuse::None;
+        self.unexplained = None;
+        self.busy_pause = 0.0;
         self.since_give = f64::MAX;
         self.run_seconds = 0.0;
         self.since_progress = 0.0;
@@ -819,6 +979,9 @@ impl ProfileGiveController {
         self.target_object_id = 0;
         self.waiting_object_id = 0;
         self.heard_pet_is_out = false;
+        self.excuse = Excuse::None;
+        self.unexplained = None;
+        self.busy_pause = 0.0;
         self.completion_revision = 0;
         self.since_give = f64::MAX;
         self.attempts = 0;
