@@ -93,6 +93,15 @@ const CHECKPOINT_RETRY_SECONDS: f64 = 15.0;
 const FOLLOW_BREADCRUMB_SPACING_METERS: f64 = 0.096;
 const FOLLOW_PATH_CAPTURE_RANGE_METERS: f64 = 240.0;
 const FOLLOW_PATH_ARRIVAL_METERS: f64 = 2.4;
+/// With every walk of a follow on the client, how far the followed target
+/// moves from where the client's walk is headed before the walk is asked
+/// for again.
+const FOLLOW_REPLAN_METERS: f64 = 5.0;
+/// The least time between two walks a follow asks the client for, seconds.
+const FOLLOW_REPLAN_SECONDS: f64 = 2.0;
+/// How long after a walk the client could not make a follow asks for none,
+/// seconds.
+const FOLLOW_RETRY_SECONDS: f64 = 10.0;
 const DOOR_ACTION_TIMEOUT_SECONDS: f64 = 5.0;
 const LOCKPICK_PUBLIC_FLAG: u32 = 0x0002_0000;
 const LOCKPICK_SKILL_ID: u32 = 23;
@@ -228,6 +237,18 @@ struct SentChat {
     given_up: bool,
 }
 
+/// The walk a follow asked the client for.
+#[derive(Debug, Clone)]
+struct FollowWalk {
+    /// Where the target stood when the walk was asked for.
+    goal: Position,
+    /// The mover's clock at that moment.
+    asked_at: f64,
+    /// How many points the target has added to its trail since: the trail
+    /// ends with the goal and these.
+    crumbs_after_goal: usize,
+}
+
 /// The route follower.
 pub struct NavigationController {
     index: i32,
@@ -307,6 +328,15 @@ pub struct NavigationController {
     client_hand_off_index: i32,
     client_stall_posted: bool,
     client_leg_paused: bool,
+    /// The client's walk under way is a follow's; none for a route's leg.
+    follow_walk: Option<FollowWalk>,
+    /// When a follow may ask the client for a walk again, on the mover's
+    /// clock.
+    follow_next_ask: f64,
+    /// The client held the follow's last ask for another owner (the
+    /// player's own walk, or another plugin's): nothing is steered until
+    /// it is asked again.
+    follow_held: bool,
     /// The jump's own re-face stamp; it cannot share the mover's, which is
     /// cleared every time the mover stops.
     jump_face_heading_stamp: f64,
@@ -338,6 +368,22 @@ impl Default for NavigationController {
 
 fn f1(value: f64) -> String {
     format_f64(value, "0.0").expect("a supported format")
+}
+
+fn follow_walk_status(target: &NavigationObject, distance: f64) -> String {
+    format!(
+        "Following {}: {}m, walked by the client",
+        target.name,
+        f1(distance)
+    )
+}
+
+fn follow_held_status(target: &NavigationObject, distance: f64) -> String {
+    format!(
+        "Following {}: {}m, waiting: another plugin or the player is driving the character.",
+        target.name,
+        f1(distance)
+    )
 }
 
 fn bounded_minimum_distance(settings: &NavigationSettings) -> f64 {
@@ -469,6 +515,9 @@ impl NavigationController {
             client_hand_off_index: -1,
             client_stall_posted: false,
             client_leg_paused: false,
+            follow_walk: None,
+            follow_next_ask: 0.0,
+            follow_held: false,
             jump_face_heading_stamp: NO_FACE_HEADING_STAMP,
             voice: RouteVoice {
                 status: "Navigation disabled.".to_owned(),
@@ -836,6 +885,8 @@ impl NavigationController {
         self.stop_for_lost_turn_with(automation);
         self.mover.clear_face_heading_stamp();
         self.client_leg_paused = false;
+        self.follow_next_ask = 0.0;
+        self.follow_held = false;
         self.client_hand_off_index = -1;
         self.client_stall_posted = false;
         self.reset_once_per_run_warnings();
@@ -858,6 +909,8 @@ impl NavigationController {
         self.mover.stop_for_lost_turn(automation);
         self.mover.clear_face_heading_stamp();
         self.client_leg_paused = false;
+        self.follow_next_ask = 0.0;
+        self.follow_held = false;
         self.client_hand_off_index = -1;
         self.client_stall_posted = false;
         self.checkpoint_elapsed = 0.0;
@@ -938,6 +991,13 @@ impl NavigationController {
 
     fn stop_for_lost_turn_with(&mut self, automation: &mut dyn NavigationAutomation) {
         self.stop_client_walk(automation);
+        // A wait on a walk held for another owner starts afresh, as the
+        // corpse walk's does: the walk is asked for again on the next
+        // turn. The hold itself stays, so nothing is steered before that
+        // ask, as a held ask's own decline is one way the turn is lost.
+        if self.follow_held {
+            self.follow_next_ask = 0.0;
+        }
         self.stop_route_jump_move(automation);
         self.mover.stop_for_lost_turn(automation);
     }
@@ -947,6 +1007,8 @@ impl NavigationController {
     pub fn client_pathing_changed(&mut self, turn: &mut RouteTurn<'_>) {
         self.stop_client_walk(turn.automation);
         self.client_leg_paused = false;
+        self.follow_next_ask = 0.0;
+        self.follow_held = false;
         self.client_hand_off_index = -1;
         self.client_stall_posted = false;
     }
@@ -967,6 +1029,7 @@ impl NavigationController {
                 self.recall_lost_position = true;
             }
             self.stop_movement(automation);
+            self.follow_held = false;
             self.voice.status = if settings.enabled {
                 "Waiting for the world."
             } else {
@@ -977,6 +1040,7 @@ impl NavigationController {
         }
         if snapshot.is_portal_space {
             self.stop_movement(automation);
+            self.follow_held = false;
             match self.active_action.map(|action| action.kind) {
                 Some(RouteWaypointType::Portal | RouteWaypointType::PortalByName) => {
                     self.saw_portal_space = true;
@@ -1004,6 +1068,8 @@ impl NavigationController {
         if settings.mode == RouteMode::Target {
             return self.tick_follow(automation, settings, creep, &snapshot);
         }
+        // A route never waits on a follow's held walk.
+        self.follow_held = false;
         if self.once_complete || settings.waypoints.is_empty() {
             self.stop_movement(automation);
             self.voice.status = if self.once_complete {
@@ -1114,7 +1180,7 @@ impl NavigationController {
             automation.navigation_object(settings.follow_target_object_id)
         };
         let Some(target) = target else {
-            self.stop_movement(automation);
+            self.let_go_of_follow(automation);
             "Follow target unavailable.".clone_into(&mut self.voice.status);
             return false;
         };
@@ -1122,7 +1188,7 @@ impl NavigationController {
             .position
             .horizontal_distance_metres(&target.position);
         if distance > bounded_maximum_distance(settings) {
-            self.stop_movement(automation);
+            self.let_go_of_follow(automation);
             self.voice.status = format!(
                 "Follow target is outside NavFarStopRange ({}m).",
                 f1(distance)
@@ -1130,21 +1196,215 @@ impl NavigationController {
             return false;
         }
         if distance <= bounded_minimum_distance(settings) {
-            self.stop_movement(automation);
+            self.let_go_of_follow(automation);
+            self.client_stall_posted = false;
             self.voice.status = format!("Following {}: holding {}m.", target.name, f1(distance));
             return false;
         }
         let destination =
             self.capture_follow_destination(settings, &snapshot.position, &target.position);
         let destination_distance = snapshot.position.horizontal_distance_metres(&destination);
+        if self.client_walking {
+            return self.watch_follow_walk(automation, settings, &target, distance);
+        }
+        if self.follow_held {
+            if self.mover.now() >= self.follow_next_ask {
+                return self.ask_follow_walk(automation, settings, &target, distance);
+            }
+            // Another owner's walk has the client: nothing is steered
+            // against it, and the pass goes on to the other rules.
+            self.mover.stop_movement(automation);
+            self.voice.status = follow_held_status(&target, distance);
+            return false;
+        }
+        if settings.client_pathing == ClientPathing::Always {
+            if self.mover.now() >= self.follow_next_ask {
+                return self.ask_follow_walk(automation, settings, &target, distance);
+            }
+            // Nothing is steered with every walk on the client: the follow
+            // stands until it may ask again.
+            self.mover.stop_movement(automation);
+            self.voice.status = format!(
+                "Following {}: {}m, waiting to ask the client for a walk.",
+                target.name,
+                f1(distance)
+            );
+            return false;
+        }
         self.voice.status = format!("Following {}: {}m.", target.name, f1(distance));
-        self.steer(
+        let claimed = self.steer(
             automation,
             creep,
             &snapshot.position,
             &destination,
             destination_distance,
-        )
+        );
+        if settings.client_pathing != ClientPathing::WhenStuck || !self.mover.is_stuck() {
+            return claimed;
+        }
+        self.mover.reset_stuck_clock();
+        if self.mover.now() < self.follow_next_ask {
+            return claimed;
+        }
+        self.ask_follow_walk(automation, settings, &target, distance)
+    }
+
+    /// Asks the client to walk to where the followed target stands now; a
+    /// walk of the follow's own already under way is replaced. The movement
+    /// keys are let go first, so none is held into the client's walk.
+    ///
+    /// A walk the client holds for another owner (the player's own walk, or
+    /// another plugin's) says nothing of the way to the target: nothing is
+    /// said in chat, nothing is steered, and the walk is asked for again
+    /// after the mover's stuck time.
+    #[allow(clippy::cast_possible_truncation)]
+    fn ask_follow_walk(
+        &mut self,
+        automation: &mut dyn NavigationAutomation,
+        settings: &NavigationSettings,
+        target: &NavigationObject,
+        distance: f64,
+    ) -> bool {
+        self.mover.stop_movement(automation);
+        let asked = automation.go_to_place(
+            target.position.clone(),
+            bounded_minimum_distance(settings) as f32,
+        );
+        self.follow_held = asked == NavigationStatus::Held;
+        if self.follow_held {
+            self.stop_client_walk(automation);
+            self.follow_next_ask = self.mover.now() + STUCK_SECONDS;
+            self.voice.status = follow_held_status(target, distance);
+            return false;
+        }
+        if asked != NavigationStatus::Accepted {
+            let why = match asked {
+                NavigationStatus::Unavailable => "this client cannot path",
+                _ => "the client refused the walk",
+            };
+            self.stop_client_walk(automation);
+            return self.follow_walk_failed(automation, settings, target, why);
+        }
+        let now = self.mover.now();
+        self.client_walking = true;
+        self.client_walk_sequence = automation.go_to_report().sequence;
+        self.follow_walk = Some(FollowWalk {
+            goal: target.position.clone(),
+            asked_at: now,
+            crumbs_after_goal: 0,
+        });
+        self.follow_next_ask = now + FOLLOW_REPLAN_SECONDS;
+        self.voice.status = follow_walk_status(target, distance);
+        true
+    }
+
+    /// The client walks a follow: its report is watched. With every walk on
+    /// the client, the walk is asked for again once the target has moved on;
+    /// a walk asked for when stuck runs to its goal, and the follow then
+    /// steers again along the target's trail.
+    fn watch_follow_walk(
+        &mut self,
+        automation: &mut dyn NavigationAutomation,
+        settings: &NavigationSettings,
+        target: &NavigationObject,
+        distance: f64,
+    ) -> bool {
+        let Some(walk) = self.follow_walk.clone() else {
+            // A route's leg was under way when the mode became follow.
+            self.stop_client_walk(automation);
+            return true;
+        };
+        let report = automation.go_to_report();
+        if report.sequence != self.client_walk_sequence {
+            // A newer walk replaced the follow's: it is asked for again at
+            // once, and while the newer walk's owner has the client, that
+            // ask is held and waited out.
+            self.end_follow_walk(0.0);
+            return self.ask_follow_walk(automation, settings, target, distance);
+        }
+        match report.state {
+            GoToState::None | GoToState::Planning | GoToState::Walking | GoToState::Waiting => {
+                if settings.client_pathing == ClientPathing::Always
+                    && walk.goal.horizontal_distance_metres(&target.position)
+                        >= FOLLOW_REPLAN_METERS
+                    && self.mover.now() - walk.asked_at >= FOLLOW_REPLAN_SECONDS
+                {
+                    return self.ask_follow_walk(automation, settings, target, distance);
+                }
+                self.voice.status = follow_walk_status(target, distance);
+                true
+            }
+            GoToState::Arrived => {
+                self.client_walking = false;
+                self.follow_walk = None;
+                self.drop_trail_before_goal(walk.crumbs_after_goal);
+                true
+            }
+            // Portal space or leaving the world: no word on the way there.
+            GoToState::Lost => {
+                self.end_follow_walk(0.0);
+                true
+            }
+            // The player or another stop ended it: asked for again after
+            // the mover's stuck time, without a word, so a running target
+            // is not left behind.
+            GoToState::Stopped | GoToState::Interrupted => {
+                self.end_follow_walk(STUCK_SECONDS);
+                true
+            }
+            state => {
+                let reason = match &report.reason {
+                    Some(reason) if !casing::is_white_space_only(reason) => reason.clone(),
+                    _ => format!("{state:?}"),
+                };
+                self.follow_walk_failed(automation, settings, target, &reason)
+            }
+        }
+    }
+
+    /// Forgets a follow's client walk that has ended; none is asked for in
+    /// the next `retry_seconds`.
+    fn end_follow_walk(&mut self, retry_seconds: f64) {
+        self.client_walking = false;
+        self.follow_walk = None;
+        self.follow_next_ask = self.mover.now() + retry_seconds;
+    }
+
+    /// The client could not walk to the followed target. A target moves, so
+    /// the follow is not paused as a route is: it asks again after a while,
+    /// steering on meanwhile unless every walk is the client's. Said in chat
+    /// once until the target is caught up with.
+    fn follow_walk_failed(
+        &mut self,
+        automation: &mut dyn NavigationAutomation,
+        settings: &NavigationSettings,
+        target: &NavigationObject,
+        why: &str,
+    ) -> bool {
+        self.end_follow_walk(FOLLOW_RETRY_SECONDS);
+        self.voice.status = format!(
+            "Following {}: the client could not walk there ({why}).",
+            target.name
+        );
+        if !self.client_stall_posted {
+            self.client_stall_posted = true;
+            let line = format!("{} {}", client::CHAT_TAG, self.voice.status);
+            client::post(automation, &line);
+        }
+        settings.client_pathing != ClientPathing::Always
+    }
+
+    /// The client walked the character to the walk's goal, the place the
+    /// followed target stood at when the walk was asked for: the trail up to
+    /// there is behind it, and what the target left since (the last
+    /// `crumbs_after_goal` points) is still to walk, even where it loops back
+    /// near the goal.
+    fn drop_trail_before_goal(&mut self, crumbs_after_goal: usize) {
+        let keep = crumbs_after_goal + 1;
+        let len = self.follow_path.len();
+        if len > keep {
+            self.follow_path.drain(0..len - keep);
+        }
     }
 
     fn capture_follow_destination(
@@ -1161,6 +1421,9 @@ impl NavigationController {
             last.horizontal_distance_metres(target) >= FOLLOW_BREADCRUMB_SPACING_METERS
         }) {
             self.follow_path.push(target.clone());
+            if let Some(walk) = self.follow_walk.as_mut() {
+                walk.crumbs_after_goal += 1;
+            }
         }
         for index in (1..self.follow_path.len()).rev() {
             if distance_to_segment_meters(
@@ -1583,6 +1846,10 @@ impl NavigationController {
         index: usize,
         distance: f64,
     ) -> bool {
+        if self.follow_walk.is_some() {
+            // A follow's walk was under way when the mode became a route.
+            self.stop_client_walk(automation);
+        }
         if self.client_walking {
             return self.watch_client_walk(automation, settings, distance);
         }
@@ -1735,6 +2002,7 @@ impl NavigationController {
             return;
         }
         self.client_walking = false;
+        self.follow_walk = None;
         let report = automation.go_to_report();
         if report.sequence == self.client_walk_sequence
             && matches!(
@@ -2669,6 +2937,14 @@ impl NavigationController {
         self.recall_lost_position = false;
         self.recall_teleported = false;
         self.jump_face_heading_stamp = NO_FACE_HEADING_STAMP;
+    }
+
+    /// The follow lets go of the target (reached, gone or out of range):
+    /// the walking stops and a wait on a walk held for another owner is
+    /// forgotten.
+    fn let_go_of_follow(&mut self, automation: &mut dyn NavigationAutomation) {
+        self.stop_movement(automation);
+        self.follow_held = false;
     }
 
     fn stop_movement(&mut self, automation: &mut dyn NavigationAutomation) {
