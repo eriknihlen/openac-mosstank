@@ -799,3 +799,58 @@ fn a_held_follow_walk_is_asked_for_again_at_once_after_the_turn_is_lost() {
     assert_eq!(rig.automation.intents.len(), intents_when_held);
     assert!(rig.automation.posted_system_messages.is_empty());
 }
+
+/// A When stuck follow whose stuck walk the client held for another owner.
+fn held_follow() -> Rig {
+    let mut rig = leader_twelve_metres_north(ClientPathing::WhenStuck);
+    rig.automation.go_to_answer = NavigationStatus::Held;
+    assert!(rig.claim(true));
+    rig.step_frames(3.3);
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+    rig
+}
+
+#[test]
+fn a_door_on_the_way_does_not_end_a_held_follows_wait() {
+    let mut rig = held_follow();
+    let intents_when_held = rig.automation.intents.len();
+
+    // A closed door 2.4 m ahead is opened while the other owner drives.
+    rig.settings.open_doors = true;
+    rig.automation
+        .world_objects
+        .push(door(55, "Door", position(0.0, 2.4 / 240.0), true));
+    assert!(rig.door(0.05, true));
+    rig.automation.world_objects[0].is_open = true;
+    assert!(!rig.door(0.05, true));
+
+    // The wait goes on: nothing is steered against the other owner's walk,
+    // and the walk is asked for again when the 3 s are up.
+    run_passes(&mut rig, 2.3);
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+    assert_eq!(rig.automation.intents.len(), intents_when_held);
+    run_passes(&mut rig, 0.8);
+    assert_eq!(rig.automation.go_to_requests.len(), 2);
+}
+
+#[test]
+fn portal_space_ends_a_held_follows_wait() {
+    let mut rig = held_follow();
+
+    rig.automation.navigation_snapshot.is_portal_space = true;
+    assert!(!rig.claim(true));
+    rig.automation.navigation_snapshot.is_portal_space = false;
+    rig.automation.go_to_answer = NavigationStatus::Accepted;
+    let intents_after_portal = rig.automation.intents.len();
+
+    // Out of portal space the follow steers again and asks nothing of the
+    // client until it is stuck.
+    leader_at(&mut rig, 0.0, 25.0);
+    for _ in 0..40 {
+        rig.automation.navigation_snapshot.position.north_south += 0.1 / 240.0;
+        rig.step_frames(0.1);
+        let _ = rig.claim(true);
+    }
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+    assert!(rig.automation.intents.len() > intents_after_portal);
+}

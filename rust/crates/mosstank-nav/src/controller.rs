@@ -1029,6 +1029,7 @@ impl NavigationController {
                 self.recall_lost_position = true;
             }
             self.stop_movement(automation);
+            self.follow_held = false;
             self.voice.status = if settings.enabled {
                 "Waiting for the world."
             } else {
@@ -1039,6 +1040,7 @@ impl NavigationController {
         }
         if snapshot.is_portal_space {
             self.stop_movement(automation);
+            self.follow_held = false;
             match self.active_action.map(|action| action.kind) {
                 Some(RouteWaypointType::Portal | RouteWaypointType::PortalByName) => {
                     self.saw_portal_space = true;
@@ -1178,7 +1180,7 @@ impl NavigationController {
             automation.navigation_object(settings.follow_target_object_id)
         };
         let Some(target) = target else {
-            self.stop_movement(automation);
+            self.let_go_of_follow(automation);
             "Follow target unavailable.".clone_into(&mut self.voice.status);
             return false;
         };
@@ -1186,7 +1188,7 @@ impl NavigationController {
             .position
             .horizontal_distance_metres(&target.position);
         if distance > bounded_maximum_distance(settings) {
-            self.stop_movement(automation);
+            self.let_go_of_follow(automation);
             self.voice.status = format!(
                 "Follow target is outside NavFarStopRange ({}m).",
                 f1(distance)
@@ -1194,7 +1196,7 @@ impl NavigationController {
             return false;
         }
         if distance <= bounded_minimum_distance(settings) {
-            self.stop_movement(automation);
+            self.let_go_of_follow(automation);
             self.client_stall_posted = false;
             self.voice.status = format!("Following {}: holding {}m.", target.name, f1(distance));
             return false;
@@ -2937,6 +2939,14 @@ impl NavigationController {
         self.jump_face_heading_stamp = NO_FACE_HEADING_STAMP;
     }
 
+    /// The follow lets go of the target (reached, gone or out of range):
+    /// the walking stops and a wait on a walk held for another owner is
+    /// forgotten.
+    fn let_go_of_follow(&mut self, automation: &mut dyn NavigationAutomation) {
+        self.stop_movement(automation);
+        self.follow_held = false;
+    }
+
     fn stop_movement(&mut self, automation: &mut dyn NavigationAutomation) {
         self.stop_route_jump_move(automation);
         self.stop_walking(automation);
@@ -2945,7 +2955,6 @@ impl NavigationController {
     /// Stops the walk, the client's and the mover's, and nothing else.
     fn stop_walking(&mut self, automation: &mut dyn NavigationAutomation) {
         self.stop_client_walk(automation);
-        self.follow_held = false;
         self.mover.stop_movement(automation);
     }
 }
