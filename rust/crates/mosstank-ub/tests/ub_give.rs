@@ -1451,3 +1451,29 @@ fn a_busy_line_naming_another_character_is_not_heard() {
     assert!(!give(&mut rig).is_running());
     assert!(give(&mut rig).status().contains("1 not taken"));
 }
+
+#[test]
+fn a_stack_that_shrinks_while_the_give_waits_for_a_line_counts_as_given() {
+    let mut rig = collector(vec![
+        stack(10, "Prismatic Taper", 5),
+        item(11, "Prismatic Taper"),
+    ]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+    // The target's share of the stack goes a frame after the answer.
+    rig.host.meta.owned_items[0].stack_size = 4;
+    tick(&mut rig, 0.1);
+
+    assert_eq!(vec![10, 11], gives(&rig));
+    give_eleven_and_finish(&mut rig);
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 2 item(s). 0"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+    assert!(!give(&mut rig).status().contains("not taken"));
+}

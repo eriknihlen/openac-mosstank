@@ -655,8 +655,10 @@ impl ProfileGiveController {
             let asked = self.waiting_object_id;
             self.waiting_object_id = 0;
             // The client takes a given item out of the packs, or shrinks its
-            // stack, as it reads the answer, never after: an answer without
-            // an error whose item is still there, no smaller, took nothing.
+            // stack, no later than it reads the answer, so an answer without
+            // an error whose item is still there, no smaller, most likely
+            // took nothing. The wait for the line below still looks at the
+            // packs on every pass, in case the item goes a frame later.
             if !still_owned || (completion.weenie_error == 0 && self.took_part(current)) {
                 self.pending.pop_front();
                 self.given += 1;
@@ -687,6 +689,9 @@ impl ProfileGiveController {
 
         if let Some((asked, _)) = self.unexplained {
             // An item that went after all, while the run waited, was given.
+            // One that goes only after the wait has ended stays counted as
+            // not taken: the server never sends a give's item away that
+            // long after its answer.
             let current = call
                 .host
                 .owned_items_shared()
