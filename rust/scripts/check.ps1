@@ -8,7 +8,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo test --workspace
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-cargo build --workspace --target wasm32-unknown-unknown --release
+# The MossTank Loot Editor is a desktop program, not part of the plugin.
+cargo build --workspace --exclude mosstank-loot-editor --target wasm32-unknown-unknown --release
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 cargo run -q -p xtask -- wasm-imports
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
