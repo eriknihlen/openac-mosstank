@@ -783,8 +783,8 @@ fn the_item_giver_splits_a_line_with_an_accented_profile_name() {
     ));
 }
 
-// Attuned items can't be handed to anyone but the Town Crier, who takes
-// every item in the game; bonded items go to anyone.
+// Attuned items can't be handed to another player, but any non-player
+// character can be given them; bonded items go to anyone.
 
 /// Gives an item an integer property, as its appraisal would.
 fn mark(rig: &mut Rig, object_id: u32, property: u32) {
@@ -867,8 +867,8 @@ fn a_profile_give_passes_over_attuned_items_but_gives_bonded_ones() {
 }
 
 #[test]
-fn the_town_crier_takes_attuned_items() {
-    let mut rig = nearby("Town Crier", 1.0);
+fn a_non_player_character_is_given_attuned_and_bonded_items() {
+    let mut rig = nearby("Collector", 1.0);
     rig.host.meta.objects[0].object_class = ObjectClass::Npc;
     owned(
         &mut rig,
@@ -880,14 +880,14 @@ fn the_town_crier_takes_attuned_items() {
         .loot_profiles
         .push(("Mule Items".to_owned(), trade_profile()));
 
-    assert!(by_profile(&mut rig, "Mule Items", "town crier", false));
+    assert!(by_profile(&mut rig, "Mule Items", "collector", false));
     assert_eq!(vec![10, 11], queued(&mut rig));
     assert!(by_name(
         &mut rig,
         "trade",
         GiveNameMatch::Partial,
         0,
-        "Town Crier",
+        "Collector",
         false
     ));
     assert_eq!(vec![10, 11], queued(&mut rig));
@@ -915,7 +915,7 @@ fn a_player_named_town_crier_takes_no_attuned_item() {
 
 // An item the client never appraised carries no Attuned property, so the
 // server's refusal is what marks it: it leaves the run at once and later
-// gives this session pass over it, except to the Town Crier.
+// gives to players this session pass over it.
 
 /// Starts a name give of every "Prismatic Taper" to `target`.
 fn give_tapers(rig: &mut Rig, target: &str) {
@@ -1008,12 +1008,12 @@ fn a_later_give_passes_over_an_item_the_server_refused() {
 }
 
 #[test]
-fn the_town_crier_still_gets_an_item_the_server_refused() {
+fn a_non_player_character_still_gets_an_item_refused_for_a_player() {
     let mut rig = nearby("Mule", 1.0);
     rig.host
         .meta
         .objects
-        .push(standing("Town Crier", MULE + 1, 2.0 / 240.0, 0.0));
+        .push(standing("Collector", MULE + 1, 2.0 / 240.0, 0.0));
     rig.host.meta.objects[1].object_class = ObjectClass::Npc;
     owned(
         &mut rig,
@@ -1024,7 +1024,7 @@ fn the_town_crier_still_gets_an_item_the_server_refused() {
     assert!(!give(&mut rig).is_running());
 
     owned(&mut rig, vec![item(10, "Prismatic Taper")]);
-    give_tapers(&mut rig, "Town Crier");
+    give_tapers(&mut rig, "Collector");
     assert_eq!(vec![10], queued(&mut rig));
 }
 

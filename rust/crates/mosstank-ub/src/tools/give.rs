@@ -39,16 +39,12 @@ const PROFILE_GIVE_USAGE: &str = "/ub ig[p] <lootProfile> to <target>";
 /// Who a hand-over may go to.
 const TARGET_CLASSES: [ObjectClass; 2] = [ObjectClass::Player, ObjectClass::Npc];
 
-/// The one non-player character that takes every item in the game,
-/// attuned ones too.
-const TAKES_EVERYTHING: &str = "Town Crier";
-
 /// The integer property that marks an item attuned (Attuned).
 const ATTUNED: u32 = 114;
 
-/// The server's answer to a give of an item that can't be given away: one
-/// that is attuned or holds an attuned item, or a pet device whose pet is
-/// out. The client says "<name> can't be given".
+/// The server's answer to a give of an item that can't be given to another
+/// player: one that is attuned or holds an attuned item, or a pet device
+/// whose pet is out. The client says "<name> can't be given".
 pub const CANNOT_BE_GIVEN: u32 = 0x0426;
 
 /// The status-line notice the server sends just before refusing a pet
@@ -97,7 +93,8 @@ pub struct ProfileGiveController {
     /// The navigation and item-use locks are armed for the run.
     holds_locks: bool,
     /// The items the server refused as ones that can't be given away, kept
-    /// for the session so a later give passes over them without asking.
+    /// for the session so a later give to a player passes over them without
+    /// asking.
     refused: HashSet<u32>,
     /// The pet-is-out notice came while the last ask waited for its answer.
     heard_pet_is_out: bool,
@@ -322,15 +319,15 @@ impl ProfileGiveController {
         };
         call.say_profile_loaded(tools::INVENTORY_MANAGER, &key);
 
-        let takes_everything = takes_everything(&target);
+        let takes_attuned = takes_attuned(&target);
         let owned = call.host.owned_items_shared();
         self.pending.clear();
         for item in givable(&owned) {
-            if !takes_everything && self.refused.contains(&item.object_id) {
+            if !takes_attuned && self.refused.contains(&item.object_id) {
                 continue;
             }
             let properties = call.host.properties(item.object_id).unwrap_or_default();
-            if !takes_everything && is_attuned(&properties) {
+            if !takes_attuned && is_attuned(&properties) {
                 continue;
             }
             if matches_give_profile(call, item, &properties, &rules) {
@@ -399,7 +396,7 @@ impl ProfileGiveController {
             return false;
         };
 
-        let takes_everything = takes_everything(&target);
+        let takes_attuned = takes_attuned(&target);
         let mut remaining = if count > 0 { count } else { i32::MAX };
         let owned = call.host.owned_items_shared();
         let mut queued = VecDeque::new();
@@ -428,7 +425,7 @@ impl ProfileGiveController {
             // against the count, so the count goes to items that can go: one
             // the client knows is attuned, or one the server already refused
             // this session.
-            if !takes_everything
+            if !takes_attuned
                 && (self.refused.contains(&item.object_id)
                     || call
                         .host
@@ -595,9 +592,9 @@ impl ProfileGiveController {
                 // The server won't let this item go, however often it is
                 // asked: it leaves the queue without counting as given or
                 // as a failure, and the next item is asked for at once on a
-                // fresh count of asks. Later gives this session pass over
-                // it, unless it is a pet device refused only while its pet
-                // is out.
+                // fresh count of asks. Later gives to players this session
+                // pass over it, unless it is a pet device refused only while
+                // its pet is out.
                 if !self.heard_pet_is_out {
                     self.refused.insert(asked);
                 }
@@ -851,16 +848,16 @@ fn givable(owned: &[InventoryItem]) -> Vec<&InventoryItem> {
     items
 }
 
-/// Whether the target takes every item, attuned ones too: only
-/// the Town Crier does.
-fn takes_everything(target: &WorldObject) -> bool {
+/// Whether attuned items can go to the target: to any non-player character
+/// (a quest hand-in is often attuned), never to another player. Which items
+/// a given character wants is the server's to say.
+fn takes_attuned(target: &WorldObject) -> bool {
     target.object_class == ObjectClass::Npc
-        && ordinal::equals_ignore_case(target.name.trim(), TAKES_EVERYTHING)
 }
 
-/// Whether an item is attuned, which no one but the Town Crier takes (a
-/// bonded item can still be given). Only what the client knows of the item
-/// counts: one never appraised may not carry the property yet.
+/// Whether an item is attuned, which no other player can be given (a bonded
+/// item can be). Only what the client knows of the item counts: one never
+/// appraised may not carry the property yet.
 fn is_attuned(properties: &ItemProperties) -> bool {
     properties.int(ATTUNED).is_some_and(|value| value > 0)
 }
