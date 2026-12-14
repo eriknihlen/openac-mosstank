@@ -671,3 +671,131 @@ fn the_movement_keys_are_let_go_before_a_follow_walk_is_asked_for() {
     assert_eq!(rig.automation.go_to_requests.len(), 1);
     assert!(rig.automation.clear_count > clears_while_steering);
 }
+
+#[test]
+fn a_held_follow_walk_is_forgotten_when_the_follow_lets_go() {
+    for way_out in ["reached", "gone", "out of range", "route"] {
+        let mut rig = leader_twelve_metres_north(ClientPathing::WhenStuck);
+        rig.settings.maximum_distance_meters = 50.0;
+        rig.automation.go_to_answer = NavigationStatus::Held;
+        assert!(rig.claim(true));
+        rig.step_frames(3.3);
+        assert_eq!(rig.automation.go_to_requests.len(), 1, "{way_out}");
+
+        match way_out {
+            "reached" => leader_at(&mut rig, 0.0, 1.0),
+            "gone" => {
+                rig.automation.objects.remove(&7);
+            }
+            "out of range" => leader_at(&mut rig, 0.0, 100.0),
+            _ => {
+                rig.settings.mode = RouteMode::Circular;
+                rig.settings.waypoints = vec![waypoint(
+                    RouteWaypointType::Point,
+                    position(0.0, 30.0 / 240.0),
+                )];
+            }
+        }
+        let _ = rig.claim(true);
+        rig.settings.mode = RouteMode::Target;
+        rig.settings.waypoints = Vec::new();
+        rig.automation.go_to_answer = NavigationStatus::Accepted;
+        let intents_before = rig.automation.intents.len();
+
+        // The leader walks off over open ground and the character keeps up:
+        // nothing is stuck, so nothing is asked of the client.
+        leader_at(&mut rig, 0.0, 25.0);
+        for _ in 0..40 {
+            rig.automation.navigation_snapshot.position.north_south += 0.1 / 240.0;
+            rig.step_frames(0.1);
+            let _ = rig.claim(true);
+        }
+        assert_eq!(rig.automation.go_to_requests.len(), 1, "{way_out}");
+        assert!(
+            rig.automation.intents[intents_before..]
+                .iter()
+                .any(|intent| intent.forward),
+            "{way_out}"
+        );
+    }
+}
+
+#[test]
+fn a_follow_keeps_the_trail_left_after_the_clients_goal_when_the_target_loops_back() {
+    let mut rig = Rig::new(
+        FakeAutomation::at(snapshot(position_facing(0.0, 0.0, 0.0))),
+        route(RouteMode::Target, 3.0, ClientPathing::WhenStuck, Vec::new()),
+    );
+    rig.settings.follow_target_object_id = 7;
+    rig.settings.follow_around_corners = true;
+    leader_at(&mut rig, 0.0, 12.0);
+
+    assert!(rig.claim(true));
+    for east in 1..=6 {
+        leader_at(&mut rig, f64::from(east), 12.0);
+        rig.step_frames(0.25);
+    }
+    rig.step_frames(1.8);
+    assert_eq!(
+        rig.automation.go_to_requests,
+        [(position(6.0 / 240.0, 12.0 / 240.0), 3.0)]
+    );
+    let intents_at_hand_off = rig.automation.intents.len();
+
+    // While the client walks, the leader goes on east, north, west and
+    // back south to 1 m from the client's goal; the client's route passes
+    // the start of that trail.
+    for (east, north) in [
+        (7, 12),
+        (8, 12),
+        (9, 12),
+        (9, 13),
+        (9, 14),
+        (9, 15),
+        (9, 16),
+        (8, 16),
+        (7, 16),
+        (6, 16),
+        (6, 15),
+        (6, 14),
+        (6, 13),
+    ] {
+        leader_at(&mut rig, f64::from(east), f64::from(north));
+        rig.step_frames(0.1);
+    }
+    rig.automation.navigation_snapshot.position = position_facing(8.0 / 240.0, 10.5 / 240.0, 0.0);
+    rig.step_frames(0.1);
+    assert!(rig.controller.is_client_walking());
+
+    // The client stops 3 m short of its goal, facing north. The loop the
+    // leader walked is still ahead: the follow turns right, towards it,
+    // rather than straight north to where the loop came back.
+    rig.automation.navigation_snapshot.position = position_facing(6.0 / 240.0, 9.0 / 240.0, 0.0);
+    rig.automation.end_go_to(GoToState::Arrived, "arrived");
+    rig.step_frames(0.3);
+
+    assert!(!rig.controller.is_client_walking());
+    let after = &rig.automation.intents[intents_at_hand_off..];
+    assert!(after.iter().any(|intent| intent.turn_right), "{after:?}");
+    assert!(after.iter().all(|intent| !intent.turn_left), "{after:?}");
+}
+
+#[test]
+fn a_held_follow_walk_is_asked_for_again_at_once_after_the_turn_is_lost() {
+    let mut rig = leader_twelve_metres_north(ClientPathing::WhenStuck);
+    rig.automation.go_to_answer = NavigationStatus::Held;
+    assert!(rig.claim(true));
+    rig.step_frames(3.3);
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+    let intents_when_held = rig.automation.intents.len();
+
+    // The held ask's own decline loses the turn: the wait starts afresh,
+    // and nothing is steered against the other owner's walk meanwhile.
+    rig.stop_for_lost_turn();
+    assert!(!rig.claim(true));
+    assert_eq!(rig.automation.go_to_requests.len(), 2);
+    run_passes(&mut rig, 2.5);
+    assert_eq!(rig.automation.go_to_requests.len(), 2);
+    assert_eq!(rig.automation.intents.len(), intents_when_held);
+    assert!(rig.automation.posted_system_messages.is_empty());
+}

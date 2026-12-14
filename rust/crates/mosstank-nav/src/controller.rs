@@ -244,6 +244,9 @@ struct FollowWalk {
     goal: Position,
     /// The mover's clock at that moment.
     asked_at: f64,
+    /// How many points the target has added to its trail since: the trail
+    /// ends with the goal and these.
+    crumbs_after_goal: usize,
 }
 
 /// The route follower.
@@ -988,6 +991,13 @@ impl NavigationController {
 
     fn stop_for_lost_turn_with(&mut self, automation: &mut dyn NavigationAutomation) {
         self.stop_client_walk(automation);
+        // A wait on a walk held for another owner starts afresh, as the
+        // corpse walk's does: the walk is asked for again on the next
+        // turn. The hold itself stays, so nothing is steered before that
+        // ask, as a held ask's own decline is one way the turn is lost.
+        if self.follow_held {
+            self.follow_next_ask = 0.0;
+        }
         self.stop_route_jump_move(automation);
         self.mover.stop_for_lost_turn(automation);
     }
@@ -1056,6 +1066,8 @@ impl NavigationController {
         if settings.mode == RouteMode::Target {
             return self.tick_follow(automation, settings, creep, &snapshot);
         }
+        // A route never waits on a follow's held walk.
+        self.follow_held = false;
         if self.once_complete || settings.waypoints.is_empty() {
             self.stop_movement(automation);
             self.voice.status = if self.once_complete {
@@ -1277,6 +1289,7 @@ impl NavigationController {
         self.follow_walk = Some(FollowWalk {
             goal: target.position.clone(),
             asked_at: now,
+            crumbs_after_goal: 0,
         });
         self.follow_next_ask = now + FOLLOW_REPLAN_SECONDS;
         self.voice.status = follow_walk_status(target, distance);
@@ -1322,7 +1335,7 @@ impl NavigationController {
             GoToState::Arrived => {
                 self.client_walking = false;
                 self.follow_walk = None;
-                self.drop_trail_before(&walk.goal);
+                self.drop_trail_before_goal(walk.crumbs_after_goal);
                 true
             }
             // Portal space or leaving the world: no word on the way there.
@@ -1379,19 +1392,16 @@ impl NavigationController {
         settings.client_pathing != ClientPathing::Always
     }
 
-    /// The client walked the character to `goal`, a place the followed
-    /// target stood at: the trail up to there is behind it, and what the
-    /// target left since is still to walk.
-    fn drop_trail_before(&mut self, goal: &Position) {
-        let nearest = self
-            .follow_path
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(index, crumb)| (index, crumb.horizontal_distance_metres(goal)))
-            .min_by(|left, right| left.1.total_cmp(&right.1));
-        if let Some((index, _)) = nearest {
-            self.follow_path.drain(0..index);
+    /// The client walked the character to the walk's goal, the place the
+    /// followed target stood at when the walk was asked for: the trail up to
+    /// there is behind it, and what the target left since (the last
+    /// `crumbs_after_goal` points) is still to walk, even where it loops back
+    /// near the goal.
+    fn drop_trail_before_goal(&mut self, crumbs_after_goal: usize) {
+        let keep = crumbs_after_goal + 1;
+        let len = self.follow_path.len();
+        if len > keep {
+            self.follow_path.drain(0..len - keep);
         }
     }
 
@@ -1409,6 +1419,9 @@ impl NavigationController {
             last.horizontal_distance_metres(target) >= FOLLOW_BREADCRUMB_SPACING_METERS
         }) {
             self.follow_path.push(target.clone());
+            if let Some(walk) = self.follow_walk.as_mut() {
+                walk.crumbs_after_goal += 1;
+            }
         }
         for index in (1..self.follow_path.len()).rev() {
             if distance_to_segment_meters(
@@ -2932,6 +2945,7 @@ impl NavigationController {
     /// Stops the walk, the client's and the mover's, and nothing else.
     fn stop_walking(&mut self, automation: &mut dyn NavigationAutomation) {
         self.stop_client_walk(automation);
+        self.follow_held = false;
         self.mover.stop_movement(automation);
     }
 }
