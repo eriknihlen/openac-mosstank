@@ -93,8 +93,9 @@ const CHECKPOINT_RETRY_SECONDS: f64 = 15.0;
 const FOLLOW_BREADCRUMB_SPACING_METERS: f64 = 0.096;
 const FOLLOW_PATH_CAPTURE_RANGE_METERS: f64 = 240.0;
 const FOLLOW_PATH_ARRIVAL_METERS: f64 = 2.4;
-/// How far the followed target moves from where the client's walk is headed
-/// before the walk is asked for again.
+/// With every walk of a follow on the client, how far the followed target
+/// moves from where the client's walk is headed before the walk is asked
+/// for again.
 const FOLLOW_REPLAN_METERS: f64 = 5.0;
 /// The least time between two walks a follow asks the client for, seconds.
 const FOLLOW_REPLAN_SECONDS: f64 = 2.0;
@@ -329,6 +330,10 @@ pub struct NavigationController {
     /// When a follow may ask the client for a walk again, on the mover's
     /// clock.
     follow_next_ask: f64,
+    /// The client held the follow's last ask for another owner (the
+    /// player's own walk, or another plugin's): nothing is steered until
+    /// it is asked again.
+    follow_held: bool,
     /// The jump's own re-face stamp; it cannot share the mover's, which is
     /// cleared every time the mover stops.
     jump_face_heading_stamp: f64,
@@ -365,6 +370,14 @@ fn f1(value: f64) -> String {
 fn follow_walk_status(target: &NavigationObject, distance: f64) -> String {
     format!(
         "Following {}: {}m, walked by the client",
+        target.name,
+        f1(distance)
+    )
+}
+
+fn follow_held_status(target: &NavigationObject, distance: f64) -> String {
+    format!(
+        "Following {}: {}m, waiting: another plugin or the player is driving the character.",
         target.name,
         f1(distance)
     )
@@ -501,6 +514,7 @@ impl NavigationController {
             client_leg_paused: false,
             follow_walk: None,
             follow_next_ask: 0.0,
+            follow_held: false,
             jump_face_heading_stamp: NO_FACE_HEADING_STAMP,
             voice: RouteVoice {
                 status: "Navigation disabled.".to_owned(),
@@ -869,6 +883,7 @@ impl NavigationController {
         self.mover.clear_face_heading_stamp();
         self.client_leg_paused = false;
         self.follow_next_ask = 0.0;
+        self.follow_held = false;
         self.client_hand_off_index = -1;
         self.client_stall_posted = false;
         self.reset_once_per_run_warnings();
@@ -892,6 +907,7 @@ impl NavigationController {
         self.mover.clear_face_heading_stamp();
         self.client_leg_paused = false;
         self.follow_next_ask = 0.0;
+        self.follow_held = false;
         self.client_hand_off_index = -1;
         self.client_stall_posted = false;
         self.checkpoint_elapsed = 0.0;
@@ -982,6 +998,7 @@ impl NavigationController {
         self.stop_client_walk(turn.automation);
         self.client_leg_paused = false;
         self.follow_next_ask = 0.0;
+        self.follow_held = false;
         self.client_hand_off_index = -1;
         self.client_stall_posted = false;
     }
@@ -1176,6 +1193,16 @@ impl NavigationController {
         if self.client_walking {
             return self.watch_follow_walk(automation, settings, &target, distance);
         }
+        if self.follow_held {
+            if self.mover.now() >= self.follow_next_ask {
+                return self.ask_follow_walk(automation, settings, &target, distance);
+            }
+            // Another owner's walk has the client: nothing is steered
+            // against it, and the pass goes on to the other rules.
+            self.mover.stop_movement(automation);
+            self.voice.status = follow_held_status(&target, distance);
+            return false;
+        }
         if settings.client_pathing == ClientPathing::Always {
             if self.mover.now() >= self.follow_next_ask {
                 return self.ask_follow_walk(automation, settings, &target, distance);
@@ -1205,12 +1232,17 @@ impl NavigationController {
         if self.mover.now() < self.follow_next_ask {
             return claimed;
         }
-        self.mover.stop_movement(automation);
         self.ask_follow_walk(automation, settings, &target, distance)
     }
 
     /// Asks the client to walk to where the followed target stands now; a
-    /// walk of the follow's own already under way is replaced.
+    /// walk of the follow's own already under way is replaced. The movement
+    /// keys are let go first, so none is held into the client's walk.
+    ///
+    /// A walk the client holds for another owner (the player's own walk, or
+    /// another plugin's) says nothing of the way to the target: nothing is
+    /// said in chat, nothing is steered, and the walk is asked for again
+    /// after the mover's stuck time.
     #[allow(clippy::cast_possible_truncation)]
     fn ask_follow_walk(
         &mut self,
@@ -1219,14 +1251,21 @@ impl NavigationController {
         target: &NavigationObject,
         distance: f64,
     ) -> bool {
+        self.mover.stop_movement(automation);
         let asked = automation.go_to_place(
             target.position.clone(),
             bounded_minimum_distance(settings) as f32,
         );
+        self.follow_held = asked == NavigationStatus::Held;
+        if self.follow_held {
+            self.stop_client_walk(automation);
+            self.follow_next_ask = self.mover.now() + STUCK_SECONDS;
+            self.voice.status = follow_held_status(target, distance);
+            return false;
+        }
         if asked != NavigationStatus::Accepted {
             let why = match asked {
                 NavigationStatus::Unavailable => "this client cannot path",
-                NavigationStatus::Held => "another plugin or the player is driving the character",
                 _ => "the client refused the walk",
             };
             self.stop_client_walk(automation);
@@ -1244,8 +1283,10 @@ impl NavigationController {
         true
     }
 
-    /// The client walks a follow: its report is watched, and the walk is
-    /// asked for again once the target has moved on.
+    /// The client walks a follow: its report is watched. With every walk on
+    /// the client, the walk is asked for again once the target has moved on;
+    /// a walk asked for when stuck runs to its goal, and the follow then
+    /// steers again along the target's trail.
     fn watch_follow_walk(
         &mut self,
         automation: &mut dyn NavigationAutomation,
@@ -1260,13 +1301,17 @@ impl NavigationController {
         };
         let report = automation.go_to_report();
         if report.sequence != self.client_walk_sequence {
-            // Whoever asked for the newer walk has the character.
-            self.end_follow_walk(FOLLOW_RETRY_SECONDS);
-            return true;
+            // A newer walk replaced the follow's: it is asked for again at
+            // once, and while the newer walk's owner has the client, that
+            // ask is held and waited out.
+            self.end_follow_walk(0.0);
+            return self.ask_follow_walk(automation, settings, target, distance);
         }
         match report.state {
-            GoToState::Planning | GoToState::Walking | GoToState::Waiting => {
-                if walk.goal.horizontal_distance_metres(&target.position) >= FOLLOW_REPLAN_METERS
+            GoToState::None | GoToState::Planning | GoToState::Walking | GoToState::Waiting => {
+                if settings.client_pathing == ClientPathing::Always
+                    && walk.goal.horizontal_distance_metres(&target.position)
+                        >= FOLLOW_REPLAN_METERS
                     && self.mover.now() - walk.asked_at >= FOLLOW_REPLAN_SECONDS
                 {
                     return self.ask_follow_walk(automation, settings, target, distance);
@@ -1285,9 +1330,11 @@ impl NavigationController {
                 self.end_follow_walk(0.0);
                 true
             }
-            // The player or another stop ended it, on purpose.
+            // The player or another stop ended it: asked for again after
+            // the mover's stuck time, without a word, so a running target
+            // is not left behind.
             GoToState::Stopped | GoToState::Interrupted => {
-                self.end_follow_walk(FOLLOW_RETRY_SECONDS);
+                self.end_follow_walk(STUCK_SECONDS);
                 true
             }
             state => {

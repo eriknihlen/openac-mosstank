@@ -319,28 +319,49 @@ fn a_follow_walk_is_asked_for_again_once_the_target_has_moved_on() {
 }
 
 #[test]
-fn a_follow_steers_again_when_the_clients_walk_ends() {
-    let mut rig = leader_twelve_metres_north(ClientPathing::WhenStuck);
+fn a_follow_steers_on_from_the_clients_goal_along_the_trail_left_since() {
+    // A 3 m stop distance: the client's walk ends 3 m short of its goal,
+    // too far from the trail for the steering to find its place on it.
+    let mut rig = Rig::new(
+        FakeAutomation::at(snapshot(position_facing(0.0, 0.0, 0.0))),
+        route(RouteMode::Target, 3.0, ClientPathing::WhenStuck, Vec::new()),
+    );
+    rig.settings.follow_target_object_id = 7;
     rig.settings.follow_around_corners = true;
+    leader_at(&mut rig, 0.0, 12.0);
 
+    // The leader goes 6 m east while the character pushes into a wall on
+    // the way to where it stood; the stuck walk is handed to the client,
+    // to where the leader stands then.
     assert!(rig.claim(true));
-    rig.step_frames(3.3);
-    assert_eq!(rig.automation.go_to_requests.len(), 1);
+    for east in 1..=6 {
+        leader_at(&mut rig, f64::from(east), 12.0);
+        rig.step_frames(0.25);
+    }
+    rig.step_frames(1.8);
+    assert_eq!(
+        rig.automation.go_to_requests,
+        [(position(6.0 / 240.0, 12.0 / 240.0), 3.0)]
+    );
     let intents_at_hand_off = rig.automation.intents.len();
 
-    // The leader goes 4 m east while the character is walked to where it
-    // stood; what is left of its trail is ahead of the character.
-    leader_at(&mut rig, 4.0, 12.0);
-    rig.automation.navigation_snapshot.position = position_facing(0.0, 12.0 / 240.0, 90.0);
+    // The client stops 3 m short of that goal, facing north, and the
+    // leader has gone 4 m on north: the trail up to the goal is behind the
+    // character, so it walks straight on north, not back west to where the
+    // trail began.
+    rig.automation.navigation_snapshot.position = position_facing(6.0 / 240.0, 9.0 / 240.0, 0.0);
+    leader_at(&mut rig, 6.0, 16.0);
     rig.automation.end_go_to(GoToState::Arrived, "arrived");
-    rig.step_frames(0.2);
+    rig.step_frames(0.3);
 
     assert!(!rig.controller.is_client_walking());
     let after = &rig.automation.intents[intents_at_hand_off..];
+    assert!(after.iter().any(|intent| intent.forward), "{after:?}");
     assert!(
         after
             .iter()
-            .any(|intent| intent.forward && !intent.turn_left && !intent.turn_right)
+            .all(|intent| !intent.turn_left && !intent.turn_right),
+        "{after:?}"
     );
     assert!(rig.automation.posted_system_messages.is_empty());
 }
@@ -350,7 +371,7 @@ fn a_follow_the_client_cannot_walk_steers_on_and_asks_again_later() {
     for refused in [false, true] {
         let mut rig = leader_twelve_metres_north(ClientPathing::WhenStuck);
         if refused {
-            rig.automation.go_to_answer = NavigationStatus::Held;
+            rig.automation.go_to_answer = NavigationStatus::Rejected;
         }
 
         assert!(rig.claim(true));
@@ -441,4 +462,212 @@ fn a_follow_walk_does_not_advance_a_route_the_mode_is_switched_to() {
 
     assert_eq!(rig.automation.stop_go_to_calls, 1);
     assert_eq!(rig.index(), 0);
+}
+
+/// Rule passes and mover frames for `seconds`, as the macro runs them: a
+/// rule pass every 0.1 s, the armed mover's frames between.
+fn run_passes(rig: &mut Rig, seconds: f64) {
+    let mut elapsed = 0.0;
+    while elapsed < seconds {
+        rig.step_frames(0.1);
+        let _ = rig.claim(true);
+        elapsed += 0.1;
+    }
+}
+
+/// A follow with the client's walk under way: at once with Always, after
+/// the steered walk is stuck with When stuck.
+fn follow_walk_under_way(client_pathing: ClientPathing) -> Rig {
+    let mut rig = leader_twelve_metres_north(client_pathing);
+    assert!(rig.claim(true));
+    if client_pathing == ClientPathing::WhenStuck {
+        rig.step_frames(3.3);
+    }
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+    assert!(rig.controller.is_client_walking());
+    rig
+}
+
+#[test]
+fn a_follow_walk_held_for_another_owner_stands_silent_and_is_asked_again_after_three_seconds() {
+    for client_pathing in [ClientPathing::WhenStuck, ClientPathing::Always] {
+        let mut rig = leader_twelve_metres_north(client_pathing);
+        rig.automation.go_to_answer = NavigationStatus::Held;
+
+        let _ = rig.claim(true);
+        if client_pathing == ClientPathing::WhenStuck {
+            rig.step_frames(3.3);
+        }
+        assert_eq!(rig.automation.go_to_requests.len(), 1, "{client_pathing:?}");
+        let intents_when_held = rig.automation.intents.len();
+        assert!(
+            rig.status().contains("driving the character"),
+            "{}",
+            rig.status()
+        );
+
+        // Another owner drives: nothing is steered against its walk and the
+        // pass is left to the other rules.
+        assert!(!rig.claim(true));
+        run_passes(&mut rig, 2.5);
+        assert_eq!(rig.automation.go_to_requests.len(), 1, "{client_pathing:?}");
+        assert_eq!(rig.automation.intents.len(), intents_when_held);
+
+        run_passes(&mut rig, 0.7);
+        assert_eq!(rig.automation.go_to_requests.len(), 2, "{client_pathing:?}");
+        assert_eq!(rig.automation.intents.len(), intents_when_held);
+        assert!(
+            rig.automation.posted_system_messages.is_empty(),
+            "{:?}",
+            rig.automation.posted_system_messages
+        );
+        assert_eq!(rig.automation.stop_go_to_calls, 0);
+    }
+}
+
+#[test]
+fn an_interrupted_or_stopped_follow_walk_is_asked_for_again_after_three_seconds() {
+    for ending in [GoToState::Interrupted, GoToState::Stopped] {
+        let mut rig = follow_walk_under_way(ClientPathing::Always);
+
+        rig.automation.end_go_to(ending, "the player moved");
+        run_passes(&mut rig, 2.7);
+        assert_eq!(rig.automation.go_to_requests.len(), 1, "{ending:?}");
+
+        run_passes(&mut rig, 0.6);
+        assert_eq!(rig.automation.go_to_requests.len(), 2, "{ending:?}");
+        assert!(rig.automation.posted_system_messages.is_empty());
+        assert!(rig.automation.intents.is_empty());
+    }
+}
+
+#[test]
+fn a_replaced_follow_walk_is_asked_for_again_at_once() {
+    for client_pathing in [ClientPathing::WhenStuck, ClientPathing::Always] {
+        let mut rig = follow_walk_under_way(client_pathing);
+        let intents_at_hand_off = rig.automation.intents.len();
+
+        // Another owner's walk replaces the follow's, and the client holds
+        // the next ask for it.
+        rig.automation.go_to_report.sequence += 1;
+        rig.automation.go_to_answer = NavigationStatus::Held;
+        rig.step_frames(0.1);
+        assert_eq!(rig.automation.go_to_requests.len(), 2, "{client_pathing:?}");
+        assert!(!rig.claim(true));
+
+        run_passes(&mut rig, 2.5);
+        assert_eq!(rig.automation.go_to_requests.len(), 2, "{client_pathing:?}");
+        run_passes(&mut rig, 0.7);
+        assert_eq!(rig.automation.go_to_requests.len(), 3, "{client_pathing:?}");
+        assert_eq!(rig.automation.intents.len(), intents_at_hand_off);
+        assert!(rig.automation.posted_system_messages.is_empty());
+        assert_eq!(rig.automation.stop_go_to_calls, 0);
+    }
+}
+
+#[test]
+fn a_follow_walk_lost_to_portal_space_is_asked_for_again_without_a_word() {
+    let mut rig = follow_walk_under_way(ClientPathing::Always);
+
+    rig.automation.end_go_to(GoToState::Lost, "portal space");
+    run_passes(&mut rig, 0.2);
+
+    assert_eq!(rig.automation.go_to_requests.len(), 2);
+    assert!(rig.controller.is_client_walking());
+    assert!(rig.automation.posted_system_messages.is_empty());
+}
+
+#[test]
+fn switching_from_follow_to_a_route_ends_the_follows_walk() {
+    let mut rig = follow_walk_under_way(ClientPathing::Always);
+
+    rig.settings.mode = RouteMode::Circular;
+    rig.settings.waypoints = vec![waypoint(
+        RouteWaypointType::Point,
+        position(12.0 / 240.0, 0.0),
+    )];
+    rig.step_frames(0.1);
+
+    assert_eq!(rig.automation.stop_go_to_calls, 1);
+    assert_eq!(rig.automation.go_to_requests.len(), 2);
+    assert_eq!(
+        rig.automation.go_to_requests[1].0,
+        position(12.0 / 240.0, 0.0)
+    );
+    assert!(rig.status().starts_with("Waypoint 1/1"), "{}", rig.status());
+}
+
+#[test]
+fn a_macro_stop_ends_the_follows_walk() {
+    let mut rig = follow_walk_under_way(ClientPathing::Always);
+
+    rig.stop_for_macro_stop();
+
+    assert_eq!(rig.automation.stop_go_to_calls, 1);
+    assert!(!rig.controller.is_client_walking());
+
+    // The next start asks for a walk at once.
+    assert!(rig.claim(true));
+    assert_eq!(rig.automation.go_to_requests.len(), 2);
+}
+
+#[test]
+fn portal_space_ends_the_follows_walk() {
+    let mut rig = follow_walk_under_way(ClientPathing::Always);
+
+    rig.automation.navigation_snapshot.is_portal_space = true;
+    assert!(!rig.claim(true));
+    assert_eq!(rig.automation.stop_go_to_calls, 1);
+    assert!(!rig.controller.is_client_walking());
+    run_passes(&mut rig, 3.0);
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+
+    // Out of portal space, the leader still in reach: a walk is asked for.
+    rig.automation.navigation_snapshot.is_portal_space = false;
+    assert!(rig.claim(true));
+    assert_eq!(rig.automation.go_to_requests.len(), 2);
+    assert!(rig.automation.posted_system_messages.is_empty());
+}
+
+#[test]
+fn a_stuck_follows_walk_is_not_asked_for_again_as_the_leader_runs_on() {
+    let mut rig = follow_walk_under_way(ClientPathing::WhenStuck);
+    let intents_at_hand_off = rig.automation.intents.len();
+
+    // The leader runs 20 m east: the client's walk to where it stood runs
+    // to its goal.
+    for east in 1..=20 {
+        leader_at(&mut rig, f64::from(east), 12.0);
+        rig.step_frames(0.25);
+    }
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+    assert_eq!(rig.automation.intents.len(), intents_at_hand_off);
+    assert!(rig.controller.is_client_walking());
+
+    // Then the follow steers again, after the leader.
+    rig.automation.navigation_snapshot.position = position_facing(0.0, 11.0 / 240.0, 90.0);
+    rig.automation.end_go_to(GoToState::Arrived, "arrived");
+    rig.step_frames(0.3);
+    assert!(!rig.controller.is_client_walking());
+    assert!(rig.automation.intents.len() > intents_at_hand_off);
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+}
+
+#[test]
+fn the_movement_keys_are_let_go_before_a_follow_walk_is_asked_for() {
+    let mut rig = leader_twelve_metres_north(ClientPathing::WhenStuck);
+    assert!(rig.claim(true));
+    rig.step_frames(1.0);
+    assert!(rig.automation.intents.iter().any(|intent| intent.forward));
+    let clears_while_steering = rig.automation.clear_count;
+
+    rig.settings.client_pathing = ClientPathing::Always;
+    {
+        let (controller, mut turn) = rig.parts();
+        controller.client_pathing_changed(&mut turn);
+    }
+    rig.step_frames(0.1);
+
+    assert_eq!(rig.automation.go_to_requests.len(), 1);
+    assert!(rig.automation.clear_count > clears_while_steering);
 }
