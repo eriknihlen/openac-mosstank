@@ -102,6 +102,14 @@ const FOLLOW_REPLAN_SECONDS: f64 = 2.0;
 /// How long after a walk the client could not make a follow asks for none,
 /// seconds.
 const FOLLOW_RETRY_SECONDS: f64 = 10.0;
+/// How long after each walk of a stuck leg the client could not make the
+/// route asks for the next, seconds. One more failure than these gives the
+/// waypoint up.
+const LEG_RETRY_SECONDS: [f64; 3] = [10.0, 20.0, 40.0];
+/// How far, and for how long at most, the character sidesteps after such a
+/// walk: the next try starts from another spot.
+const LEG_SIDESTEP_METERS: f32 = 1.5;
+const LEG_SIDESTEP_SECONDS: f64 = 1.5;
 const DOOR_ACTION_TIMEOUT_SECONDS: f64 = 5.0;
 const LOCKPICK_PUBLIC_FLAG: u32 = 0x0002_0000;
 const LOCKPICK_SKILL_ID: u32 = 23;
@@ -249,6 +257,22 @@ struct FollowWalk {
     crumbs_after_goal: usize,
 }
 
+/// What the client's walks have come to on the leg to one waypoint.
+#[derive(Debug, Clone, Copy, Default)]
+struct LegWalks {
+    /// The waypoint.
+    index: i32,
+    /// How many walks the client could not make.
+    failed: usize,
+    /// When the client may be asked again, on the mover's clock.
+    next_ask: f64,
+    /// Nothing is steered before this, on the mover's clock: the character
+    /// is sidestepping.
+    sidestep_until: f64,
+    /// Chat was told the waypoint cannot be reached or passed over.
+    no_way_on_posted: bool,
+}
+
 /// The route follower.
 pub struct NavigationController {
     index: i32,
@@ -287,8 +311,9 @@ pub struct NavigationController {
     jump_release_elapsed: f64,
     /// Whether the client has been asked for this waypoint's jump.
     jump_asked: bool,
-    /// The channel a route jump's direction key is held on by the client,
-    /// from the moment the jump is asked for until the route lets it go.
+    /// The channel a route jump's direction key (or a stuck leg's sidestep)
+    /// is held on by the client, from the moment it is asked for until the
+    /// route lets it go.
     jump_move_channel: Option<MoveChannel>,
     checkpoint_elapsed: f64,
     /// When the last checkpoint nudge was pressed, on the mover's clock.
@@ -325,7 +350,7 @@ pub struct NavigationController {
     /// A leg of the route is being walked by the client's own pathing.
     client_walking: bool,
     client_walk_sequence: i64,
-    client_hand_off_index: i32,
+    leg_walks: LegWalks,
     client_stall_posted: bool,
     client_leg_paused: bool,
     /// The client's walk under way is a follow's; none for a route's leg.
@@ -408,6 +433,22 @@ fn is_anchor_candidate(kind: RouteWaypointType) -> bool {
         kind,
         RouteWaypointType::Point | RouteWaypointType::Portal | RouteWaypointType::Checkpoint
     )
+}
+
+/// The place in the route (the waypoint and whether the route walks
+/// backwards) one step on from another. A once route's last step leads past
+/// its end; a follow has no places.
+fn next_place(mode: RouteMode, count: i32, (index, reverse): (i32, bool)) -> (i32, bool) {
+    match (mode, reverse) {
+        (RouteMode::Circular, true) => ((index - 1 + count) % count, true),
+        (RouteMode::Circular, false) => ((index + 1) % count, false),
+        (RouteMode::Linear, true) if index <= 0 => (0, false),
+        (RouteMode::Linear, true) => (index - 1, true),
+        (RouteMode::Linear, false) if index + 1 >= count => (0.max(count - 1), true),
+        (RouteMode::Linear, false) => (index + 1, false),
+        (RouteMode::Once, _) => (index + 1, reverse),
+        (RouteMode::Target, _) => (index, reverse),
+    }
 }
 
 /// How many steps of the route's walk lead from one waypoint (its place in
@@ -512,7 +553,7 @@ impl NavigationController {
             mover: NavigationMover::new(),
             client_walking: false,
             client_walk_sequence: 0,
-            client_hand_off_index: -1,
+            leg_walks: LegWalks::default(),
             client_stall_posted: false,
             client_leg_paused: false,
             follow_walk: None,
@@ -745,7 +786,7 @@ impl NavigationController {
             })
         {
             self.clear_action(automation);
-            self.client_hand_off_index = -1;
+            self.leg_walks = LegWalks::default();
             self.client_stall_posted = false;
             self.checkpoint_elapsed = 0.0;
             self.index += if self.reverse { 1 } else { -1 };
@@ -887,7 +928,7 @@ impl NavigationController {
         self.client_leg_paused = false;
         self.follow_next_ask = 0.0;
         self.follow_held = false;
-        self.client_hand_off_index = -1;
+        self.leg_walks = LegWalks::default();
         self.client_stall_posted = false;
         self.reset_once_per_run_warnings();
         self.checkpoint_elapsed = 0.0;
@@ -911,7 +952,7 @@ impl NavigationController {
         self.client_leg_paused = false;
         self.follow_next_ask = 0.0;
         self.follow_held = false;
-        self.client_hand_off_index = -1;
+        self.leg_walks = LegWalks::default();
         self.client_stall_posted = false;
         self.checkpoint_elapsed = 0.0;
         self.clear_door();
@@ -1009,7 +1050,7 @@ impl NavigationController {
         self.client_leg_paused = false;
         self.follow_next_ask = 0.0;
         self.follow_held = false;
-        self.client_hand_off_index = -1;
+        self.leg_walks = LegWalks::default();
         self.client_stall_posted = false;
     }
 
@@ -1834,8 +1875,9 @@ impl NavigationController {
 
     /// Steers one leg of the route: the reference way, straight at the
     /// point with held keys, unless the profile hands every leg to the
-    /// client, or the straight walk is stuck and the profile allows one
-    /// hand-off per visit to a waypoint. While the client walks, the rule
+    /// client, or the straight walk is stuck and the profile allows the
+    /// hand-off. A walk the client could not make is tried again after a
+    /// growing wait ([`Self::leg_walk_failed`]). While the client walks, the rule
     /// keeps its turn and only watches the report.
     fn steer_leg(
         &mut self,
@@ -1856,6 +1898,16 @@ impl NavigationController {
         if settings.client_pathing == ClientPathing::Always {
             return self.ask_client_walk(automation, settings, index, distance);
         }
+        if self.leg_walks.index != self.index {
+            self.leg_walks = LegWalks {
+                index: self.index,
+                ..LegWalks::default()
+            };
+        }
+        if self.mover.now() < self.leg_walks.sidestep_until {
+            return true;
+        }
+        self.stop_route_jump_move(automation);
 
         let goal = settings.waypoints[index].position.clone();
         let claimed = self.steer(automation, creep, &snapshot.position, &goal, distance);
@@ -1863,10 +1915,10 @@ impl NavigationController {
             return claimed;
         }
         self.mover.reset_stuck_clock();
-        if settings.client_pathing == ClientPathing::WhenStuck
-            && self.client_hand_off_index != self.index
-        {
-            self.client_hand_off_index = self.index;
+        if settings.client_pathing == ClientPathing::WhenStuck {
+            if self.mover.now() < self.leg_walks.next_ask {
+                return claimed;
+            }
             self.mover.stop_movement(automation);
             return self.ask_client_walk(automation, settings, index, distance);
         }
@@ -1910,6 +1962,11 @@ impl NavigationController {
                 );
                 return false;
             }
+            if asked != NavigationStatus::Held {
+                return self.leg_walk_failed(automation, settings, why);
+            }
+            // Another owner's walk says nothing of the way: the client is
+            // asked again when the straight walk is stuck again.
             self.voice.status = format!(
                 "Waypoint {}/{}: {}m; {why}, walking on",
                 self.index + 1,
@@ -1964,6 +2021,10 @@ impl NavigationController {
                     );
                     return false;
                 }
+                if !matches!(state, GoToState::Interrupted | GoToState::Lost) {
+                    return self.leg_walk_failed(automation, settings, &reason);
+                }
+                // The player or a portal ended it, not the way.
                 self.voice.status = format!(
                     "Waypoint {}/{}: {}m; the client's walk ended ({reason}), walking on",
                     self.index + 1,
@@ -1973,6 +2034,96 @@ impl NavigationController {
                 true
             }
         }
+    }
+
+    /// The client could not walk a stuck leg: the character sidesteps, to
+    /// the other side each time, and the straight walk goes on until the
+    /// client may be asked again. Once the tries are used up the route goes
+    /// on to the next waypoint; with none it can go on to, it keeps trying
+    /// at the longest wait. Chat is told each time.
+    fn leg_walk_failed(
+        &mut self,
+        automation: &mut dyn NavigationAutomation,
+        settings: &NavigationSettings,
+        why: &str,
+    ) -> bool {
+        self.leg_walks.failed += 1;
+        let failed = self.leg_walks.failed;
+        let number = self.index + 1;
+        let tries = LEG_RETRY_SECONDS.len() + 1;
+        let given_up = failed >= tries;
+        if given_up && let Some(steps) = self.steps_to_next_point(automation, settings) {
+            for _ in 0..steps {
+                self.advance_waypoint(automation, settings);
+            }
+            self.voice.status = format!(
+                "Waypoint {number} could not be walked ({why}) in {tries} tries; going on to waypoint {}.",
+                self.index + 1
+            );
+            client::post(automation, &self.voice.status);
+            return true;
+        }
+
+        let wait = LEG_RETRY_SECONDS[failed.min(LEG_RETRY_SECONDS.len()) - 1];
+        let now = self.mover.now();
+        self.leg_walks.next_ask = now + wait;
+        self.leg_walks.sidestep_until = now + LEG_SIDESTEP_SECONDS;
+        let wait = format_f64(wait, "0").expect("a supported format");
+        self.voice.status = if given_up {
+            format!(
+                "Waypoint {number} could not be walked ({why}), and the route cannot go on to the next one from here; trying again every {wait} seconds."
+            )
+        } else {
+            format!(
+                "Waypoint {number} could not be walked ({why}), try {failed} of {tries}; trying again in {wait} seconds."
+            )
+        };
+        if !self.leg_walks.no_way_on_posted {
+            self.leg_walks.no_way_on_posted = given_up;
+            client::post(automation, &self.voice.status);
+        }
+
+        let direction = if failed % 2 == 1 {
+            MoveDirection::StrafeLeft
+        } else {
+            MoveDirection::StrafeRight
+        };
+        self.jump_move_channel = Some(MoveReport::channel_of(direction));
+        let _ = automation.move_by(
+            direction,
+            MovePace::Walk,
+            LEG_SIDESTEP_METERS,
+            MoveUnit::MetersOrDegrees,
+        );
+        true
+    }
+
+    /// How many steps of the route lead to the next waypoint, when the route
+    /// can pass over the current one: the next is another place to walk to
+    /// (an action such as a jump or a recall is not done from the wrong
+    /// spot) and is in range.
+    fn steps_to_next_point(
+        &self,
+        automation: &mut dyn NavigationAutomation,
+        settings: &NavigationSettings,
+    ) -> Option<usize> {
+        let mut place = (self.index, self.reverse);
+        let mut steps = 0;
+        // The end of a back-and-forth route is taken twice, once each way.
+        while place.0 == self.index {
+            if steps == 2 {
+                return None;
+            }
+            place = next_place(settings.mode, count_of(settings), place);
+            steps += 1;
+        }
+        let next = settings.waypoints.get(usize::try_from(place.0).ok()?)?;
+        let here = automation.navigation_snapshot().position;
+        (matches!(
+            next.kind,
+            RouteWaypointType::Point | RouteWaypointType::Checkpoint
+        ) && here.horizontal_distance_metres(&next.position) <= bounded_maximum_distance(settings))
+        .then_some(steps)
     }
 
     fn client_walk_status(&self, settings: &NavigationSettings, distance: f64) -> String {
@@ -2865,7 +3016,7 @@ impl NavigationController {
         settings: &NavigationSettings,
     ) {
         self.clear_action(automation);
-        self.client_hand_off_index = -1;
+        self.leg_walks = LegWalks::default();
         self.client_stall_posted = false;
         self.checkpoint_elapsed = 0.0;
         let count = count_of(settings);
@@ -2873,37 +3024,12 @@ impl NavigationController {
             return;
         }
         self.progress += 1;
-        match settings.mode {
-            RouteMode::Circular => {
-                self.index = if self.reverse {
-                    (self.index - 1 + count) % count
-                } else {
-                    (self.index + 1) % count
-                };
-            }
-            RouteMode::Linear => {
-                if self.reverse {
-                    self.index -= 1;
-                    if self.index < 0 {
-                        self.index = 0;
-                        self.reverse = false;
-                    }
-                } else {
-                    self.index += 1;
-                    if self.index >= count {
-                        self.index = 0.max(count - 1);
-                        self.reverse = true;
-                    }
-                }
-            }
-            RouteMode::Once => {
-                // A once route consumes its points in memory only: the
-                // cursor walks forward and the list is left whole, so a run
-                // to the end never writes an empty route over the file.
-                self.index += 1;
-                self.once_complete = self.index >= count;
-            }
-            RouteMode::Target => {}
+        (self.index, self.reverse) = next_place(settings.mode, count, (self.index, self.reverse));
+        if settings.mode == RouteMode::Once {
+            // A once route consumes its points in memory only: the cursor
+            // walks forward and the list is left whole, so a run to the end
+            // never writes an empty route over the file.
+            self.once_complete = self.index >= count;
         }
     }
 

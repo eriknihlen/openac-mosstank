@@ -2,7 +2,7 @@
 
 mod common;
 
-use ac_plugin_abi::navigation::{GoToState, NavigationStatus};
+use ac_plugin_abi::navigation::{GoToState, MoveChannel, MoveDirection, NavigationStatus};
 use common::*;
 use mosstank_formats::route::{ClientPathing, RouteMode, RouteWaypointType};
 use mosstank_nav::route_view::route_holds_client_walks;
@@ -123,39 +123,144 @@ fn the_client_arriving_advances_the_route_and_returns_the_keys() {
     assert_eq!(rig.automation.go_to_requests.len(), 1);
 }
 
-// Source: tests/AcDream.Plugins.MossTank.Tests/NavigationTests.cs :: AFailedClientWalkReturnsTheKeysAndTheWaypointGetsNoSecondHandOff
-#[test]
-fn a_failed_client_walk_returns_the_keys_and_the_waypoint_gets_no_second_hand_off() {
-    for ending in [
-        GoToState::NoRoute,
-        GoToState::Blocked,
-        GoToState::Interrupted,
-        GoToState::Lost,
-    ] {
-        let mut rig = twelve_metres_north(ClientPathing::WhenStuck);
+/// Fails the client's walks until the route has asked `walks` times,
+/// failing each one; panics when it stops asking.
+fn fail_walks(rig: &mut Rig, walks: usize) {
+    for walk in 1..=walks {
+        for _ in 0..1000 {
+            if rig.automation.go_to_requests.len() == walk {
+                break;
+            }
+            rig.step_frames(0.1);
+        }
+        assert_eq!(rig.automation.go_to_requests.len(), walk);
+        rig.automation.end_go_to(GoToState::Blocked, "no way");
+        rig.step_frames(0.1);
+    }
+}
 
+// Differs from the C#, which hands a waypoint to the client once and then
+// pushes at the obstacle for good (issue #75).
+#[test]
+fn a_walk_the_client_could_not_make_is_tried_again_after_a_growing_wait() {
+    for ending in [GoToState::NoRoute, GoToState::Blocked] {
+        let mut rig = twelve_metres_north(ClientPathing::WhenStuck);
         assert!(rig.claim(true));
         rig.step_frames(3.3);
         assert_eq!(rig.automation.go_to_requests.len(), 1);
-        let intents_at_hand_off = rig.automation.intents.len();
 
-        rig.automation.end_go_to(ending, "no way");
-        rig.step_frames(0.2);
-        assert!(rig.automation.intents.len() > intents_at_hand_off);
-        assert!(
-            rig.automation.intents[intents_at_hand_off..]
-                .iter()
-                .any(|intent| intent.forward)
+        for (walk, wait) in [(1, 10.0), (2, 20.0), (3, 40.0)] {
+            let intents = rig.automation.intents.len();
+            rig.automation.end_go_to(ending, "no way");
+            rig.step_frames(1.0);
+            // The sidestep is the client's own move: no keys against it.
+            assert_eq!(rig.automation.moves.len(), walk);
+            assert_eq!(rig.automation.intents.len(), intents);
+            assert_eq!(rig.automation.posted_system_messages.len(), walk);
+            assert!(rig.automation.posted_system_messages[walk - 1].contains("no way"));
+
+            rig.step_frames(wait - 1.5);
+            assert!(rig.automation.intents[intents..].iter().any(|i| i.forward));
+            assert_eq!(rig.automation.go_to_requests.len(), walk, "{ending:?}");
+            rig.step_frames(4.5);
+            assert_eq!(rig.automation.go_to_requests.len(), walk + 1, "{ending:?}");
+        }
+        let sides: Vec<_> = rig.automation.moves.iter().map(|m| m.0).collect();
+        assert_eq!(
+            sides,
+            [
+                MoveDirection::StrafeLeft,
+                MoveDirection::StrafeRight,
+                MoveDirection::StrafeLeft
+            ]
         );
-
-        rig.step_frames(3.5);
-        assert_eq!(rig.automation.go_to_requests.len(), 1);
-        assert_eq!(rig.automation.posted_system_messages.len(), 1, "{ending:?}");
-        assert!(rig.automation.posted_system_messages[0].contains("not covered ground"));
-
-        rig.step_frames(3.5);
-        assert_eq!(rig.automation.posted_system_messages.len(), 1);
     }
+}
+
+#[test]
+fn a_waypoint_the_client_cannot_reach_in_four_tries_is_passed_over() {
+    let mut rig = twelve_metres_north(ClientPathing::WhenStuck);
+    let next = position(12.0 / 240.0, 0.0);
+    rig.settings
+        .waypoints
+        .push(waypoint(RouteWaypointType::Point, next.clone()));
+    assert!(rig.claim(true));
+
+    fail_walks(&mut rig, 4);
+
+    assert_eq!(rig.index(), 1);
+    let said = rig.automation.posted_system_messages.last().unwrap();
+    assert!(said.contains("going on to waypoint 2"), "{said}");
+    // The next leg has its own tries, at once.
+    rig.automation.navigation_snapshot.position.heading_degrees = 90.0;
+    rig.step_frames(3.5);
+    assert_eq!(rig.automation.go_to_requests.last().unwrap().0, next);
+}
+
+#[test]
+fn the_end_of_a_back_and_forth_route_is_passed_over_the_other_way() {
+    let mut rig = twelve_metres_north(ClientPathing::WhenStuck);
+    rig.settings.mode = RouteMode::Linear;
+    rig.settings.waypoints.insert(
+        0,
+        waypoint(RouteWaypointType::Point, position(12.0 / 240.0, 0.0)),
+    );
+    assert_eq!(rig.skip(1), 1);
+    assert!(rig.claim(true));
+
+    fail_walks(&mut rig, 4);
+
+    assert_eq!(rig.index(), 0);
+}
+
+#[test]
+fn a_waypoint_before_an_action_or_a_far_point_is_kept_and_tried_on() {
+    for next in [
+        waypoint(RouteWaypointType::Jump, position(0.0, 0.0)),
+        waypoint(RouteWaypointType::Point, position(50.0, 0.0)),
+    ] {
+        let mut rig = twelve_metres_north(ClientPathing::WhenStuck);
+        rig.settings.waypoints.push(next);
+        rig.settings.maximum_distance_meters = 100.0;
+        assert!(rig.claim(true));
+
+        fail_walks(&mut rig, 6);
+
+        assert_eq!(rig.index(), 0);
+        // Chat is told once that there is no way on.
+        assert_eq!(rig.automation.posted_system_messages.len(), 4);
+    }
+}
+
+#[test]
+fn a_walk_ended_by_the_player_or_a_lost_turn_is_no_failure() {
+    let mut rig = twelve_metres_north(ClientPathing::WhenStuck);
+    assert!(rig.claim(true));
+    rig.step_frames(3.3);
+    for ending in [GoToState::Interrupted, GoToState::Lost] {
+        let asked = rig.automation.go_to_requests.len();
+        rig.automation.end_go_to(ending, "no way");
+        rig.step_frames(3.5);
+        assert_eq!(rig.automation.go_to_requests.len(), asked + 1, "{ending:?}");
+    }
+    rig.stop_for_lost_turn();
+    assert!(rig.claim(true));
+    rig.step_frames(3.5);
+    assert_eq!(rig.automation.go_to_requests.len(), 4);
+    assert!(rig.automation.moves.is_empty());
+    assert!(rig.automation.posted_system_messages.is_empty());
+}
+
+#[test]
+fn losing_the_turn_ends_a_sidestep() {
+    let mut rig = twelve_metres_north(ClientPathing::WhenStuck);
+    assert!(rig.claim(true));
+    fail_walks(&mut rig, 1);
+    assert!(rig.automation.stopped_moves.is_empty());
+
+    rig.stop_for_lost_turn();
+
+    assert_eq!(rig.automation.stopped_moves, [Some(MoveChannel::Strafe)]);
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/NavigationTests.cs :: LosingThePassStopsTheClientsWalk
