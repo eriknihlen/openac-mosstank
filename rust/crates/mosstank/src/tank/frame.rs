@@ -20,6 +20,7 @@ use mosstank_nav::RouteTurn;
 use mosstank_ub::tools::PrologueOwners;
 
 use super::rules::{LentLoot, buff_owner, combat_ctx, combat_turn, lent_loot, route_turn};
+use super::stuck_use::{STUCK_USE_SECONDS, UnansweredUse};
 use super::{Core, ONBOARDING_KEY, Tank, TankCx};
 use crate::client::TankClient;
 
@@ -287,6 +288,7 @@ impl Tank {
         }
         cx.observe_cast_result(elapsed_seconds);
         cx.observe_pending_transactions(elapsed_seconds);
+        cx.observe_stuck_use(scheduler.is_running(), elapsed_seconds);
         cx.observe_cast_suspension(scheduler, elapsed_seconds);
         // A turn in flight freezes the pass, so it needs a driver beside the
         // pass rather than inside it. The hold put the turn down.
@@ -837,6 +839,58 @@ impl TankCx<'_> {
             core.combat.observe_debuff_flight(&mut ctx);
         }
         core.write_out(self.client);
+    }
+
+    /// Gives up an item use the server never answered, as `/vt clearbusy`
+    /// does by hand (register MACRO-3).
+    fn observe_stuck_use(&mut self, macro_runs: bool, elapsed_seconds: f64) {
+        let mut waiting = None;
+        if macro_runs && self.core.world_hold.is_none() && self.core.poke.items_busy {
+            let automation = self.client.rules();
+            let busy = automation.busy_state();
+            // An inventory request has its own answer, and a character
+            // under way may be walking to what it uses.
+            if !busy.pending_inventory
+                && !automation.equipment_busy()
+                && !automation.navigation_snapshot().is_moving
+            {
+                waiting = Some(UnansweredUse {
+                    source: busy.use_source,
+                    target: busy.use_target,
+                    answered_revision: automation.last_item_completion().revision,
+                });
+            }
+        }
+        if !self.core.stuck_use.observe(waiting, elapsed_seconds) {
+            return;
+        }
+        let Some(stuck) = waiting else {
+            return;
+        };
+        let recovery = self.client.clear_one_busy_reference();
+        let automation = self.client.rules();
+        let mut named = |object_id: u32| {
+            let name = automation
+                .object(object_id)
+                .map_or_else(|| "unknown".to_owned(), |object| object.name);
+            format!("{name} (0x{object_id:08X})")
+        };
+        let mut what = named(stuck.source);
+        if stuck.target != 0 {
+            what = format!("{what} on {}", named(stuck.target));
+        }
+        let outcome = if recovery.accepted {
+            format!(
+                "action busy {} -> {}",
+                recovery.previous_count, recovery.current_count
+            )
+        } else {
+            format!("the client refused: {}", recovery.message)
+        };
+        automation.log_info(&format!(
+            "The server did not answer an item use in {STUCK_USE_SECONDS:.0} s; giving it up \
+             ({outcome}). Last use: {what}."
+        ));
     }
 
     /// The reference's global busy count: a cast, a wand cast, a kit use
