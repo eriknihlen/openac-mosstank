@@ -532,46 +532,77 @@
     <button x="144" y="20" w="52" h="24" text="{UbAutoVendorTestButtonText}"
             color="{UbAutoVendorTestButtonColor}" onclick="{ToggleUbAutoVendorTestMode}"
             tooltip="Test mode: a vendor run says what it would buy and sell and touches nothing." />
-    <button x="4" y="52" w="136" h="24" text="{UbDungeonMapsButtonText}"
+    <button x="4" y="50" w="136" h="24" text="{UbDungeonMapsButtonText}"
             color="{UbDungeonMapsButtonColor}" onclick="{ToggleUbDungeonMaps}"
             tooltip="Draw the floor plan of the dungeon you are standing in." />
-    <button x="4" y="84" w="136" h="24" text="{UbLandscapeMapsButtonText}"
+    <button x="4" y="80" w="136" h="24" text="{UbLandscapeMapsButtonText}"
             color="{UbLandscapeMapsButtonColor}" onclick="{ToggleUbLandscapeMaps}"
             tooltip="Draw the countryside map." />
-    <button x="4" y="116" w="136" h="24" text="{UbNametagsButtonText}"
+    <button x="4" y="110" w="136" h="24" text="{UbNametagsButtonText}"
             color="{UbNametagsButtonColor}" onclick="{ToggleUbNametags}"
             tooltip="Draw a name over every object the name-tag rules cover." />
 
     <button x="204" y="20" w="136" h="24" text="{UbNetworkUiButtonText}"
             color="{UbNetworkUiButtonColor}" onclick="{ToggleUbNetworkUi}"
             tooltip="Show the team overlay: this character, the fellows and your other characters on the peer network (/vt opt TeamOverlay, /vt team overlay)." />
-    <button x="204" y="52" w="136" h="24" text="{UbAliasesButtonText}"
+    <button x="204" y="50" w="136" h="24" text="{UbAliasesButtonText}"
             color="{UbAliasesButtonColor}" onclick="{ToggleUbAliases}"
             tooltip="Rewrite what you type using your alias list." />
-    <button x="204" y="84" w="136" h="24" text="{UbGameEventsButtonText}"
+    <button x="204" y="80" w="136" h="24" text="{UbGameEventsButtonText}"
             color="{UbGameEventsButtonColor}" onclick="{ToggleUbGameEvents}"
             tooltip="Run your own handlers when something happens." />
 
     <button x="404" y="20" w="136" h="24" text="Settings" onclick="{ShowUbSettings}"
             tooltip="Open the whole settings catalogue." />
-    <button x="404" y="84" w="168" h="24" text="{UbReceiveCommandsButtonText}"
+    <button x="404" y="80" w="168" h="24" text="{UbReceiveCommandsButtonText}"
             color="{UbReceiveCommandsButtonColor}" onclick="{ToggleUbReceiveCommands}"
             tooltip="Allow trusted local clients to send commands to this character. Off by default." />
-    <button x="404" y="52" w="136" h="24" text="Tinker" onclick="{ShowTinker}"
+    <button x="404" y="50" w="136" h="24" text="Tinker" onclick="{ShowTinker}"
             tooltip="Open the tinkering page." />
 
     <!-- The key looter, as the tool it comes from lays out its Looter group:
          a key and a chest picked from the selection, and one button that
          starts and stops the run. -->
-    <label x="4" y="150" w="300" h="16" text="Key looter" color="theme:text|#FFE8DEC3" />
-    <button x="4" y="168" w="80" h="20" text="Set key" onclick="{SetUbLooterKey}"
+    <label x="4" y="134" w="300" h="16" text="Key looter" color="theme:text|#FFE8DEC3" />
+    <button x="4" y="150" w="80" h="18" text="Set key" onclick="{SetUbLooterKey}"
             tooltip="Use the selected key's name: every key of that name you carry is used in turn." />
-    <label x="90" y="170" w="200" h="16" text="{UbLooterKey}" color="theme:muted|#FFC7B98F" />
-    <button x="296" y="168" w="80" h="20" text="Set chest" onclick="{SetUbLooterChest}"
+    <label x="90" y="151" w="200" h="16" text="{UbLooterKey}" color="theme:muted|#FFC7B98F" />
+    <button x="296" y="150" w="80" h="18" text="Set chest" onclick="{SetUbLooterChest}"
             tooltip="Use the selected chest." />
-    <label x="382" y="170" w="200" h="16" text="{UbLooterChest}" color="theme:muted|#FFC7B98F" />
-    <button x="588" y="168" w="80" h="20" text="{UbLooterButtonText}" onclick="{ToggleUbLooter}"
+    <label x="382" y="151" w="200" h="16" text="{UbLooterChest}" color="theme:muted|#FFC7B98F" />
+    <button x="588" y="150" w="80" h="18" text="{UbLooterButtonText}" onclick="{ToggleUbLooter}"
             tooltip="Unlock the chest, take what the active loot profile keeps, close it, and go again while keys are left; or stop." />
+
+    <!-- The item giver: what to give and to whom, picked from the selection,
+         an optional profile to give by instead of the item, an optional pause
+         between gives, and one button that starts and stops the run. -->
+    <label x="4" y="169" w="80" h="16" text="Item giver" color="theme:text|#FFE8DEC3" />
+    <label x="90" y="169" w="700" h="16" text="{UbGiveStatus}" color="theme:muted|#FFC7B98F" />
+    <button x="4" y="186" w="80" h="18" text="Set item" onclick="{SetUbGiveItem}"
+            tooltip="Use the selected item's name: items of that name in your packs are given, as many as Qty says." />
+    <label x="90" y="187" w="126" h="16" text="{UbGiveItem}" color="theme:muted|#FFC7B98F" />
+    <label x="218" y="187" w="26" h="16" text="Qty:" color="theme:text|#FFE8DEC3" />
+    <group x="246" y="187" w="46" h="16" background="theme:field|#FF0C0906" border="theme:border|#FF8C7B4E">
+      <field x="1" y="1" w="44" h="14" text="{UbGiveCount}" onchange="{SetUbGiveCount}"
+             maxlength="6" background="#00000000" color="theme:text|#FFE8DEC3"
+             tooltip="How many to give, counting each stack as its size; a stack is split to fit. Blank: all of them. Not used with a profile." />
+    </group>
+    <button x="296" y="186" w="80" h="18" text="Set receiver" onclick="{SetUbGiveReceiver}"
+            tooltip="Give to the selected player or NPC." />
+    <label x="382" y="187" w="200" h="16" text="{UbGiveReceiver}" color="theme:muted|#FFC7B98F" />
+    <button x="588" y="186" w="80" h="18" text="{UbGiveButtonText}" onclick="{ToggleUbGive}"
+            tooltip="Give the items to the receiver one at a time; or stop." />
+    <label x="680" y="187" w="48" h="16" text="Profile:" color="theme:text|#FFE8DEC3" />
+    <menu x="730" y="186" w="140" h="18" items="{UbGiveProfileNames}" searchable="true"
+          selected="{SelectedUbGiveProfile}" onchange="{SelectUbGiveProfile}"
+          rows="7" scroll="true" openupward="true"
+          tooltip="Optional: give what a profile of the itemgiver folder keeps, instead of the set item." />
+    <label x="876" y="187" w="52" h="16" text="Delay ms:" color="theme:text|#FFE8DEC3" />
+    <group x="930" y="187" w="42" h="16" background="theme:field|#FF0C0906" border="theme:border|#FF8C7B4E">
+      <field x="1" y="1" w="40" h="14" text="{UbGiveDelay}" onchange="{SetUbGiveDelay}"
+             maxlength="5" background="#00000000" color="theme:text|#FFE8DEC3"
+             tooltip="Pause between one give and the next, in milliseconds. Blank: the ItemGiver.Delay setting." />
+    </group>
 
     <label x="4" y="210" w="968" h="16" text="{UbSettingNotice}" color="theme:muted|#FFC7B98F"
            anchor="left bottom right" />

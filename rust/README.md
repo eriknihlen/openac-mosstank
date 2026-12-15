@@ -127,6 +127,25 @@ stay the macro's corpse looter's, and a container it is working is left to it.
   how often, in milliseconds, the looter steps. `Looter.JumpWhenLooting`,
   `JumpHeight` and `TestMode` are kept for macros and do nothing here.
 
+## The item giver
+
+`/ub give` and `/ub ig` hand items to a player or NPC one at a time. The UB
+page has the same under the key looter:
+
+- **Set item** (select an item you carry): the items of that name in your
+  packs are given. Worn items stay on.
+- **Qty** (optional): how many to give, counting a stack as its size; the last
+  stack is split to fit. Left blank, all of them go. A profile does not use it.
+- **Profile** (optional): pick a profile of the `itemgiver` folder to give
+  what it keeps instead, as `/ub ig` does. **Set item** goes back to the item.
+- **Set receiver** (select the player or NPC): that very one, even when
+  another of the same name stands nearer. They must be within
+  `ItemGiver.Range` when the run starts.
+- **Delay ms** (optional, 0 to 60000): the pause between one give and the
+  next. Left blank, it is the `ItemGiver.Delay` setting (in seconds).
+- **Start** begins, and **Stop** ends whatever give is under way, one started
+  by a command too.
+
 ## The Comps HUD
 
 A small strip that counts the items you choose (spell components, peas,

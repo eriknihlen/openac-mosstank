@@ -36,6 +36,8 @@ profile as they open (`Looter.Enabled`, `Looter.EnableChests`, `Looter.EnableMyC
 `/ub use` on a chest or corpse to open it and, with those switches on, loot and close it (your
 own corpse gives back everything, whatever the profile says), and a key looter on the UB page
 and as `/ub keyloot <key name>` ([rust/README.md](rust/README.md#the-ub-looter)).
+Under it on the UB page is an item giver: an item or a profile, a receiver and an optional
+delay ([rust/README.md](rust/README.md#the-item-giver)).
 
 Optional [personal kill statistics](KILL-STATISTICS.md) record durable per-character
 counters for kills/hour reporting without relying on retained chat logs.

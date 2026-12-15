@@ -121,6 +121,21 @@ pub fn list_every_settings_key(
         .collect())
 }
 
+/// The item giver profiles in the shared `itemgiver` folder, by name
+/// without `.utl`.
+///
+/// # Errors
+/// The folder cannot be listed.
+pub fn list_item_giver_profiles(
+    storage: &mut dyn PluginStorage,
+) -> Result<Vec<String>, StorageError> {
+    let folder = crate::layout::item_giver_folder();
+    Ok(folder_file_names(storage, &folder, &[".utl"])?
+        .into_iter()
+        .map(|bare| bare[..bare.len() - ".utl".len()].to_owned())
+        .collect())
+}
+
 /// The file VTank names a character's own profile of one kind:
 /// `--<character>_<server>.<extension>`.
 #[must_use]
