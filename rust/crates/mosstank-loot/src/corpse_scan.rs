@@ -83,6 +83,32 @@ pub const RARE_ANNOUNCEMENT_LEAD_SECONDS: f64 = 5.0;
 /// How long an announcement keeps new corpses worth describing.
 pub const RARE_ANNOUNCEMENT_WINDOW_SECONDS: f64 = 30.0;
 
+/// Why a described corpse is left alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CorpseSkip {
+    /// Past the corpse approach range, and past arm's reach.
+    OutOfRange,
+    /// Rare-only looting is on and the corpse holds no rare.
+    NotRare,
+    /// Its description names no killer.
+    NoKiller,
+    /// A rare somebody else killed.
+    OthersRare,
+    /// A fellow's kill, with fellows' corpses off.
+    FellowsKill,
+    /// A fellow's kill, with the fellowship not sharing loot: looted once
+    /// it is old enough.
+    FellowsKillTooNew,
+    /// Another player's kill, with other players' corpses off.
+    OthersKill,
+    /// Another player's kill: looted once it is old enough.
+    OthersKillTooNew,
+}
+
+/// How long another player's corpse lies before anyone may loot it,
+/// seconds.
+const OTHERS_CORPSE_AGE_SECONDS: f64 = 100.0;
+
 /// How many times a corpse may fail to answer for itself before the looter
 /// stops asking.
 const CORPSE_DESCRIPTION_ATTEMPT_LIMIT: i32 = 3;
@@ -548,31 +574,37 @@ impl LootController {
     }
 
     fn can_loot(&self, host: &mut dyn LootHost, corpse: &LootCorpse) -> bool {
+        self.loot_refusal(host, corpse).is_none()
+    }
+
+    /// Why the settings and the kill leave this described corpse alone,
+    /// wherever it lies; `None` when it may be looted.
+    fn loot_refusal(&self, host: &mut dyn LootHost, corpse: &LootCorpse) -> Option<CorpseSkip> {
         // This character's own death corpse is theirs to loot at once,
         // whoever the killer was, rare-only looting or not.
         if self.wants_own_death_corpse(host, corpse) {
-            return true;
+            return None;
         }
         if self.settings.loot_only_rare_corpses && !is_rare(corpse) {
-            return false;
+            return Some(CorpseSkip::NotRare);
         }
         if self.is_own_kill(host, corpse) {
-            return true;
+            return None;
         }
         // A corpse whose description names no killer is nobody's.
         let killer = killer_name(&corpse.long_description);
         if killer.is_empty() {
-            return false;
+            return Some(CorpseSkip::NoKiller);
         }
         if is_rare(corpse) {
-            return false;
+            return Some(CorpseSkip::OthersRare);
         }
         let first_seen = self
             .corpse_first_seen
             .get(&corpse.object_id)
             .copied()
             .unwrap_or(self.lifetime);
-        let age = self.lifetime - first_seen;
+        let old_enough = self.lifetime - first_seen >= OTHERS_CORPSE_AGE_SECONDS;
         if let Some(member) = host
             .fellowship_members()
             .into_iter()
@@ -580,11 +612,81 @@ impl LootController {
             .filter(|member| member.object_id != 0)
         {
             if !self.settings.loot_fellow_corpses {
-                return false;
+                return Some(CorpseSkip::FellowsKill);
             }
-            return member.share_loot || age >= 100.0;
+            return (!member.share_loot && !old_enough).then_some(CorpseSkip::FellowsKillTooNew);
         }
-        self.settings.loot_all_corpses && age >= 100.0
+        if !self.settings.loot_all_corpses {
+            return Some(CorpseSkip::OthersKill);
+        }
+        (!old_enough).then_some(CorpseSkip::OthersKillTooNew)
+    }
+
+    /// Says on the Loot log why a described corpse is left alone: once for
+    /// each corpse, and again only when the reason becomes another one.
+    /// Finished, refused and set-aside corpses have lines of their own.
+    pub(crate) fn log_skipped_corpses(&mut self, host: &mut dyn LootHost, known: &[LootCorpse]) {
+        if self.log.is_none() {
+            return;
+        }
+        let range = self.settings.corpse_approach_range;
+        for corpse in known {
+            let id = corpse.object_id;
+            if !corpse.is_identified
+                || self.completed_corpses.contains_key(&id)
+                || self.is_corpse_denied(id)
+                || self.is_corpse_blacklisted(id)
+                || self.client_walk_corpse() == id
+            {
+                continue;
+            }
+            let reach = self
+                .approach_reach_for(host, corpse, range)
+                .max(CORPSE_OPEN_RANGE_METERS);
+            let skip = if f64::from(corpse.distance) > reach {
+                Some(CorpseSkip::OutOfRange)
+            } else {
+                self.loot_refusal(host, corpse)
+            };
+            let Some(skip) = skip else {
+                continue;
+            };
+            if self.corpse_skips_logged.insert(id, skip) == Some(skip) {
+                continue;
+            }
+            let killer = killer_name(&corpse.long_description);
+            let age = whole(OTHERS_CORPSE_AGE_SECONDS);
+            let reason = match skip {
+                CorpseSkip::OutOfRange => format!(
+                    "outside the corpse approach range ({}m)",
+                    openac_plugin_compat::number::format_f64(range, "0.#")
+                        .expect("a supported format")
+                ),
+                CorpseSkip::NotRare => {
+                    "not a rare corpse, and LootOnlyRareCorpses is on".to_owned()
+                }
+                CorpseSkip::NoKiller => "its description names no killer".to_owned(),
+                CorpseSkip::OthersRare => format!("a rare killed by {killer}"),
+                CorpseSkip::FellowsKill => {
+                    format!("killed by {killer} (fellowship), and LootFellowCorpses is off")
+                }
+                CorpseSkip::FellowsKillTooNew => format!(
+                    "killed by {killer} (fellowship, not sharing loot), left until it is {age} seconds old"
+                ),
+                CorpseSkip::OthersKill => {
+                    format!("killed by {killer}, and LootAllCorpses is off")
+                }
+                CorpseSkip::OthersKillTooNew => {
+                    format!("killed by {killer}, left until it is {age} seconds old")
+                }
+            };
+            let distance = openac_plugin_compat::number::format_f32(corpse.distance, "0.0")
+                .expect("a supported format");
+            self.write_log(&format!(
+                "LootCorpse: skipping {} (0x{id:08X}) at {distance}m: {reason}",
+                corpse.name
+            ));
+        }
     }
 
     /// The three slots an open attempt holds, for the profile's open
@@ -1115,6 +1217,7 @@ impl LootController {
             self.forget_unreachable(id);
             self.corpse_open_attempts.remove(&id);
             self.corpse_description_attempts.remove(&id);
+            self.corpse_skips_logged.remove(&id);
         }
     }
 

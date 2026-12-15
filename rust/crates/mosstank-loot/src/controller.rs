@@ -17,7 +17,7 @@ use mosstank_formats::utl::LootAction;
 use mosstank_settings::model::{ConsumableCategory, LootSettings};
 use openac_plugin_compat::number;
 
-use crate::corpse_scan::{ClientWalkHandover, OpenWalk};
+use crate::corpse_scan::{ClientWalkHandover, CorpseSkip, OpenWalk};
 use crate::donors::{DonorStore, ManaDonorJournal};
 use crate::host::{LootHost, status_name};
 use crate::mana::{self, ManaFillOutcome, ManaStoneTransferPlan, TransferChecks};
@@ -137,6 +137,9 @@ pub struct LootController {
     /// How many times each corpse has been asked to describe itself without
     /// an answer coming back.
     pub(crate) corpse_description_attempts: HashMap<u32, i32>,
+    /// Why each corpse left alone was last said to be, so the Loot log says
+    /// it once.
+    pub(crate) corpse_skips_logged: HashMap<u32, CorpseSkip>,
     /// Items already reported as dropped from the pass for spending their
     /// attempts.
     pub(crate) abandoned_items: HashSet<u32>,
@@ -329,6 +332,7 @@ impl LootController {
             evicted_corpses: Vec::new(),
             corpse_denied_at: HashMap::new(),
             corpse_description_attempts: HashMap::new(),
+            corpse_skips_logged: HashMap::new(),
             abandoned_items: HashSet::new(),
             refused_items: HashSet::new(),
             abandoned_corpse: 0,
@@ -671,6 +675,7 @@ impl LootController {
         // Every pass: the reference selects afresh each time it is asked.
         let known = host.loot_corpses(f32::MAX);
         self.prune_corpse_cache(&known);
+        self.log_skipped_corpses(host, &known);
 
         // Descriptions are the frame's business (tick_identification). Only a
         // described corpse within arm's reach is ready work here; the walk is
@@ -915,6 +920,7 @@ impl LootController {
         }
         self.corpse_open_attempts.clear();
         self.corpse_description_attempts.clear();
+        self.corpse_skips_logged.clear();
         self.corpse_blacklisted_at.clear();
         self.unreachable_from.clear();
         self.client_walked_corpses.clear();
