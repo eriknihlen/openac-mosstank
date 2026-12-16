@@ -68,13 +68,23 @@ fn maintenance_host(inventory: Vec<InventoryItem>) -> FakeUbHost {
     host
 }
 
-fn receipt(host: &mut FakeUbHost, revision: i64, weenie_error: u32) {
+fn receipt(host: &mut FakeUbHost, revision: i64) {
+    ended(host, revision, 0, false);
+}
+
+/// The server refuses the move; most refusals carry the code 0.
+fn refusal(host: &mut FakeUbHost, revision: i64, weenie_error: u32) {
+    ended(host, revision, weenie_error, true);
+}
+
+fn ended(host: &mut FakeUbHost, revision: i64, weenie_error: u32, refused: bool) {
     host.meta.item_state.is_busy = false;
     host.meta.item_state.last_inventory_completion = InventoryCompletion {
         revision,
         kind: InventoryCommandKind::Merge,
         source_id: 20,
         weenie_error,
+        refused,
     };
 }
 
@@ -168,7 +178,7 @@ fn controller_waits_for_authoritative_receipt_before_replanning() {
     assert!(controller.tick(&mut host, &settings, 1.0, true));
     assert_eq!(1, host.merges.len());
 
-    receipt(&mut host, 1, 0);
+    receipt(&mut host, 1);
     host.meta.owned_items = vec![item(21, "Arrow", 77, PLAYER, 10, 10)];
 
     assert!(!controller.tick(&mut host, &settings, 1.0, true));
@@ -183,24 +193,45 @@ fn a_stuck_stack_cram_pair_is_abandoned_only_after_eighty_attempts() {
         auto_stack: true,
         ..InventorySettings::default()
     };
-    let mut host = maintenance_host(arrows(10, 6));
-    let mut controller = InventoryMaintenanceController::new();
+    for code in [0x10, 0] {
+        let mut host = maintenance_host(arrows(10, 6));
+        let mut controller = InventoryMaintenanceController::new();
 
-    // Each pass observes the previous pass's refusal and then tries again.
-    for attempt in 1..=81 {
-        assert!(controller.tick(&mut host, &settings, 1.0, true));
-        assert_eq!(attempt, host.merges.len());
-        receipt(&mut host, i64::try_from(attempt).unwrap(), 0x10);
+        // Each pass observes the previous pass's refusal and then tries again.
+        for attempt in 1..=81 {
+            assert!(controller.tick(&mut host, &settings, 1.0, true));
+            assert_eq!(attempt, host.merges.len());
+            refusal(&mut host, i64::try_from(attempt).unwrap(), code);
+        }
+        assert!(host.posted_text().is_empty());
+
+        // The eighty-first refusal is the one it gives up on.
+        assert!(!controller.tick(&mut host, &settings, 1.0, true));
+        assert_eq!(
+            vec!["[MossTank] Abandoned trying to stack/cram two bugged items.".to_owned()],
+            host.posted_text()
+        );
+        assert_eq!(81, host.merges.len());
     }
-    assert!(host.posted_text().is_empty());
+}
 
-    // The eighty-first refusal is the one it gives up on.
-    assert!(!controller.tick(&mut host, &settings, 1.0, true));
-    assert_eq!(
-        vec!["[MossTank] Abandoned trying to stack/cram two bugged items.".to_owned()],
-        host.posted_text()
-    );
-    assert_eq!(81, host.merges.len());
+#[test]
+fn a_refused_stack_says_so_with_or_without_a_code() {
+    let settings = InventorySettings {
+        auto_stack: true,
+        ..InventorySettings::default()
+    };
+    for (code, status) in [
+        (0x10, "Stack/Cram failed (0x10)"),
+        (0, "Stack/Cram failed (no reason given)"),
+    ] {
+        let mut host = maintenance_host(arrows(10, 6));
+        let mut controller = InventoryMaintenanceController::new();
+        assert!(controller.tick(&mut host, &settings, 1.0, true));
+        refusal(&mut host, 1, code);
+        assert!(!controller.tick(&mut host, &settings, 1.0, false));
+        assert_eq!(status, controller.status());
+    }
 }
 
 /// A pass run to the end waits between moves for the next look, and ends
@@ -285,7 +316,7 @@ fn a_stack_pass_by_command_runs_until_nothing_is_left_and_says_so() {
     assert!(run_tick(&mut rig, &mut run));
     assert_eq!(vec![(20, 21, 2)], rig.host.merges);
 
-    receipt(&mut rig.host, 1, 0);
+    receipt(&mut rig.host, 1);
     rig.host.meta.owned_items = vec![item(21, "Arrow", 77, PLAYER, 10, 10)];
 
     assert!(!run_tick(&mut rig, &mut run));

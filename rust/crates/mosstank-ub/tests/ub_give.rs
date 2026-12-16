@@ -127,6 +127,7 @@ fn complete(rig: &mut Rig, revision: i64, source_id: u32, weenie_error: u32) {
         kind: InventoryCommandKind::Give,
         source_id,
         weenie_error,
+        refused: weenie_error != 0,
     };
 }
 
@@ -1073,6 +1074,7 @@ fn a_refusal_that_answers_another_ask_leaves_the_item_waited_on() {
         kind: InventoryCommandKind::Move,
         source_id: 10,
         weenie_error: CANNOT_BE_GIVEN,
+        refused: true,
     };
     tick(&mut rig, 0.1);
     assert!(give(&mut rig).is_running());
