@@ -1018,6 +1018,11 @@ fn add_mag(rows: &mut Vec<UbSettingDefinition>) {
             "Inventory Logger Enabled.",
             true,
         ),
+        (
+            "Mag.InventoryManagement.AetheriaRevealer",
+            "Auto Reveal Aetheria.",
+            true,
+        ),
         // Not Mag-Tools': the Mana page's rows drawn on the game.
         (
             "Mag.ManaManagement.ShowOverlay",

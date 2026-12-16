@@ -4,6 +4,7 @@
 
 use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::world::ItemProperties;
+use mosstank_combat::controller::Ctx;
 use mosstank_formats::utl::{LootAction, LootRule};
 use mosstank_loot::controller;
 use mosstank_loot::host::LootHost;
@@ -17,11 +18,15 @@ use mosstank_mag::settings;
 use mosstank_settings::model::LootSettings;
 use mosstank_ub::catalog::UbCatalog;
 
-use super::rules::TankCx;
+use super::rules::{TankCx, combat_ctx};
 use crate::client::TankClient;
 
 /// The Inventory window's id.
 pub(crate) const INVENTORY_WINDOW: &str = "inventory";
+
+/// How near a monster keeps the macro from dropping to peace for the
+/// Aetheria revealer, metres, when the profile fights nearer still.
+const AETHERIA_MONSTER_METRES: f64 = 10.0;
 
 /// The loot profile MossTank loots by, as the item-info line asks it: the
 /// looter's own decision ([`controller::profile_decision`]): the first
@@ -289,6 +294,7 @@ impl TankCx<'_> {
                 mag.mana
                     .on_object_changed(self.client.mag(), change, &mut mag.identify);
                 mag.inv_items.on_object_changed(self.client.mag(), change);
+                mag.aetheria.on_object_changed(change);
             }
             Event::ChatReceived(line) => {
                 let mag = &mut *self.mag;
@@ -362,6 +368,49 @@ impl TankCx<'_> {
         self.refresh_inv_items_page();
         let sort = self.combat_settings().sort_alphabetically;
         self.mag.combat.follow_pages(sort);
+    }
+
+    /// The macro's idle turn for the Aetheria revealer: with something to
+    /// reveal and no monster around (within the distance the macro fights or
+    /// walks to one, 10 m at least), the turn is held, so the route stands
+    /// still, and the character drops to peace. [`Self::aetheria_frame`]
+    /// does the revealing.
+    pub(crate) fn claim_aetheria_turn(&mut self, can_act: bool) -> bool {
+        if !can_act
+            || !self.mag.aetheria.is_pending()
+            || !UbCatalog::flag(&self.ub.catalog, settings::AETHERIA_REVEALER)
+        {
+            return false;
+        }
+        let combat = &self.core.settings.combat;
+        let range = self
+            .core
+            .combat
+            .attack_range(combat)
+            .max(self.core.combat.approach_range(combat))
+            .max(AETHERIA_MONSTER_METRES);
+        #[allow(clippy::cast_possible_truncation)]
+        let monsters = self.client.rules().hostile_targets(range as f32);
+        if !monsters.is_empty() || !self.mag.aetheria.wants_turn(self.client.mag()) {
+            return false;
+        }
+        let core = &mut *self.core;
+        let mut ctx: Ctx<'_> = combat_ctx!(self.client, core);
+        core.combat.ready_to_act_in_peace(&mut ctx);
+        true
+    }
+
+    /// The Aetheria revealer's frame, after the macro's pass: not while the
+    /// character can do nothing in the world, a tool or a command jump owns
+    /// it, or a buff burst runs.
+    pub(crate) fn aetheria_frame(&mut self) {
+        if self.core.world_hold.is_none()
+            && !self.core.prologue_owns_action
+            && !self.core.buff_rule.is_bursting()
+            && UbCatalog::flag(&self.ub.catalog, settings::AETHERIA_REVEALER)
+        {
+            self.mag.aetheria.tick(self.client.mag());
+        }
     }
 
     /// One tick's worth of the Mag features' background work, on a tick
@@ -452,6 +501,7 @@ impl TankCx<'_> {
         self.mag.mana_overlay.reset(&mut ui);
         self.ub.canvases.flush(self.client);
         self.mag.inv_items.reset();
+        self.mag.aetheria.reset();
     }
 
     /// The Mana page is shown.
