@@ -33,6 +33,7 @@ pub(crate) mod rules;
 mod services;
 mod session;
 pub(crate) mod staged_load;
+mod stuck_use;
 mod team;
 pub mod ub;
 mod vendor;
@@ -311,6 +312,8 @@ pub struct Core {
     pub(crate) heavy_frame: bool,
     pub(crate) transaction_suspension_held: bool,
     pub(crate) transaction_suspension_elapsed: f64,
+    /// The item use the server has not answered (register MACRO-3).
+    pub(crate) stuck_use: stuck_use::StuckUseWatch,
     pub(crate) poke: PokeSnapshot,
     pub(crate) cast_tracker_chat_sequence: u64,
     pub(crate) reported_suspension: Option<String>,
@@ -851,6 +854,7 @@ impl Tank {
             heavy_frame: false,
             transaction_suspension_held: false,
             transaction_suspension_elapsed: 0.0,
+            stuck_use: stuck_use::StuckUseWatch::default(),
             poke: PokeSnapshot::default(),
             cast_tracker_chat_sequence: 0,
             reported_suspension: None,
