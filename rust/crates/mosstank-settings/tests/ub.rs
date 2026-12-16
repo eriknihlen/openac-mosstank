@@ -198,7 +198,7 @@ fn every_row_is_written_to_the_tier_its_scope_declares_and_to_no_other() {
             .filter(|r| r.scope() == scope)
             .count()
     };
-    assert_eq!(count(UbSettingScope::Global), 17);
+    assert_eq!(count(UbSettingScope::Global), 18);
     assert_eq!(count(UbSettingScope::Profile), 176);
     assert_eq!(count(UbSettingScope::Character), 8);
 }
@@ -393,7 +393,7 @@ fn categories_come_back_in_order_with_their_rows() {
     let catalog = catalog();
     assert_eq!(catalog.categories().len(), 18);
     assert_eq!(catalog.categories()[0], "Aliases");
-    assert_eq!(catalog.settings().len(), 201);
+    assert_eq!(catalog.settings().len(), 202);
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/UbSettingValueTests.cs :: EachShapeKeepsItsOwnKindAndPayload
@@ -846,7 +846,7 @@ const EXCLUDED: [(&str, &str); 29] = [
     ),
 ];
 
-const ADDED_HERE: [(&str, &str); 14] = [
+const ADDED_HERE: [(&str, &str); 15] = [
     (
         "Networking.ReceiveCommands",
         "Per-character local command reception, enabled by default.",
@@ -891,6 +891,10 @@ const ADDED_HERE: [(&str, &str); 14] = [
     (
         "Mag.InventoryManagement.InventoryLogger",
         "Mag-Tools' inventory logger, brought over with the Mag tab; on by default here because the Inventory window's search reads its files.",
+    ),
+    (
+        "Mag.InventoryManagement.AetheriaRevealer",
+        "Mag-Tools' Aetheria revealer, brought over with the Mag tab.",
     ),
     (
         "Mag.ManaManagement.ShowOverlay",
@@ -996,6 +1000,7 @@ const FLAT_DEFAULTS: &[(&str, &str)] = &[
     ("Mag.CombatTracker.ExportOnLogOff", "False"),
     ("Mag.CombatTracker.SortAlphabetically", "False"),
     ("Mag.InventoryManagement.InventoryLogger", "True"),
+    ("Mag.InventoryManagement.AetheriaRevealer", "True"),
     ("Mag.ManaManagement.ShowOverlay", "False"),
     ("Mag.ManaManagement.OverlayX", "420"),
     ("Mag.ManaManagement.OverlayY", "150"),

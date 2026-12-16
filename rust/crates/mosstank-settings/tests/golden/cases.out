@@ -1699,6 +1699,7 @@ Mag.CombatTracker.Persistent|Bool|Global|Mag|"True"|"True"|"Mag.CombatTracker.Pe
 Mag.CombatTracker.ExportOnLogOff|Bool|Global|Mag|"False"|"False"|"Mag.CombatTracker.ExportOnLogOff (Profile) = False"|"Export Stats on LogOff."|
 Mag.CombatTracker.SortAlphabetically|Bool|Global|Mag|"False"|"False"|"Mag.CombatTracker.SortAlphabetically (Profile) = False"|"Sort Alphabetically."|
 Mag.InventoryManagement.InventoryLogger|Bool|Global|Mag|"True"|"True"|"Mag.InventoryManagement.InventoryLogger (Profile) = True"|"Inventory Logger Enabled."|
+Mag.InventoryManagement.AetheriaRevealer|Bool|Global|Mag|"True"|"True"|"Mag.InventoryManagement.AetheriaRevealer (Profile) = True"|"Auto Reveal Aetheria."|
 Mag.ManaManagement.ShowOverlay|Bool|Global|Mag|"False"|"False"|"Mag.ManaManagement.ShowOverlay (Profile) = False"|"Show the mana overlay."|
 Mag.ManaManagement.OverlayX|Int|Global|Mag|"420"|"420"|"Mag.ManaManagement.OverlayX (Profile) = 420"|"Where the mana overlay stands, pixels from the screen's left."|
 Mag.ManaManagement.OverlayY|Int|Global|Mag|"150"|"150"|"Mag.ManaManagement.OverlayY (Profile) = 150"|"Where the mana overlay stands, pixels from the screen's top."|

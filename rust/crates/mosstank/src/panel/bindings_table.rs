@@ -476,6 +476,8 @@ pub(super) fn of(window_id: &str) -> Option<&'static [(&'static str, K)]> {
             ("SetMagItemInfoOnIdent", K::BoolAction),
             ("MagLeftClickIdent", K::Bool),
             ("SetMagLeftClickIdent", K::BoolAction),
+            ("MagRevealAetheria", K::Bool),
+            ("SetMagRevealAetheria", K::BoolAction),
             ("OpenMagInventory", K::Action),
             ("MagCombatVisible", K::Bool),
             ("MagCombatCurrentSelected", K::Bool),
