@@ -173,7 +173,9 @@ impl TankCx<'_> {
                 generation(Folder::Metas),
                 core.meta_profiles.selected_key(),
             )),
-            "UbProfileNames" => listed(key(generation(Folder::UbProfiles), ())),
+            "UbProfileNames" | "UbGiveProfileNames" => {
+                listed(key(generation(Folder::UbProfiles), ()))
+            }
             "MetaRows"
             | "MetaDeleteColumn"
             | "MetaMoveUpIcons"

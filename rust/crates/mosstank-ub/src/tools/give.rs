@@ -97,6 +97,14 @@ const STOP_WORDS: [&str; 4] = ["stop", "cancel", "quit", "abort"];
 /// The row that turns the end line into a think.
 const THINK_SETTING: &str = "ItemGiver.Think";
 
+/// The UB page's profile picker while no profile is picked: the set item
+/// is given.
+pub const PAGE_BY_ITEM: &str = "(Set item)";
+
+/// The longest delay the UB page takes, in milliseconds: the same minute
+/// the `ItemGiver.Delay` setting stops at.
+const MAXIMUM_PAGE_DELAY_MS: i32 = 60_000;
+
 /// One item queued to be given: the whole item (amount 0) or so many out
 /// of its stack (`PendingGive`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -150,6 +158,16 @@ pub struct ProfileGiveController {
     busy_pause: f64,
     /// The items the target did not take this run.
     not_taken: i32,
+    /// This run's pause between asks in seconds, when the UB page set one;
+    /// otherwise the `ItemGiver.Delay` setting's.
+    run_delay: Option<f64>,
+    page_item: String,
+    /// The profile picked on the page, or empty to give the set item.
+    page_profile: String,
+    page_receiver_id: u32,
+    page_receiver_name: String,
+    page_delay: String,
+    page_count: String,
 }
 
 impl Default for ProfileGiveController {
@@ -191,6 +209,13 @@ impl ProfileGiveController {
             unexplained: None,
             busy_pause: 0.0,
             not_taken: 0,
+            run_delay: None,
+            page_item: String::new(),
+            page_profile: String::new(),
+            page_receiver_id: 0,
+            page_receiver_name: String::new(),
+            page_delay: String::new(),
+            page_count: String::new(),
         }
     }
 
@@ -343,6 +368,197 @@ impl ProfileGiveController {
         }
     }
 
+    // ---- the UB page's item giver ---------------------------------------
+
+    /// The name of the items the page gives.
+    #[must_use]
+    pub fn page_item(&self) -> &str {
+        &self.page_item
+    }
+
+    /// The page's profile picker: the profile picked, or
+    /// [`PAGE_BY_ITEM`].
+    #[must_use]
+    pub fn page_profile(&self) -> &str {
+        if self.page_profile.is_empty() {
+            PAGE_BY_ITEM
+        } else {
+            &self.page_profile
+        }
+    }
+
+    /// Picks the profile that says what the page gives, or
+    /// [`PAGE_BY_ITEM`] for the set item.
+    pub fn set_page_profile(&mut self, name: &str) {
+        if name == PAGE_BY_ITEM {
+            self.page_profile.clear();
+        } else {
+            name.clone_into(&mut self.page_profile);
+        }
+    }
+
+    /// Who the page gives to, by name.
+    #[must_use]
+    pub fn page_receiver(&self) -> &str {
+        &self.page_receiver_name
+    }
+
+    /// The page's delay as typed, in milliseconds; blank for the
+    /// `ItemGiver.Delay` setting.
+    #[must_use]
+    pub fn page_delay(&self) -> &str {
+        &self.page_delay
+    }
+
+    /// The page's quantity as typed; blank for all of the set item.
+    #[must_use]
+    pub fn page_count(&self) -> &str {
+        &self.page_count
+    }
+
+    /// The quantity field, as typed; it is read when a run starts.
+    pub fn set_page_count(&mut self, text: &str) {
+        text.clone_into(&mut self.page_count);
+    }
+
+    /// The page's Start button's caption: Stop while any hand-over runs,
+    /// one a command started included.
+    #[must_use]
+    pub fn page_button_text(&self) -> &'static str {
+        if self.is_running { "Stop" } else { "Start" }
+    }
+
+    /// "Set item": the name of the selected item, which must be carried.
+    /// It takes the place of a picked profile.
+    pub fn set_page_item(&mut self, call: &mut UbCall<'_>) {
+        let Some(selected) = call.host.selection().selected else {
+            page_error(call, "nothing selected");
+            return;
+        };
+        let name = call
+            .host
+            .owned_items_shared()
+            .iter()
+            .find(|item| item.object_id == selected)
+            .map(name_with_material);
+        match name {
+            Some(name) => {
+                self.page_item = name;
+                self.page_profile.clear();
+            }
+            None => page_error(call, "target is not an item you carry"),
+        }
+    }
+
+    /// "Set receiver": the selected player or non-player character.
+    pub fn set_page_receiver(&mut self, call: &mut UbCall<'_>) {
+        let selected = call.host.selection().selected;
+        let Some(selected) = selected.and_then(|id| call.host.object(id)) else {
+            page_error(call, "nothing selected");
+            return;
+        };
+        if !TARGET_CLASSES.contains(&selected.object_class) {
+            page_error(call, "target is not a player or an NPC");
+            return;
+        }
+        if Some(selected.object_id) == call.host.character().map(|character| character.id) {
+            page_error(call, "You can't give to yourself");
+            return;
+        }
+        self.page_receiver_id = selected.object_id;
+        self.page_receiver_name = selected.name;
+    }
+
+    /// The delay field, as typed; it is read when a run starts.
+    pub fn set_page_delay(&mut self, text: &str) {
+        text.clone_into(&mut self.page_delay);
+    }
+
+    /// The page's Start/Stop button: gives what the picked profile keeps
+    /// (whole items; the quantity is not read), or the quantity of the set
+    /// item (all of them when blank), to the set receiver; or stops the
+    /// hand-over under way.
+    pub fn press_page_button(&mut self, call: &mut UbCall<'_>) {
+        if self.is_running {
+            self.stop_command(call);
+            return;
+        }
+        if self.page_profile.is_empty() && self.page_item.is_empty() {
+            page_error(call, "no item set");
+            return;
+        }
+        if self.page_receiver_id == 0 {
+            page_error(call, "no receiver set");
+            return;
+        }
+        let typed = self.page_count.trim();
+        let count = if typed.is_empty() || !self.page_profile.is_empty() {
+            0
+        } else {
+            match number::parse_i32(typed, NumberStyles::INTEGER) {
+                Some(count) if count > 0 => count,
+                _ => {
+                    page_error(call, "the quantity must be a whole number above 0");
+                    return;
+                }
+            }
+        };
+        let typed = self.page_delay.trim();
+        let delay = if typed.is_empty() {
+            None
+        } else {
+            match number::parse_i32(typed, NumberStyles::INTEGER) {
+                Some(delay) if (0..=MAXIMUM_PAGE_DELAY_MS).contains(&delay) => {
+                    Some(f64::from(delay) / 1000.0)
+                }
+                _ => {
+                    page_error(
+                        call,
+                        &format!(
+                            "the delay must be a whole number of milliseconds, 0 to {MAXIMUM_PAGE_DELAY_MS}"
+                        ),
+                    );
+                    return;
+                }
+            }
+        };
+        let item = self.page_item.clone();
+        let profile = self.page_profile.clone();
+        let receiver_id = self.page_receiver_id;
+        let receiver = self.page_receiver_name.clone();
+        let (verb, usage) = if profile.is_empty() {
+            ("give", GIVE_USAGE)
+        } else {
+            ("ig", PROFILE_GIVE_USAGE)
+        };
+        // The very one that was selected, not the nearest of that name; and
+        // still the same one: on another server the id is somebody else's.
+        let resolve = |controller: &mut Self, call: &mut UbCall<'_>| {
+            let target = call.host.object(receiver_id).filter(|target| {
+                TARGET_CLASSES.contains(&target.object_class) && target.name == receiver
+            });
+            controller.check_target(call, target, &receiver, usage)
+        };
+        self.start_command(call, verb, |controller, call| {
+            let started = if profile.is_empty() {
+                controller.start_by_name(
+                    call,
+                    &item,
+                    GiveNameMatch::Exact,
+                    count,
+                    &receiver,
+                    resolve,
+                )
+            } else {
+                controller.start_by_profile(call, &profile, &receiver, resolve)
+            };
+            if started {
+                controller.run_delay = delay;
+            }
+            started
+        });
+    }
+
     // ---- starting -------------------------------------------------------
 
     /// Queues every item a loot profile says to keep: the shared item giver
@@ -355,13 +571,25 @@ impl ProfileGiveController {
         target_name: &str,
         partial_target: bool,
     ) -> bool {
+        self.start_by_profile(call, profile_name, target_name, |controller, call| {
+            controller.try_resolve_target(call, target_name, partial_target, PROFILE_GIVE_USAGE)
+        })
+    }
+
+    /// [`Self::try_start`] with the target found by `resolve`, which sets
+    /// the refusal when it finds none.
+    fn start_by_profile(
+        &mut self,
+        call: &mut UbCall<'_>,
+        profile_name: &str,
+        target_name: &str,
+        resolve: impl FnOnce(&mut Self, &mut UbCall<'_>) -> Option<WorldObject>,
+    ) -> bool {
         if !self.can_start(call) {
             return false;
         }
         let requested = profile_name.trim().to_owned();
-        let Some(target) =
-            self.try_resolve_target(call, target_name, partial_target, PROFILE_GIVE_USAGE)
-        else {
+        let Some(target) = resolve(self, call) else {
             return false;
         };
 
@@ -420,6 +648,29 @@ impl ProfileGiveController {
         target_name: &str,
         partial_target: bool,
     ) -> bool {
+        self.start_by_name(
+            call,
+            pattern,
+            matching,
+            count,
+            target_name,
+            |controller, call| {
+                controller.try_resolve_target(call, target_name, partial_target, GIVE_USAGE)
+            },
+        )
+    }
+
+    /// [`Self::try_start_by_name`] with the target found by `resolve`, which
+    /// sets the refusal when it finds none.
+    fn start_by_name(
+        &mut self,
+        call: &mut UbCall<'_>,
+        pattern: &str,
+        matching: GiveNameMatch,
+        count: i32,
+        target_name: &str,
+        resolve: impl FnOnce(&mut Self, &mut UbCall<'_>) -> Option<WorldObject>,
+    ) -> bool {
         if !self.can_start(call) {
             return false;
         }
@@ -448,8 +699,7 @@ impl ProfileGiveController {
 
         // The range is checked here, not per give: a target that walks off
         // mid-run is caught by the frame losing sight of it.
-        let Some(target) = self.try_resolve_target(call, target_name, partial_target, GIVE_USAGE)
-        else {
+        let Some(target) = resolve(self, call) else {
             return false;
         };
 
@@ -633,7 +883,8 @@ impl ProfileGiveController {
         }
         // A pause between asks, counted from the last ask; zero is none.
         let settings = call.services.inventory_settings();
-        if self.since_give < settings.give_delay_seconds.max(0.0) {
+        let delay = self.run_delay.unwrap_or(settings.give_delay_seconds);
+        if self.since_give < delay.max(0.0) {
             return (true, false);
         }
 
@@ -909,6 +1160,7 @@ impl ProfileGiveController {
         self.given = 0;
         self.failed = 0;
         self.not_taken = 0;
+        self.run_delay = None;
         self.excuse = Excuse::None;
         self.unexplained = None;
         self.busy_pause = 0.0;
@@ -949,9 +1201,21 @@ impl ProfileGiveController {
         }
         // The reference's object search: an id, a hex id or "selected"
         // first, then the nearest player or non-player character of the name.
-        let Some(target) =
-            search::try_find_nearest(call.host, requested, partial_target, &TARGET_CLASSES)
-        else {
+        let target =
+            search::try_find_nearest(call.host, requested, partial_target, &TARGET_CLASSES);
+        self.check_target(call, target, requested, usage)
+    }
+
+    /// The target found for `requested`, unless there is none, it is the
+    /// character itself, or it is out of range.
+    fn check_target(
+        &mut self,
+        call: &mut UbCall<'_>,
+        target: Option<WorldObject>,
+        requested: &str,
+        usage: &str,
+    ) -> Option<WorldObject> {
+        let Some(target) = target else {
             self.status = format!("Item giver target not found: {requested}.");
             self.refusal = format!("player {requested} not found");
             return None;
@@ -1013,6 +1277,11 @@ impl ProfileGiveController {
         self.is_running = false;
         status.clone_into(&mut self.status);
     }
+}
+
+/// An error from the UB page's item giver row.
+fn page_error(call: &mut UbCall<'_>, text: &str) {
+    call.write_ub_error(&format!("ItemGiver: {text}"));
 }
 
 fn is_stop_word(text: &str) -> bool {

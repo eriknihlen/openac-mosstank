@@ -6,12 +6,14 @@
 
 use ac_plugin_abi::ui::UiValue;
 use ac_plugin_abi::world::ObjectClass;
+use mosstank_stores::directory::list_item_giver_profiles;
 use mosstank_stores::storage::{RecordingLog, Root};
 use mosstank_ub::catalog::CatalogDisplays;
 use mosstank_ub::dungeon::controller::{CatalogMapSettings, ROTATE_STEP_DEGREES};
 use mosstank_ub::landscape::controller::PAN_STEP_PIXELS;
 use mosstank_ub::live::UbProfiles;
 use mosstank_ub::main_page;
+use mosstank_ub::tools::give::PAGE_BY_ITEM;
 
 use super::{Arg, b, clamp_row, f, i, t, tl};
 use crate::client::TankClient;
@@ -128,6 +130,16 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "UbLooterChest" => t(cx.ub.commands.tools().looter.page_chest()),
         "UbLooterButtonText" => t(cx.ub.commands.tools().looter.page_button_text()),
 
+        // The item giver.
+        "UbGiveStatus" => t(cx.ub.commands.tools().give.borrow().status()),
+        "UbGiveItem" => t(cx.ub.commands.tools().give.borrow().page_item()),
+        "UbGiveReceiver" => t(cx.ub.commands.tools().give.borrow().page_receiver()),
+        "UbGiveProfileNames" => tl(give_profile_names(cx)),
+        "SelectedUbGiveProfile" => t(cx.ub.commands.tools().give.borrow().page_profile()),
+        "UbGiveCount" => t(cx.ub.commands.tools().give.borrow().page_count()),
+        "UbGiveDelay" => t(cx.ub.commands.tools().give.borrow().page_delay()),
+        "UbGiveButtonText" => t(cx.ub.commands.tools().give.borrow().page_button_text()),
+
         // The colour window.
         "UbColorVisible" => b(page.color_visible()),
         "UbColorSwatch" => Some(UiValue::Uint(page.color_swatch())),
@@ -191,7 +203,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         main_page::press(writes!(parts), &mut parts.page, button);
         return true;
     }
-    // The key looter, over the selection.
+    // The key looter and the item giver, over the selection.
     match name {
         "SetUbLooterKey" => {
             cx.with_ub(|commands, call| commands.tools_mut().looter.set_page_key(call));
@@ -203,6 +215,33 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         }
         "ToggleUbLooter" => {
             cx.with_ub(|commands, call| commands.tools_mut().looter.press_page_button(call));
+            return true;
+        }
+        "SetUbGiveItem" => {
+            cx.with_ub(|commands, call| commands.tools().give.borrow_mut().set_page_item(call));
+            return true;
+        }
+        "SetUbGiveReceiver" => {
+            cx.with_ub(|commands, call| commands.tools().give.borrow_mut().set_page_receiver(call));
+            return true;
+        }
+        "SelectUbGiveProfile" => {
+            let give = &cx.ub.commands.tools().give;
+            give.borrow_mut().set_page_profile(arg.text());
+            return true;
+        }
+        "SetUbGiveCount" => {
+            let give = &cx.ub.commands.tools().give;
+            give.borrow_mut().set_page_count(arg.text());
+            return true;
+        }
+        "SetUbGiveDelay" => {
+            let give = &cx.ub.commands.tools().give;
+            give.borrow_mut().set_page_delay(arg.text());
+            return true;
+        }
+        "ToggleUbGive" => {
+            cx.with_ub(|commands, call| commands.tools().give.borrow_mut().press_page_button(call));
             return true;
         }
         _ => {}
@@ -318,6 +357,20 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         _ => return false,
     }
     true
+}
+
+/// The item giver's profile picker: no profile, then the `itemgiver`
+/// folder's.
+fn give_profile_names(cx: &mut TankCx<'_>) -> Vec<String> {
+    let mut names = vec![PAGE_BY_ITEM.to_owned()];
+    let storage = cx.client.stores().storage(Root::Profiles);
+    match list_item_giver_profiles(storage) {
+        Ok(found) => names.extend(found),
+        Err(error) => cx.client.rules().log_warn(&format!(
+            "MossTank could not list the item giver profiles: {error}"
+        )),
+    }
+    names
 }
 
 /// The dungeon map's pan step, pixels.

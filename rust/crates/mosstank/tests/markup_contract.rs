@@ -1050,10 +1050,18 @@ fn every_tool_button_on_the_ub_page_binds_its_caption_and_its_colour() {
     let group = page(document.root_element(), "UbVisible");
     let buttons: Vec<_> = named(group, "button").collect();
     // Eleven tool and page buttons (the sharing switch is MossTank's
-    // HelpNetworkPeers now, on the Vitals tab), and the key looter's three.
-    assert_eq!(buttons.len(), 14);
-    let looter = ["{SetUbLooterKey}", "{SetUbLooterChest}", "{ToggleUbLooter}"];
-    for action in looter {
+    // HelpNetworkPeers now, on the Vitals tab), and the key looter's and
+    // the item giver's three each.
+    assert_eq!(buttons.len(), 17);
+    let rows = [
+        "{SetUbLooterKey}",
+        "{SetUbLooterChest}",
+        "{ToggleUbLooter}",
+        "{SetUbGiveItem}",
+        "{SetUbGiveReceiver}",
+        "{ToggleUbGive}",
+    ];
+    for action in rows {
         assert_eq!(
             buttons
                 .iter()
@@ -1066,7 +1074,7 @@ fn every_tool_button_on_the_ub_page_binds_its_caption_and_its_colour() {
     let tools: Vec<_> = buttons
         .iter()
         .filter(|button| text(**button).starts_with('{'))
-        .filter(|button| !attr(**button, "onclick").is_some_and(|action| looter.contains(&action)))
+        .filter(|button| !attr(**button, "onclick").is_some_and(|action| rows.contains(&action)))
         .collect();
     assert_eq!(tools.len(), 9);
     for button in tools {

@@ -231,7 +231,7 @@ pub const PUSH_INTERVAL_SECONDS: f64 = 0.1;
 /// the costly grids and pickers among them
 /// (register UI-1). A test holds each to the markup: every use of the
 /// value sits inside the part.
-pub const SHOWN_ONLY_WITH: [(&str, &str); 85] = [
+pub const SHOWN_ONLY_WITH: [(&str, &str); 86] = [
     ("MacroProfileNames", "ProfilesVisible"),
     ("RouteProfileNames", "ProfilesVisible"),
     ("SelectedRouteProfile", "ProfilesVisible"),
@@ -249,6 +249,7 @@ pub const SHOWN_ONLY_WITH: [(&str, &str); 85] = [
     ("MetaActionColumn", "MetaVisible"),
     ("MetaCurrentStateNames", "MetaVisible"),
     ("UbProfileNames", "UbSettingsVisible"),
+    ("UbGiveProfileNames", "UbVisible"),
     ("UbSettingNames", "UbSettingsVisible"),
     ("UbSettingValues", "UbSettingsVisible"),
     ("LootRuleRows", "LootEditorVisible"),

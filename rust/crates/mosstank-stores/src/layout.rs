@@ -68,6 +68,12 @@ pub fn item_giver_profile_key(name: &str) -> String {
     format!("{UB_ROOT}{ITEM_GIVER_FOLDER}/{bare}.utl")
 }
 
+/// The shared `itemgiver` folder, as a key without a trailing slash.
+#[must_use]
+pub fn item_giver_folder() -> String {
+    format!("{UB_ROOT}{ITEM_GIVER_FOLDER}")
+}
+
 /// The folders of one login inside the shared profile folder: the server
 /// tier and, once the character is known, the character tier beneath it.
 /// Nothing while the world is unknown.

@@ -779,3 +779,41 @@ fn think_fail_thinks_the_jump_that_never_happened() {
         world.fake.submitted
     );
 }
+
+/// The UB page's item giver through the window's own handlers: the picker
+/// lists the `itemgiver` folder, and Start gives by the picked profile.
+#[test]
+fn the_ub_page_gives_by_a_profile_of_the_item_giver_folder() {
+    use mosstank_formats::utl::{self, LootAction, LootRule};
+
+    let mut automation = at(0.0);
+    automation.item_entries = vec![
+        item(10, "Prismatic Taper", 0x0000_1000),
+        item(11, "Pyreal Mote", 0x0000_1000),
+    ];
+    automation.world_objects = vec![mule_here("Taper Mule")];
+    automation.selected = Some(100);
+    let (mut world, mut plugin) = open(automation);
+    let p = &mut plugin;
+    let mut keep = LootRule::named("Motes", "name ~= Mote");
+    keep.action = LootAction::Keep;
+    world.profiles.insert(
+        "mosstank/ub/itemgiver/Motes.utl",
+        &utl::serialize_rules(&[keep]),
+    );
+    world.act(p, "ShowUb");
+    assert_eq!(
+        world.ui_list(p, "UbGiveProfileNames"),
+        ["(Set item)", "Motes"]
+    );
+
+    world.act(p, "SetUbGiveReceiver");
+    assert_eq!(world.ui_text(p, "UbGiveReceiver"), "Taper Mule");
+    world.act_text(p, "SelectUbGiveProfile", "Motes");
+    assert_eq!(world.ui_text(p, "SelectedUbGiveProfile"), "Motes");
+    world.act_text(p, "SetUbGiveDelay", "250");
+    world.act(p, "ToggleUbGive");
+    assert_eq!(world.ui_text(p, "UbGiveButtonText"), "Stop");
+    tick(&mut world, p, 0.1);
+    assert_eq!(gives(&mut world), [(11, 100, 0)]);
+}

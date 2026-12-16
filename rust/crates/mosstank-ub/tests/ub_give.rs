@@ -11,7 +11,9 @@ use ac_plugin_abi::world::{ItemProperties, ObjectClass, Position, WorldObject};
 use common::Rig;
 use mosstank_formats::utl::{LootAction, LootRule};
 use mosstank_ub::commands::GiveNameMatch;
-use mosstank_ub::tools::give::{CANNOT_BE_GIVEN, ProfileGiveController, REFUSED_BY_EMOTE};
+use mosstank_ub::tools::give::{
+    CANNOT_BE_GIVEN, PAGE_BY_ITEM, ProfileGiveController, REFUSED_BY_EMOTE,
+};
 
 const MULE: u32 = 100;
 
@@ -1476,4 +1478,201 @@ fn a_stack_that_shrinks_while_the_give_waits_for_a_line_counts_as_given() {
         give(&mut rig).finished_line()
     );
     assert!(!give(&mut rig).status().contains("not taken"));
+}
+
+// ---- the UB page's item giver ---------------------------------------------
+
+/// Sets the page's item and receiver from the selection.
+fn set_page(rig: &mut Rig, item: u32, receiver: u32) {
+    rig.host.meta.selection.selected = Some(item);
+    rig.with_call(|call, commands| commands.tools().give.borrow_mut().set_page_item(call));
+    rig.host.meta.selection.selected = Some(receiver);
+    rig.with_call(|call, commands| commands.tools().give.borrow_mut().set_page_receiver(call));
+}
+
+fn press(rig: &mut Rig) {
+    rig.with_call(|call, commands| commands.tools().give.borrow_mut().press_page_button(call));
+}
+
+#[test]
+fn the_page_gives_every_item_of_the_set_name_to_the_one_selected() {
+    let mut rig = nearby("Mule", 5.0);
+    // A nearer character of the same name is not the one that was selected.
+    rig.host
+        .meta
+        .objects
+        .push(standing("Mule", 101, 1.0 / 240.0, 0.0));
+    owned(
+        &mut rig,
+        vec![
+            stack(10, "Prismatic Taper", 10),
+            item(11, "Personal Note"),
+            stack(12, "Prismatic Taper", 3),
+        ],
+    );
+    set_page(&mut rig, 10, MULE);
+    assert_eq!("Prismatic Taper", give(&mut rig).page_item());
+    assert_eq!("Mule", give(&mut rig).page_receiver());
+    assert_eq!("Start", give(&mut rig).page_button_text());
+
+    press(&mut rig);
+    assert_eq!("Stop", give(&mut rig).page_button_text());
+    assert_eq!(vec![10, 12], queued(&mut rig));
+    assert!(rig.host.gives.iter().all(|give| give.1 == MULE));
+    assert_eq!("Start", give(&mut rig).page_button_text());
+
+    press(&mut rig);
+    assert!(give(&mut rig).is_running());
+    press(&mut rig);
+    assert!(!give(&mut rig).is_running());
+}
+
+#[test]
+fn the_page_delay_is_milliseconds_for_its_own_run_only() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(&mut rig, vec![item(10, "Note"), item(11, "Note")]);
+    set_page(&mut rig, 10, MULE);
+    give(&mut rig).set_page_delay("500");
+    press(&mut rig);
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10], gives(&rig));
+    rig.host.meta.owned_items.remove(0);
+    tick(&mut rig, 0.3);
+    assert_eq!(vec![10], gives(&rig));
+    tick(&mut rig, 0.3);
+    assert_eq!(vec![10, 11], gives(&rig));
+    press(&mut rig);
+
+    // A run a command starts, and a blank field, keep to the setting (none
+    // here).
+    for by_page in [false, true] {
+        rig.host.gives.clear();
+        owned(&mut rig, vec![item(10, "Note"), item(11, "Note")]);
+        if by_page {
+            give(&mut rig).set_page_delay(" ");
+            press(&mut rig);
+        } else {
+            rig.ub("give Note to Mule");
+        }
+        tick(&mut rig, 0.1);
+        rig.host.meta.owned_items.remove(0);
+        tick(&mut rig, 0.1);
+        assert_eq!(vec![10, 11], gives(&rig), "{by_page}");
+        press(&mut rig);
+    }
+}
+
+#[test]
+fn the_page_says_what_is_missing_or_wrong() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(&mut rig, vec![item(10, "Note")]);
+    press(&mut rig);
+    // The mule is not an item that is carried.
+    set_page(&mut rig, MULE, MULE);
+    set_page(&mut rig, 10, MULE);
+    for delay in ["fast", "-1", "60001"] {
+        give(&mut rig).set_page_delay(delay);
+        press(&mut rig);
+        assert!(!give(&mut rig).is_running(), "{delay}");
+    }
+    give(&mut rig).set_page_delay("");
+    rig.host.meta.objects.clear();
+    press(&mut rig);
+    let delay =
+        "[UB] Error: ItemGiver: the delay must be a whole number of milliseconds, 0 to 60000";
+    assert_eq!(
+        vec![
+            "[UB] Error: ItemGiver: no item set",
+            "[UB] Error: ItemGiver: target is not an item you carry",
+            delay,
+            delay,
+            delay,
+            "[UB] Error: InventoryManager: player Mule not found",
+        ],
+        rig.messages()
+    );
+}
+
+#[test]
+fn the_page_gives_by_a_picked_profile_until_an_item_is_set() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![item(10, "Trade Pyreal"), item(11, "Personal Note")],
+    );
+    rig.services
+        .item_giver_profiles
+        .push(("trade".to_owned(), trade_profile()));
+    assert_eq!(PAGE_BY_ITEM, give(&mut rig).page_profile());
+    set_page(&mut rig, 11, MULE);
+
+    give(&mut rig).set_page_profile("trade");
+    press(&mut rig);
+    assert_eq!(vec![10], queued(&mut rig));
+
+    // Back to the item, by the picker or by setting one.
+    give(&mut rig).set_page_profile(PAGE_BY_ITEM);
+    press(&mut rig);
+    assert_eq!(vec![11], queued(&mut rig));
+    give(&mut rig).set_page_profile("trade");
+    set_page(&mut rig, 11, MULE);
+    assert_eq!(PAGE_BY_ITEM, give(&mut rig).page_profile());
+
+    // A profile deleted since it was picked.
+    give(&mut rig).set_page_profile("gone");
+    press(&mut rig);
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(
+        "ItemGiver Profile does not exist: gone",
+        give(&mut rig).refusal()
+    );
+}
+
+#[test]
+fn the_page_quantity_splits_a_stack_and_a_profile_does_not_read_it() {
+    let mut rig = nearby("Mule", 1.0);
+    let packs = vec![
+        stack(10, "Trade Taper", 10),
+        stack(11, "Trade Taper", 10),
+        stack(12, "Trade Taper", 10),
+    ];
+    owned(&mut rig, packs);
+    set_page(&mut rig, 10, MULE);
+    give(&mut rig).set_page_count("14");
+    press(&mut rig);
+    queued(&mut rig);
+    assert_eq!(vec![(10, MULE, 0), (11, MULE, 4)], rig.host.gives);
+
+    for count in ["0", "-3", "some"] {
+        rig.clear_messages();
+        give(&mut rig).set_page_count(count);
+        press(&mut rig);
+        assert!(!give(&mut rig).is_running(), "{count}");
+        assert_eq!(
+            vec!["[UB] Error: ItemGiver: the quantity must be a whole number above 0"],
+            rig.messages()
+        );
+    }
+
+    // The profile gives everything it keeps, whatever the field says.
+    rig.services
+        .item_giver_profiles
+        .push(("trade".to_owned(), trade_profile()));
+    give(&mut rig).set_page_profile("trade");
+    press(&mut rig);
+    assert_eq!(vec![10, 11, 12], queued(&mut rig));
+}
+
+/// Another server's character may have the id of the one that was selected.
+#[test]
+fn the_page_gives_nothing_to_somebody_else_with_the_receivers_id() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(&mut rig, vec![item(10, "Note")]);
+    set_page(&mut rig, 10, MULE);
+    rig.host.meta.objects = vec![standing("Stranger", MULE, 1.0 / 240.0, 0.0)];
+
+    press(&mut rig);
+
+    assert!(!give(&mut rig).is_running());
+    assert_eq!("player Mule not found", give(&mut rig).refusal());
 }
