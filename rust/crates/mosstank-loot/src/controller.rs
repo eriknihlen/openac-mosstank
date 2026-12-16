@@ -106,6 +106,9 @@ pub struct LootController {
     /// The macro log's Loot channel: what the looter opened, decided and
     /// took. Every line it writes goes to that channel.
     pub log: Option<LineSink>,
+    /// Whether the Loot channel is logged. While it is not, no corpse is
+    /// noted as said to be skipped, so turning the channel on says it.
+    pub log_is_on: bool,
     /// What the looter is doing, for the panel.
     pub status: String,
 
@@ -311,6 +314,7 @@ impl LootController {
             settings,
             warning: None,
             log: None,
+            log_is_on: true,
             status: "Looting disabled.".to_owned(),
             configured_consumable_names,
             configured_consumable_kinds,

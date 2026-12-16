@@ -626,7 +626,8 @@ impl LootController {
     /// each corpse, and again only when the reason becomes another one.
     /// Finished, refused and set-aside corpses have lines of their own.
     pub(crate) fn log_skipped_corpses(&mut self, host: &mut dyn LootHost, known: &[LootCorpse]) {
-        if self.log.is_none() {
+        if self.log.is_none() || !self.log_is_on {
+            self.corpse_skips_logged.clear();
             return;
         }
         let range = self.settings.corpse_approach_range;

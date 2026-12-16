@@ -226,6 +226,7 @@ impl TankCx<'_> {
 
     /// The looter's turn (`TickLootRule`).
     fn tick_loot_rule(&mut self, context: MacroPassContext) -> bool {
+        self.core.loot.log_is_on = self.core.is_logging(MacroLogChannel::Loot);
         let lent = lent_loot!(self.core);
         let claimed = lent.loot.tick(
             self.client.looter(),
