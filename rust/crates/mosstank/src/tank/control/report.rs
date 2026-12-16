@@ -130,7 +130,7 @@ pub(super) fn help() -> Reply {
         .with("about", text(about))
         .with(
             "first_time",
-            text("A new character's profile lists none of its wands and weapons, and the macro uses only listed ones. 1. Send items: missing says what a hunt lacks. 2. Find a wand, staff or orb and the weapon the character fights with among what it carries, and send items.add with their object ids; add healing kits the same way. 3. Send items again until missing is empty. 4. Send hunt, and buff if every buff is to be cast afresh first: buffs are cast while the macro runs, and it casts the ones that are due by itself. To have corpses looted, load a loot profile with profile.load, kind loot."),
+            text("A new character's profile lists none of its wands and weapons, and the macro uses only listed ones. 1. Send items: missing says what a hunt lacks. 2. Find a wand, staff or orb and the weapon the character fights with among what it carries, and send items.add with their object ids; add healing kits the same way. 3. Send items again until missing is empty. 4. Send hunt, and buff if every buff is to be cast afresh first: buffs are cast while the macro runs, and it casts the ones that are due by itself. The first buffing of a character can take some minutes; a hunt's seconds do not count until it is done. To have corpses looted, load a loot profile with profile.load, kind loot."),
         )
         .with("ops", JsonValue::array(ops))
         .with("example", example)
@@ -365,6 +365,8 @@ impl Tank {
             Step::Hunt(request) => Some(request),
             _ => None,
         });
+        // One not begun has its preparing before it.
+        let mut preparing = queued.is_some();
         let mut guarding = false;
         let mut warnings: &[String] = &[];
         let (state, reason, kills, seconds, request) = match (queued, &control.hunt) {
@@ -376,6 +378,7 @@ impl Tank {
                 request,
             ),
             (None, Some(hunt)) => {
+                preparing = hunt.is_preparing();
                 guarding = hunt.is_guarding();
                 warnings = &hunt.warnings;
                 (
@@ -394,6 +397,7 @@ impl Tank {
         };
         JsonValue::object([
             ("state", text(state.word())),
+            ("preparing", JsonValue::Bool(preparing)),
             ("guarding", JsonValue::Bool(guarding)),
             ("reason", text_or_null(reason)),
             ("kills", wire::count(u64::from(kills))),

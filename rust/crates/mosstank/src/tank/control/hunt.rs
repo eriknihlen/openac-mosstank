@@ -21,6 +21,10 @@ use super::report::ActivityKind;
 use super::wire::{DEFAULT_HUNT_SECONDS, HuntRequest};
 use crate::client::TankClient;
 
+/// How long a hunt may prepare before its seconds count anyway,
+/// milliseconds.
+const PREPARING_MS: u64 = 600_000;
+
 /// How long the looter may go on after the last kill, milliseconds.
 const LAST_LOOT_MS: u64 = 30_000;
 
@@ -65,6 +69,12 @@ pub(super) struct Hunt {
     /// What its caller should know, as things stood when it began.
     pub(super) warnings: Vec<String>,
     started_ms: u64,
+    /// When its seconds began to count: the buffs due at its start were on,
+    /// or it had its first fight. None while it prepares.
+    prepared_ms: Option<u64>,
+    /// The buff rule's idle looks as it began: one more, and the buffs are
+    /// on.
+    idle_looks: u64,
     ended_ms: Option<u64>,
     /// The macro runs only for it, so it stops after it.
     started_macro: bool,
@@ -84,10 +94,18 @@ impl Hunt {
         }
     }
 
-    /// How long it has run, or ran, seconds.
+    /// How long it has run, or ran, seconds, its preparing not counted.
     #[allow(clippy::cast_precision_loss)]
     pub(super) fn seconds(&self, now: u64) -> f64 {
-        self.ended_ms.unwrap_or(now).saturating_sub(self.started_ms) as f64 / 1000.0
+        let end = self.ended_ms.unwrap_or(now);
+        let since = self.prepared_ms.unwrap_or(end);
+        end.saturating_sub(since) as f64 / 1000.0
+    }
+
+    /// Whether it still casts the buffs due as it began, before its first
+    /// fight.
+    pub(super) fn is_preparing(&self) -> bool {
+        self.state == HuntState::Running && self.prepared_ms.is_none()
     }
 
     /// Whether only the last kill's loot is left.
@@ -131,7 +149,7 @@ fn hunt_warnings(core: &Core, meta_enabled: bool, request: &HuntRequest) -> Vec<
     let navigation = &core.settings.navigation;
     if !request.seconds_given {
         warnings.push(format!(
-            "no seconds were given: the hunt ends after {DEFAULT_HUNT_SECONDS} seconds at the latest"
+            "no seconds were given: the hunt ends after {DEFAULT_HUNT_SECONDS} seconds at the latest, its first buffing not counted"
         ));
     }
     let minimum = core.settings.combat.minimum_range;
@@ -266,6 +284,8 @@ impl Core {
             reason: None,
             kills: 0,
             started_ms: now,
+            prepared_ms: None,
+            idle_looks: self.buff_rule.idle_looks(),
             ended_ms: None,
             started_macro: self.hunt_owns_macro(),
             combat_on: self.settings.combat.enabled,
@@ -362,6 +382,9 @@ impl Tank {
         let macro_runs = self.core.combat.enabled();
         let combat_on = self.core.settings.combat.enabled;
         let loading = self.core.staged_load.is_some();
+        let fights =
+            self.core.combat.has_target() && self.working_kind() == Some(ActivityKind::Fighting);
+        let idle_looks = self.core.buff_rule.idle_looks();
         let core = &mut self.core;
         // A settings profile half loaded says nothing of the switch.
         if !loading
@@ -390,6 +413,14 @@ impl Tank {
         if !loading && hunt.combat_on && !combat_on {
             core.end_hunt(client, HuntState::Stopped, "combat was switched off");
             return;
+        }
+        if hunt.prepared_ms.is_none()
+            && (idle_looks > hunt.idle_looks
+                || fights
+                || hunt.kills > 0
+                || now.saturating_sub(hunt.started_ms) >= PREPARING_MS)
+        {
+            hunt.prepared_ms = Some(now);
         }
         if hunt.seconds(now) >= hunt.request.seconds {
             core.finish_hunt(client, "the time is up");

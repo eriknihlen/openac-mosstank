@@ -279,7 +279,10 @@ them:
   count toward `kills`. A creature the monster rules leave alone is left alone
   even when named.
 - A hunt ends on its `kills` (this character's own killing blows) or its
-  `seconds` (1800 when not given), or when combat is switched off. One that is
+  `seconds` (1800 when not given), or when combat is switched off. The seconds
+  count from when the buffs due at its start are on, or from its first fight:
+  until then, 600 seconds at most, `status.hunt` says `preparing` (a first
+  buffing can take some minutes). One that is
   done and had started the macro leaves it on guard for `guard` seconds (60; 0
   for none): it heals, buffs and defends, and seeks, loots and walks nothing,
   while the meta waits. `status.hunt` then says `done` with `guarding` true.

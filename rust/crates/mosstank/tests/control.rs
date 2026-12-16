@@ -2000,3 +2000,123 @@ fn help_tells_how_to_set_up_a_new_character() {
     let add = ops.iter().find(|op| word(op, "op") == "items.add").unwrap();
     assert!(word(add, "does").contains("settings profile, for good"));
 }
+
+// ---- The opening buffs --------------------------------------------------------------
+
+/// A new character with its wand and axe listed, nothing about to fight.
+fn set_up() -> (World, MossTank) {
+    let (mut world, mut plugin) = newcomer();
+    world.automation().hostile_targets.clear();
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"items.add","ids":[10,20]}"#,
+    );
+    ticks(&mut world, &mut plugin, 40);
+    (world, plugin)
+}
+
+const SHORT: &str = r#"{"op":"hunt","seconds":5,"distance":30,"guard":0}"#;
+
+fn preparing(world: &mut World, plugin: &mut MossTank) -> bool {
+    let told = status(world, plugin);
+    assert_eq!(word(&told, "hunt.state"), "running", "{told:?}");
+    at(&told, "hunt.preparing").as_bool().unwrap()
+}
+
+#[test]
+fn a_hunts_seconds_count_once_its_opening_buffs_are_on() {
+    let (mut world, mut plugin) = set_up();
+    // The server is slow to answer the casts.
+    world.automation().suppress_cast_completion = true;
+    done(&mut world, &mut plugin, SHORT);
+    assert!(preparing(&mut world, &mut plugin), "still queued");
+    run(&mut world, &mut plugin, 30);
+    assert!(!world.cast_spell_ids().is_empty(), "no buff was cast");
+    assert!(preparing(&mut world, &mut plugin), "30 s of buffing");
+    assert_eq!(
+        at(&status(&mut world, &mut plugin), "hunt.seconds").as_i64(),
+        Some(0)
+    );
+
+    world.automation().suppress_cast_completion = false;
+    for _ in 0..30 {
+        if !preparing(&mut world, &mut plugin) {
+            break;
+        }
+        run(&mut world, &mut plugin, 1);
+    }
+    assert!(!preparing(&mut world, &mut plugin), "the buff is on");
+    run(&mut world, &mut plugin, 3);
+    assert!(!preparing(&mut world, &mut plugin), "its 5 s are not over");
+    run(&mut world, &mut plugin, 3);
+    let over = status(&mut world, &mut plugin);
+    assert_eq!(word(&over, "hunt.state"), "done");
+    assert_eq!(at(&over, "hunt.preparing"), &JsonValue::Bool(false));
+    assert_eq!(at(&over, "hunt.seconds").as_i64(), Some(5));
+}
+
+#[test]
+fn a_hunt_that_cannot_finish_its_buffs_prepares_ten_minutes_at_most() {
+    let (mut world, mut plugin) = set_up();
+    world.automation().suppress_cast_completion = true;
+    done(&mut world, &mut plugin, SHORT);
+    run(&mut world, &mut plugin, 1);
+    world.fake.clock.monotonic_ms += 590_000;
+    run(&mut world, &mut plugin, 1);
+    assert!(preparing(&mut world, &mut plugin));
+    world.fake.clock.monotonic_ms += 9_000;
+    run(&mut world, &mut plugin, 1);
+    assert!(!preparing(&mut world, &mut plugin));
+    run(&mut world, &mut plugin, 6);
+    let over = status(&mut world, &mut plugin);
+    assert_eq!(word(&over, "hunt.state"), "done");
+    assert_eq!(word(&over, "hunt.reason"), "the time is up");
+}
+
+#[test]
+fn the_first_fight_ends_the_preparing() {
+    // Asked for while the macro already fights: it is not looked at first.
+    let (mut world, mut plugin) = fighter(&[(DRUDGE, "Drudge Slinker", 2.0)]);
+    world.vt(&mut plugin, "start");
+    run(&mut world, &mut plugin, 5);
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(word(&told, "activity_kind"), "fighting");
+    done(&mut world, &mut plugin, SHORT);
+    // A frame too short for a pass.
+    world.frame(&mut plugin, 0.001);
+    assert!(!preparing(&mut world, &mut plugin));
+
+    // So does a kill while the buffs are cast.
+    let (mut world, mut plugin) = set_up();
+    world.automation().suppress_cast_completion = true;
+    done(&mut world, &mut plugin, SHORT);
+    run(&mut world, &mut plugin, 5);
+    assert!(preparing(&mut world, &mut plugin));
+    world.post_chat(&mut plugin, "You killed Drudge Slinker!");
+    run(&mut world, &mut plugin, 1);
+    assert!(!preparing(&mut world, &mut plugin));
+}
+
+#[test]
+fn only_the_buffs_due_as_the_hunt_begins_are_waited_for() {
+    // An earlier run had every buff on; now they are due again.
+    let (mut world, mut plugin) = set_up();
+    done(&mut world, &mut plugin, SHORT);
+    run(&mut world, &mut plugin, 15);
+    let first = status(&mut world, &mut plugin);
+    assert_eq!(word(&first, "hunt.state"), "done", "{first:?}");
+    world.automation().active_enchantments.clear();
+    world.automation().suppress_cast_completion = true;
+    done(&mut world, &mut plugin, SHORT);
+    run(&mut world, &mut plugin, 5);
+    assert!(preparing(&mut world, &mut plugin));
+
+    // With buffing off there is nothing to wait for.
+    done(&mut world, &mut plugin, r#"{"op":"stop"}"#);
+    run(&mut world, &mut plugin, 1);
+    world.vt(&mut plugin, "opt set EnableBuffing false");
+    done(&mut world, &mut plugin, SHORT);
+    run(&mut world, &mut plugin, 2);
+    assert!(!preparing(&mut world, &mut plugin));
+}

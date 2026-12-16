@@ -170,6 +170,8 @@ pub struct BuffSelfRule {
     cast_outcome: CastAttemptOutcome,
     cast_outcome_spell_id: u32,
     decline_reason: String,
+    /// How often a look found nothing to cast ([`Self::idle_looks`]).
+    idle_looks: u64,
     item_missing_warnings: HashSet<String>,
     last_cast_refusal: Option<String>,
     timer_world: String,
@@ -226,6 +228,7 @@ impl BuffSelfRule {
             cast_outcome: CastAttemptOutcome::None,
             cast_outcome_spell_id: 0,
             decline_reason: String::new(),
+            idle_looks: 0,
             item_missing_warnings: HashSet::new(),
             last_cast_refusal: None,
             timer_world: String::new(),
@@ -277,6 +280,14 @@ impl BuffSelfRule {
     #[must_use]
     pub fn decline_reason(&self) -> &str {
         &self.decline_reason
+    }
+
+    /// How often the rule looked and found no buff to cast, none being due or
+    /// buffing being off: it moves on once the buffs that were due are on.
+    /// A look put off (an item in use) does not count.
+    #[must_use]
+    pub fn idle_looks(&self) -> u64 {
+        self.idle_looks
     }
 
     /// The item timers.
@@ -751,6 +762,7 @@ impl BuffSelfRule {
 
         if !turn.settings.enabled {
             "EnableBuffing is off".clone_into(&mut self.decline_reason);
+            self.idle_looks += 1;
             return self.pause_burst(turn);
         }
 
@@ -793,6 +805,7 @@ impl BuffSelfRule {
                 "nothing is due within {within}s that this character can cast \
                  ({known} self buffs known, {carried})"
             );
+            self.idle_looks += 1;
             return self.end_burst_at(turn, idle);
         };
 
