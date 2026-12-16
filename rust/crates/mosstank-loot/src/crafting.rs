@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use ac_plugin_abi::character::{Skill, Training};
 use ac_plugin_abi::items::{InventoryItem, ItemStatus};
-use mosstank_automation::Automation;
+use mosstank_automation::{Automation, refusal_reason};
 use mosstank_dotnet::collections::{OrdinalStringSet, fold_ignore_case};
 use mosstank_dotnet::text::{casing, ordinal};
 use mosstank_formats::gameinfo::{VtankCraftDatabase, VtankCraftRecipe, VtankGameInfoDatabase};
@@ -872,9 +872,9 @@ impl CraftingController {
         if completion.revision != 0 && completion.revision != self.observed_inventory_completion {
             self.observed_inventory_completion = completion.revision;
             if completion.source_id == split_plan.first_object_id {
-                if completion.weenie_error != 0 {
+                if completion.refused {
                     self.status =
-                        format!("AutoCraft split failed (0x{:X})", completion.weenie_error);
+                        format!("AutoCraft split failed ({})", refusal_reason(&completion));
                     self.clear_pending_split(scan_interval);
                     return true;
                 }

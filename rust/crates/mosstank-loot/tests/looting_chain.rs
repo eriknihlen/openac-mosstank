@@ -797,6 +797,7 @@ fn exhausted_stack_pickup_advances_to_remaining_loot() {
                     kind: completion_kind,
                     source_id: PEA,
                     weenie_error: error,
+                    refused: error != 0,
                 }
             };
         }
@@ -833,6 +834,7 @@ fn unrelated_or_old_merge_failure_does_not_interrupt_pending_pickup() {
             kind: InventoryCommandKind::Merge,
             source_id: PEA,
             weenie_error: 1,
+            refused: true,
         };
         assert!(stage.tick(0.3));
         stage.world.items_busy = true;
@@ -842,6 +844,7 @@ fn unrelated_or_old_merge_failure_does_not_interrupt_pending_pickup() {
             kind: InventoryCommandKind::Merge,
             source_id: if old { PEA } else { PEA + 1 },
             weenie_error: 1,
+            refused: true,
         };
         assert!(stage.tick(0.3));
         assert_eq!(stage.world.picked, [PEA], "old {old}");

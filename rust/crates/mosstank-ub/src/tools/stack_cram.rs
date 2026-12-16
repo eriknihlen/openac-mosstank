@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 
 use ac_plugin_abi::items::{InventoryCompletion, InventoryItem, ItemStatus};
+use mosstank_automation::refusal_reason;
 use mosstank_settings::model::InventorySettings;
 
 use crate::commands::UbCall;
@@ -42,7 +43,7 @@ pub struct InventoryMaintenancePlan {
 }
 
 fn is_success(completion: &InventoryCompletion) -> bool {
-    completion.revision != 0 && completion.weenie_error == 0
+    completion.revision != 0 && !completion.refused
 }
 
 /// The next move: a stack first when stacking is on, otherwise (or when
@@ -346,7 +347,7 @@ impl InventoryMaintenanceController {
         } else {
             let attempts = self.attempts.get(&key).copied().unwrap_or_default() + 1;
             self.attempts.insert(key, attempts);
-            self.status = format!("Stack/Cram failed (0x{:X})", completion.weenie_error);
+            self.status = format!("Stack/Cram failed ({})", refusal_reason(completion));
             if attempts > AUTHENTIC_ABANDON_ATTEMPTS {
                 self.ignored.insert(pending.source_object_id);
                 self.ignored.insert(pending.target_object_id);

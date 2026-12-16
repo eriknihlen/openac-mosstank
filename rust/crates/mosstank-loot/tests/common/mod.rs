@@ -456,6 +456,7 @@ impl World {
             kind: ac_plugin_abi::items::InventoryCommandKind::Pickup,
             source_id: object_id,
             weenie_error: 0,
+            refused: false,
         };
     }
 

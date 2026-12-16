@@ -24,4 +24,4 @@ pub mod team;
 
 pub use locks::{ActionLockKind, ActionLockTable, SharedActionLocks};
 pub use spells::{SpellCatalog, SpellTable, StaticSpellCatalog};
-pub use surface::{Automation, RoomAhead};
+pub use surface::{Automation, RoomAhead, refusal_reason};

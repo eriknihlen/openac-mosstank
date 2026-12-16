@@ -263,6 +263,7 @@ fn a_pet_device_refused_while_its_pet_is_out_is_asked_for_again_later() {
             kind: InventoryCommandKind::Give,
             source_id: 0x8000_0010,
             weenie_error: 0x0426,
+            refused: true,
         },
         ..ItemState::default()
     });
@@ -322,6 +323,7 @@ fn a_target_too_busy_for_a_gift_is_asked_again_once_the_line_says_so() {
             kind: InventoryCommandKind::Give,
             source_id: 0x8000_0010,
             weenie_error: 0,
+            refused: true,
         },
         ..ItemState::default()
     });

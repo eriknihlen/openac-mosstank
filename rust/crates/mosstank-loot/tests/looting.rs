@@ -684,6 +684,7 @@ fn exhausted_pickup_receipt_does_not_steal_the_next_items_transfer() {
         kind: ac_plugin_abi::items::InventoryCommandKind::Pickup,
         source_id: FIRST,
         weenie_error: 1,
+        refused: true,
     };
     assert!(controller.tick(&mut world, 0.1, true));
     world.complete_appraisal(SECOND, false);

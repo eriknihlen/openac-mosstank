@@ -105,6 +105,7 @@ fn land(rig: &mut Rig, object_id: u32, container: u32) {
         kind: InventoryCommandKind::Move,
         source_id: object_id,
         weenie_error: 0,
+        refused: false,
     };
 }
 
