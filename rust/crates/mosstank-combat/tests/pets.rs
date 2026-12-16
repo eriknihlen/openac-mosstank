@@ -820,6 +820,36 @@ fn summons_with_monsters_in_range_and_no_selected_target() {
     assert_eq!(client.uses, [1]);
 }
 
+// Not a port: a bounded hunt's limits are the summoner's too.
+#[test]
+fn a_hunt_summons_only_for_what_it_hunts_and_within_its_distance() {
+    use mosstank_combat::hunt::HuntScope;
+    let mut client = ready();
+    client.targets[0].distance = 20.0;
+    let settings = summon_settings();
+    let mut rule = SummonPetRule::new();
+    assert!(!valid(&mut rule, &mut client, &settings, 0.3));
+
+    let drudges = HuntScope::new(&["drudge".to_owned()], Some(30.0), 5.0, true);
+    rule.set_hunt(Some(drudges.clone()));
+    rule.reset();
+    assert!(valid(&mut rule, &mut client, &settings, 0.3));
+    rule.set_hunt(Some(drudges.only_defending()));
+    assert!(!valid(&mut rule, &mut client, &settings, 0.3));
+    client.targets[0].distance = 4.0;
+    assert!(valid(&mut rule, &mut client, &settings, 0.3));
+    client.targets[0].distance = 20.0;
+    rule.set_hunt(Some(HuntScope::new(
+        &["olthoi".to_owned()],
+        Some(30.0),
+        5.0,
+        true,
+    )));
+    assert!(!valid(&mut rule, &mut client, &settings, 0.3));
+    rule.set_hunt(None);
+    assert!(!valid(&mut rule, &mut client, &settings, 0.3));
+}
+
 // Source: tests/AcDream.Plugins.MossTank.Tests/SummonPetRuleTests.cs :: AnEssenceIsKnownByTheHostsPetDeviceFlag
 #[test]
 fn an_essence_is_known_by_the_hosts_pet_device_flag() {

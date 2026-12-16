@@ -16,6 +16,7 @@
 mod actions;
 mod autostart;
 mod commands;
+mod control;
 mod death_hold;
 mod diagnostics;
 mod display;
@@ -71,6 +72,9 @@ use mosstank_vendor::FellowshipManager;
 use crate::client::TankClient;
 
 pub(crate) use commands::{UB_VERB, VTANK_VERB};
+pub(crate) use control::{
+    SERVICE_DESCRIPTION as CONTROL_DESCRIPTION, SERVICE_NAME as CONTROL_SERVICE,
+};
 pub use rules::{TankCx, TankFamily};
 
 /// The macro's own chat prefix (`MossTankChat`).
@@ -355,6 +359,8 @@ pub struct Core {
     /// The session's own records: the action history and debug log, the
     /// kill statistics, the game database check, the published meta state.
     pub(crate) session: session::SessionParts,
+    /// What the control service was asked and what came of it.
+    pub(crate) control: control::ControlState,
     /// Answers worked out from the client's data, kept while that data is
     /// the same.
     pub(crate) memo: Memos,
@@ -402,6 +408,14 @@ const ONBOARDING_KEY: &str = "onboarding/v1.txt";
 pub(crate) const LOOT_PATTERNS_PER_TICK: usize = 4;
 
 impl Core {
+    /// Whether corpses are looted: `EnableLooting`, or a hunt's word while
+    /// one runs.
+    pub(crate) fn loots(&self) -> bool {
+        self.loot
+            .hunt_loots
+            .unwrap_or(self.settings.inventory.loot.enabled)
+    }
+
     /// A macro log line (`EmitMacroLog`).
     pub(crate) fn emit_macro_log(
         &mut self,
@@ -505,6 +519,7 @@ impl Core {
             self.stop(client, notice);
         }
         notice.clone_into(&mut self.status);
+        self.end_hunt(client, control::HuntState::Stopped, notice);
         self.set_macro_running(client, false);
     }
 
@@ -879,6 +894,7 @@ impl Tank {
             panel: panel::PanelState::default(),
             peers: peers::PeerState::default(),
             session,
+            control: control::ControlState::default(),
             memo: Memos::default(),
             nav_lines: nav_lines::NavLines::default(),
         };
@@ -1274,7 +1290,7 @@ impl Tank {
                 self.core.settings.navigation.enabled,
                 self.core.navigation.is_client_walking(),
             ),
-            self.core.settings.inventory.loot.enabled,
+            self.core.loots(),
             self.core.walk_clock - self.core.last_attack_seconds,
         )
     }
@@ -1303,6 +1319,7 @@ impl Tank {
         // The kill statistics hear the client before the meta does: the C#
         // recorder subscribes first.
         cx.core.kill_statistics_event(cx.client, event);
+        cx.core.count_own_kill(event);
         // The Mag features hear it next (the combat tracker reads the same
         // chat lines).
         cx.mag_event(event);
@@ -1329,6 +1346,11 @@ impl Tank {
                 // The character leaves the world: a log out asked for a
                 // lost death teleport happened.
                 cx.core.pending_relog = None;
+                cx.core.end_hunt(
+                    cx.client,
+                    control::HuntState::Stopped,
+                    control::LEFT_THE_WORLD,
+                );
                 cx.with_engine(|engine, host, services| engine.on_logoff(host, services));
             }
             Event::LocalPlayerDied(message) => {
@@ -1462,6 +1484,8 @@ impl Tank {
         });
         cx.dispose_aliases();
         cx.dispose_display_tools();
+        cx.core
+            .end_hunt(cx.client, control::HuntState::Stopped, "the plugin stopped");
         if cx.core.combat.enabled() {
             cx.core.set_macro_running(cx.client, false);
         }
@@ -1592,7 +1616,7 @@ impl Core {
     /// C#): kept current before every call that can kill.
     pub(crate) fn sync_route_after_kill(&self) {
         self.route_after_kill
-            .set(self.settings.inventory.loot.holds_route_after_kill());
+            .set(self.loots() && !self.settings.inventory.loot.loot_only_rare_corpses);
     }
 }
 

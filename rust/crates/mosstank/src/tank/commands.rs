@@ -90,16 +90,18 @@ pub(crate) fn execute_vtank(cx: &mut TankCx<'_>, input: &str) {
         "" | "help" => vtank_help(cx.client, &arguments),
         "ub" => execute_ub(cx, ""),
         "start" => {
-            if cx.core.combat.enabled() {
+            // Why it did not start has been said by the start itself.
+            if cx.core.take_macro_from_hunt() {
+                Core::write_vtank(
+                    cx.client,
+                    "Macro is already running for a hunt; it keeps running after it.",
+                );
+            } else if cx.core.start_macro(cx.client) == MacroStart::AlreadyRunning {
                 Core::write_vtank(cx.client, "Macro is already running.");
-            } else {
-                cx.core.set_macro_running(cx.client, true);
             }
         }
         "stop" => {
-            if cx.core.combat.enabled() {
-                cx.core.set_macro_running(cx.client, false);
-            }
+            cx.core.stop_macro(cx.client);
             Core::write_vtank(cx.client, "Macro stopped.");
         }
         "forcebuff" => cx.core.force_buff(cx.client),
@@ -207,6 +209,71 @@ pub(crate) fn command_failed(client: &mut dyn TankClient, error: &str) {
         .log_error(&format!("MossTank /vt command failed. {error}"));
 }
 
+/// How a start of the macro went.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum MacroStart {
+    /// It runs now.
+    Started,
+    /// It ran already.
+    AlreadyRunning,
+    /// It does not run, and why.
+    Refused(String),
+}
+
+/// Why a command did nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CommandError {
+    /// The line that answers it.
+    Notice(String),
+    /// A failure the C# throws out of the command ([`command_failed`]).
+    Failed(String),
+}
+
+impl CommandError {
+    /// Says it in chat as the `/vt` command does.
+    fn say(&self, client: &mut dyn TankClient) {
+        match self {
+            Self::Notice(line) => Core::write_vtank(client, line),
+            Self::Failed(error) => command_failed(client, error),
+        }
+    }
+
+    /// What went wrong, in words.
+    pub(crate) fn text(&self) -> &str {
+        match self {
+            Self::Notice(text) | Self::Failed(text) => text,
+        }
+    }
+}
+
+impl Core {
+    /// Starts the macro (`/vt start`).
+    pub(crate) fn start_macro(&mut self, client: &mut dyn TankClient) -> MacroStart {
+        if self.combat.enabled() {
+            return MacroStart::AlreadyRunning;
+        }
+        let has_profile = self.profiles.has_active_profile();
+        self.set_macro_running(client, true);
+        if self.combat.enabled() {
+            return MacroStart::Started;
+        }
+        // Without a settings profile the shell's status says why, else the
+        // fight's does.
+        MacroStart::Refused(if has_profile {
+            self.combat.status().to_owned()
+        } else {
+            self.status.clone()
+        })
+    }
+
+    /// Stops the macro (`/vt stop`).
+    pub(crate) fn stop_macro(&mut self, client: &mut dyn TankClient) {
+        if self.combat.enabled() {
+            self.set_macro_running(client, false);
+        }
+    }
+}
+
 /// .NET's `bool.ToString()`.
 fn pascal(value: bool) -> &'static str {
     if value { "True" } else { "False" }
@@ -292,18 +359,26 @@ fn settings_command(cx: &mut TankCx<'_>, arguments: &str) {
         }
         return;
     }
-    let selected = match cx.core.profiles.select(cx.client.stores(), Some(&name)) {
-        Ok(selected) => selected,
-        Err(error) => return command_failed(cx.client, &error),
-    };
+    if let Err(error) = load_settings_profile(cx, &name) {
+        error.say(cx.client);
+    }
+}
+
+/// `/vt settings load`: the profile picked and its load begun, a step a
+/// tick (register PROF-1).
+pub(crate) fn load_settings_profile(cx: &mut TankCx<'_>, name: &str) -> Result<(), CommandError> {
+    let selected = cx
+        .core
+        .profiles
+        .select(cx.client.stores(), Some(name))
+        .map_err(CommandError::Failed)?;
     if !selected {
-        Core::write_vtank(
-            cx.client,
-            &format!("Settings profile '{name}' was not found."),
-        );
-        return;
+        return Err(CommandError::Notice(format!(
+            "Settings profile '{name}' was not found."
+        )));
     }
     cx.load_picked_settings_for_command();
+    Ok(())
 }
 
 /// `/vt nav [save/load] name`, and `/vt navaf`.
@@ -333,22 +408,31 @@ fn route_profile_command(cx: &mut TankCx<'_>, arguments: &str, af: bool) {
         }
         return;
     }
-    let selected = match cx
+    match load_route_profile(cx, &file_name, af) {
+        Ok((_, line)) => Core::write_vtank(cx.client, &line),
+        Err(error) => error.say(cx.client),
+    }
+}
+
+/// `/vt nav load` and `/vt navaf load`: whether the route in memory is now
+/// the file's, and the line that answers the command.
+pub(crate) fn load_route_profile(
+    cx: &mut TankCx<'_>,
+    file_name: &str,
+    af: bool,
+) -> Result<(bool, String), CommandError> {
+    let selected = cx
         .core
         .route_profiles
-        .select(cx.client.stores(), Some(&file_name), af)
-    {
-        Ok(selected) => selected,
-        Err(error) => return command_failed(cx.client, &error),
-    };
+        .select(cx.client.stores(), Some(file_name), af)
+        .map_err(CommandError::Failed)?;
     if !selected {
         if af {
-            Core::write_vtank(
-                cx.client,
-                &format!("Navigation profile {file_name} was not found."),
-            );
-            return;
+            return Err(CommandError::Notice(format!(
+                "Navigation profile {file_name} was not found."
+            )));
         }
+        let bare_name = strip_extension(file_name, &[".nav", ".af"]);
         let spells = super::profiles::SpellsSnapshot::read(cx.client);
         let imported = cx.core.route_profiles.try_import_legacy(
             cx.client.stores(),
@@ -356,25 +440,22 @@ fn route_profile_command(cx: &mut TankCx<'_>, arguments: &str, af: bool) {
             &mut cx.core.settings.navigation,
             Some(&spells),
         );
-        match imported {
-            Ok((true, notice)) => {
-                let core = &mut *cx.core;
-                let mut turn = route_turn!(cx.client, core);
-                core.navigation.reset(&mut turn);
-                Core::write_vtank(cx.client, &notice);
-            }
-            Ok((false, notice)) => Core::write_vtank(cx.client, &notice),
-            Err(error) => command_failed(cx.client, &error),
+        let (read, notice) = imported.map_err(CommandError::Failed)?;
+        if !read {
+            return Err(CommandError::Notice(notice));
         }
-        return;
+        let core = &mut *cx.core;
+        let mut turn = route_turn!(cx.client, core);
+        core.navigation.reset(&mut turn);
+        return Ok((true, notice));
     }
-    cx.load_route_profile();
-    match cx.core.route_profiles.selected(cx.client.stores()) {
-        Ok(selected) => {
-            Core::write_vtank(cx.client, &format!("Loaded navigation profile {selected}."));
-        }
-        Err(error) => command_failed(cx.client, &error),
-    }
+    let loaded = cx.load_route_profile();
+    let selected = cx
+        .core
+        .route_profiles
+        .selected(cx.client.stores())
+        .map_err(CommandError::Failed)?;
+    Ok((loaded, format!("Loaded navigation profile {selected}.")))
 }
 
 /// `/vt loot [load/new] name`.
@@ -407,38 +488,46 @@ fn loot_profile_command(cx: &mut TankCx<'_>, arguments: &str) {
         }
         return;
     }
-    let exists = match cx
+    match load_loot_profile(cx, &name) {
+        Ok(Some(line)) => Core::write_vtank(cx.client, &line),
+        // The load says how it went once it is done.
+        Ok(None) => {}
+        Err(error) => error.say(cx.client),
+    }
+}
+
+/// `/vt loot load`: a profile of that name picked and its load begun, a
+/// step a tick (register PROF-1), or an old one imported, with its line.
+pub(crate) fn load_loot_profile(
+    cx: &mut TankCx<'_>,
+    name: &str,
+) -> Result<Option<String>, CommandError> {
+    let exists = cx
         .core
         .loot_profiles
-        .exists(cx.client.stores(), Some(&name))
-    {
-        Ok(exists) => exists,
-        Err(error) => return command_failed(cx.client, &error),
-    };
+        .exists(cx.client.stores(), Some(name))
+        .map_err(CommandError::Failed)?;
     if exists {
-        cx.pick_loot_profile(&name, true);
-        return;
+        cx.pick_loot_profile(name, true);
+        return Ok(None);
     }
     let loot = &mut cx.core.settings.inventory.loot;
     let mut rules = std::mem::take(&mut loot.rules);
     let imported = cx.core.loot_profiles.try_import_legacy(
         cx.client.stores(),
-        Some(&name),
+        Some(name),
         &mut rules,
         Some(loot),
     );
     cx.core.settings.inventory.loot.rules = rules;
-    match imported {
-        Ok((true, notice)) => {
-            let core = &mut *cx.core;
-            let lent = super::rules::lent_loot!(core);
-            lent.loot.reset(cx.client.looter());
-            drop(lent);
-            Core::write_vtank(cx.client, &notice);
-        }
-        Ok((false, notice)) => Core::write_vtank(cx.client, &notice),
-        Err(error) => command_failed(cx.client, &error),
+    let (read, notice) = imported.map_err(CommandError::Failed)?;
+    if !read {
+        return Err(CommandError::Notice(notice));
     }
+    let core = &mut *cx.core;
+    let lent = super::rules::lent_loot!(core);
+    lent.loot.reset(cx.client.looter());
+    Ok(Some(notice))
 }
 
 /// The file `/vt meta load <name>` (or `/vt metaaf`) names.
@@ -562,16 +651,7 @@ fn meta_profile_command(cx: &mut TankCx<'_>, arguments: &str, af: bool) {
         return;
     }
     if operation == "load" {
-        // A meta the name picks is read a step a tick (register PROF-1).
-        if cx.pick_meta_for_command(&name, af) {
-            return;
-        }
-        if let Some(profile) = cx.core.load_meta_profile_command(cx.client, &name, af) {
-            cx.with_engine(|engine, host, services| {
-                engine.replace_profile(host, services, profile)
-            });
-            cx.after_meta_load();
-        }
+        load_meta_profile(cx, &name, af);
         return;
     }
     let name = strip_extension(&name, &[".json"]);
@@ -590,6 +670,49 @@ fn meta_profile_command(cx: &mut TankCx<'_>, arguments: &str, af: bool) {
     Core::write_vtank(cx.client, &notice);
 }
 
+/// `/vt meta load` and `/vt metaaf load`; the load says how it went.
+pub(crate) fn load_meta_profile(cx: &mut TankCx<'_>, name: &str, af: bool) {
+    // A meta the name picks is read a step a tick (register PROF-1).
+    if cx.pick_meta_for_command(name, af) {
+        return;
+    }
+    if let Some(profile) = cx.core.load_meta_profile_command(cx.client, name, af) {
+        cx.with_engine(|engine, host, services| engine.replace_profile(host, services, profile));
+        cx.after_meta_load();
+    }
+}
+
+/// `/vt opt get`: the option's own name and its value.
+pub(crate) fn read_option(
+    cx: &TankCx<'_>,
+    name: &str,
+) -> Result<(&'static str, ExpressionValue), CommandError> {
+    let canonical = options::canonical(name)
+        .ok_or_else(|| CommandError::Notice("Option get: Invalid option specified.".to_owned()))?;
+    Ok((canonical, cx.get_meta_option(canonical)))
+}
+
+/// `/vt opt set`: the value typed, read as the option's type and written;
+/// the option's own name and its value now.
+pub(crate) fn write_option(
+    cx: &mut TankCx<'_>,
+    name: &str,
+    raw_value: &str,
+) -> Result<(&'static str, ExpressionValue), CommandError> {
+    let canonical = options::canonical(name)
+        .ok_or_else(|| CommandError::Notice("Option set: Invalid option specified.".to_owned()))?;
+    let declared = options::declared_type(canonical);
+    let value = try_parse_option_value(raw_value, Some(declared)).ok_or_else(|| {
+        CommandError::Notice(format!(
+            "Option set: bad value. {canonical} takes a {}.",
+            declared_clr_type_name(declared)
+        ))
+    })?;
+    cx.set_meta_option(canonical, &value)
+        .map_err(|error| CommandError::Failed(error.message()))?;
+    Ok((canonical, cx.get_meta_option(canonical)))
+}
+
 /// `/vt opt [list/get/set/setinall/toggle]`.
 fn option_command(cx: &mut TankCx<'_>, arguments: &str) {
     let (operation, tail) = split_head(arguments);
@@ -606,35 +729,19 @@ fn option_command(cx: &mut TankCx<'_>, arguments: &str) {
             }
         }
         "toggle" => toggle_option(cx, &tail),
-        "get" => {
-            let Some(canonical) = options::canonical(&tail) else {
-                Core::write_vtank(cx.client, "Option get: Invalid option specified.");
-                return;
-            };
-            let value = cx.get_meta_option(canonical).to_display_string();
-            Core::write_vtank(cx.client, &format!("Option {canonical} = {value}"));
-        }
+        "get" => match read_option(cx, &tail) {
+            Ok((canonical, value)) => {
+                let value = value.to_display_string();
+                Core::write_vtank(cx.client, &format!("Option {canonical} = {value}"));
+            }
+            Err(error) => error.say(cx.client),
+        },
         "set" | "setinall" => {
             let (name, raw_value) = split_head(&tail);
-            let Some(canonical) = options::canonical(&name) else {
-                Core::write_vtank(cx.client, "Option set: Invalid option specified.");
-                return;
+            let (canonical, value) = match write_option(cx, &name, &raw_value) {
+                Ok(written) => written,
+                Err(error) => return error.say(cx.client),
             };
-            let declared = options::declared_type(canonical);
-            let Some(value) = try_parse_option_value(&raw_value, Some(declared)) else {
-                Core::write_vtank(
-                    cx.client,
-                    &format!(
-                        "Option set: bad value. {canonical} takes a {}.",
-                        declared_clr_type_name(declared)
-                    ),
-                );
-                return;
-            };
-            if let Err(error) = cx.set_meta_option(canonical, &value) {
-                command_failed(cx.client, &error.message());
-                return;
-            }
             if ordinal::equals_ignore_case(&operation, "setinall") {
                 cx.core.flush_saves(cx.client);
                 let count = cx.core.profiles.set_option_in_all(
@@ -652,7 +759,7 @@ fn option_command(cx: &mut TankCx<'_>, arguments: &str) {
                     Err(error) => command_failed(cx.client, &error),
                 }
             } else {
-                let value = cx.get_meta_option(canonical).to_display_string();
+                let value = value.to_display_string();
                 Core::write_vtank(cx.client, &format!("Set option {canonical} = {value}"));
             }
         }

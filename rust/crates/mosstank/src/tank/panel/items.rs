@@ -88,6 +88,49 @@ fn default_rows(item: &InventoryItem, no_buffs: bool, pet_device: bool) -> &'sta
     }
 }
 
+/// What the Items page lists an item for, in words.
+fn item_purpose(item: &InventoryItem) -> &'static str {
+    if is_pet_device(item) {
+        return "pet essence";
+    }
+    match item.valid_locations {
+        MELEE_WEAPON => "melee weapon",
+        TWO_HANDED => "two-handed weapon",
+        MISSILE_WEAPON => "missile weapon",
+        WAND => "wand",
+        SHIELD => "shield",
+        _ => "item",
+    }
+}
+
+/// What the Consumables page lists an item for, in words.
+fn consumable_purpose(category: ConsumableCategory) -> &'static str {
+    use ConsumableCategory as C;
+    match category {
+        C::Other => "consumable",
+        C::HealthKit => "healing kit",
+        C::HealthFood => "health food",
+        C::StaminaKit => "stamina kit",
+        C::StaminaFood => "stamina food",
+        C::ManaKit => "mana kit",
+        C::ManaFood => "mana food",
+        C::Pea | C::AllPeas => "peas to split",
+        C::Lockpick => "lockpick",
+        C::ManaStone => "mana stone",
+        C::ManaSource => "mana for worn items",
+        C::Grenade => "grenade",
+        C::SplitComponent => "spell component",
+        C::BuffConsumable => "buff",
+    }
+}
+
+/// Whether the Items page takes an item; the Consumables page may take any
+/// other.
+fn is_for_items_page(item: &InventoryItem) -> bool {
+    is_profile_eligible(item, is_pet_device(item))
+        && !(item.valid_locations == MISSILE_WEAPON && item.ammo_type == 0)
+}
+
 /// The Items and Consumables pages' rows as last built
 /// (`RefreshItemEditors`).
 #[derive(Debug, Clone, Default)]
@@ -111,6 +154,17 @@ pub(crate) struct ItemRows {
     pub(crate) consumables: Vec<String>,
     pub(crate) excluded_components: Vec<String>,
     pub(crate) excluded_component_icons: Vec<u32>,
+}
+
+/// An item the profile lists, on either page.
+#[derive(Debug, Clone)]
+pub(crate) struct ListedItem {
+    /// None for one listed by name that the character does not carry.
+    pub(crate) object_id: Option<u32>,
+    pub(crate) name: String,
+    /// What it is listed for, in words.
+    pub(crate) purpose: String,
+    pub(crate) carried: bool,
 }
 
 /// The Items page as one build makes it.
@@ -139,6 +193,8 @@ struct PendingAddition {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ItemAdmission {
     pending: Option<PendingAddition>,
+    /// How the last add ended, and of what: done, or why not.
+    outcome: Option<(u32, Result<(), String>)>,
     retries: Vec<(u32, f64)>,
     notes: Vec<(u32, String)>,
     time: f64,
@@ -147,6 +203,12 @@ pub(crate) struct ItemAdmission {
 }
 
 impl ItemAdmission {
+    /// Forgets the waiting add of `object_id`.
+    pub(crate) fn give_up(&mut self, object_id: u32) {
+        self.pending
+            .take_if(|pending| pending.object_id == object_id);
+    }
+
     fn retry_at(&self, object_id: u32) -> Option<f64> {
         self.retries
             .iter()
@@ -740,13 +802,19 @@ impl TankCx<'_> {
         let Some(at) = row(index, items.rows.len()) else {
             return;
         };
-        let removed = items.names[at].clone();
-        match items.object_ids[at] {
+        let (object_id, removed) = (items.object_ids[at], items.names[at].clone());
+        self.remove_item_from_page(object_id, &removed);
+    }
+
+    /// An item off the Items page, by its id or, for one listed by name
+    /// alone, its name; whether the profile was saved.
+    fn remove_item_from_page(&mut self, object_id: Option<u32>, removed: &str) -> bool {
+        match object_id {
             Some(object_id) => self.remove_listed_item(object_id),
-            None => self.remove_named_item(&removed),
+            None => self.remove_named_item(removed),
         }
         self.refresh_item_editors();
-        self.finish_item_notice(&format!("Removed {removed}"));
+        self.finish_item_notice(&format!("Removed {removed}"))
     }
 
     /// One item out of the profile: every spell row it has, its Hands
@@ -805,12 +873,14 @@ impl TankCx<'_> {
     }
 
     /// Saves, then says what was done, or that it was not saved.
-    fn finish_item_notice(&mut self, change: &str) {
-        self.core.panel.profile_notice = if self.core.save_profile(self.client) {
+    fn finish_item_notice(&mut self, change: &str) -> bool {
+        let saved = self.core.save_profile(self.client);
+        self.core.panel.profile_notice = if saved {
             format!("{change}.")
         } else {
             self.unsaved_profile_notice(change)
         };
+        saved
     }
 
     /// `ClearItemEnchantRows`: every authored row for one item.
@@ -837,20 +907,25 @@ impl TankCx<'_> {
         ))
         .unwrap_or(0);
         let removed = names[at].clone();
+        self.remove_consumable(&removed);
+    }
+
+    /// A name off the Consumables page; whether the profile was saved.
+    fn remove_consumable(&mut self, removed: &str) -> bool {
         let gems = &mut self.core.settings.buffs.gem_food_items;
         if gems.iter().any(|entry| entry.name == removed) {
             gems.retain(|entry| entry.name != removed);
         } else {
             let combat = &mut self.core.settings.combat;
-            combat.consumable_names.remove(removed.as_str());
-            combat.consumable_categories.remove(removed.as_str());
+            combat.consumable_names.remove(removed);
+            combat.consumable_categories.remove(removed);
             combat
                 .imported_assist_items
                 .retain(|item| item.name != removed);
         }
         self.core.panel.profile_notice = format!("Removed {removed}.");
         self.refresh_item_editors();
-        self.core.save_profile(self.client);
+        self.core.save_profile(self.client)
     }
 
     /// `SetConsumableCategory`: the explicit choice is also the last word
@@ -895,7 +970,7 @@ impl TankCx<'_> {
     }
 
     /// `CommitProfileItem`: written first, reported second.
-    fn commit_profile_item(&mut self, item: &InventoryItem, no_buffs: bool) {
+    fn commit_profile_item(&mut self, item: &InventoryItem, no_buffs: bool) -> Result<(), String> {
         let combat = &mut self.core.settings.combat;
         if combat.combat_item_object_ids.insert(item.object_id) {
             combat.combat_item_order_ids.push(item.object_id);
@@ -935,12 +1010,14 @@ impl TankCx<'_> {
         } else {
             format!("Added {}", item.name)
         };
-        let notice = if self.core.save_profile(self.client) {
+        let saved = self.core.save_profile(self.client);
+        let notice = if saved {
             format!("{added}.")
         } else {
             self.unsaved_profile_notice(&added)
         };
         self.announce_profile_notice(&notice);
+        if saved { Ok(()) } else { Err(notice) }
     }
 
     /// `PopulateItemEnchantRows`.
@@ -1001,7 +1078,11 @@ impl TankCx<'_> {
     }
 
     /// `CommitConsumable`.
-    fn commit_consumable(&mut self, item: &InventoryItem, category: ConsumableCategory) {
+    fn commit_consumable(
+        &mut self,
+        item: &InventoryItem,
+        category: ConsumableCategory,
+    ) -> Result<(), String> {
         self.core
             .settings
             .combat
@@ -1009,11 +1090,11 @@ impl TankCx<'_> {
             .insert(item.name.clone());
         self.set_consumable_category(&item.name, category);
         self.refresh_item_editors();
-        self.core.panel.profile_notice = if self.core.save_profile(self.client) {
-            format!("Added {}.", item.name)
+        if self.finish_item_notice(&format!("Added {}", item.name)) {
+            Ok(())
         } else {
-            self.unsaved_profile_notice(&format!("Added {}", item.name))
-        };
+            Err(self.core.panel.profile_notice.clone())
+        }
     }
 
     /// `BeginProfileItemAddition`: the item waits for its appraisal.
@@ -1022,8 +1103,17 @@ impl TankCx<'_> {
             self.announce_profile_notice("Select an owned inventory item first.");
             return;
         };
+        if self.is_on_page(&item, consumable) {
+            self.announce_profile_notice(&format!("{} is already in this list.", item.name));
+            return;
+        }
+        self.begin_item_addition(&item, Some((consumable, no_buffs)));
+    }
+
+    /// Whether the Items page, or the Consumables page, lists an item.
+    fn is_on_page(&self, item: &InventoryItem, consumable: bool) -> bool {
         let combat = &self.core.settings.combat;
-        let already = if consumable {
+        if consumable {
             // The page lists the profile's gems and food too; a name already
             // there, in any case, would only be listed twice.
             let listed = |name: &String| {
@@ -1039,11 +1129,121 @@ impl TankCx<'_> {
                     .any(|entry| listed(&entry.name))
         } else {
             combat.combat_item_object_ids.contains(&item.object_id)
-        };
-        if already {
-            self.announce_profile_notice(&format!("{} is already in this list.", item.name));
-            return;
         }
+    }
+
+    /// Whether the profile lists a carried item, on either page: by its id,
+    /// or by its name where the page goes by names.
+    pub(crate) fn is_listed(&self, item: &InventoryItem) -> bool {
+        let combat = &self.core.settings.combat;
+        self.is_on_page(item, false)
+            || (combat.combat_item_object_ids.is_empty()
+                && combat.combat_item_names.contains(item.name.as_str()))
+            || self.is_on_page(item, true)
+    }
+
+    /// Takes a carried item off the page that lists it, as its Remove does.
+    ///
+    /// # Errors
+    /// The profile was not saved: why.
+    pub(crate) fn remove_carried_item(&mut self, item: &InventoryItem) -> Result<(), String> {
+        let saved = if self.is_on_page(item, false) {
+            self.remove_item_from_page(Some(item.object_id), &item.name)
+        } else if self.is_on_page(item, true) {
+            // The page's own spelling of the name.
+            let listed = self
+                .consumable_rows()
+                .into_iter()
+                .find(|name| mosstank_dotnet::text::ordinal::equals_ignore_case(name, &item.name))
+                .unwrap_or_else(|| item.name.clone());
+            self.remove_consumable(&listed)
+        } else {
+            self.remove_item_from_page(None, &item.name)
+        };
+        if saved {
+            return Ok(());
+        }
+        Err(self.unsaved_profile_notice(&format!("Removed {}", item.name)))
+    }
+
+    /// Everything the Items page lists, then the Consumables page.
+    pub(crate) fn listed_items(&mut self) -> Vec<ListedItem> {
+        let owned = self.client.rules().owned_items_shared();
+        let page = self.item_rows(&owned);
+        let mut listed: Vec<ListedItem> = Vec::new();
+        for (at, name) in page.names.iter().enumerate() {
+            let object_id = page.object_ids[at];
+            let item = owned.iter().find(|item| match object_id {
+                Some(id) => item.object_id == id,
+                None => item.name == *name,
+            });
+            let mut purpose = item.map_or("item", item_purpose).to_owned();
+            if page.colors[at] == NO_BUFFS_ITEM_NAME_COLOR {
+                purpose.push_str(", without buffs");
+            }
+            listed.push(ListedItem {
+                object_id: object_id.or(item.map(|item| item.object_id)),
+                name: page.held_names[at].clone().unwrap_or_else(|| name.clone()),
+                purpose,
+                carried: item.is_some(),
+            });
+        }
+        let categories = &self.core.settings.combat.consumable_categories;
+        for name in self.consumable_rows() {
+            let item = owned
+                .iter()
+                .find(|item| mosstank_dotnet::text::ordinal::equals_ignore_case(&item.name, &name));
+            let is_gem = self
+                .core
+                .settings
+                .buffs
+                .gem_food_items
+                .iter()
+                .any(|entry| entry.name == name);
+            let category = if is_gem {
+                ConsumableCategory::BuffConsumable
+            } else {
+                categories
+                    .get(name.as_str())
+                    .copied()
+                    .unwrap_or_else(|| classify_name(&name))
+            };
+            listed.push(ListedItem {
+                object_id: item.map(|item| item.object_id),
+                name,
+                purpose: consumable_purpose(category).to_owned(),
+                carried: item.is_some(),
+            });
+        }
+        listed
+    }
+
+    /// The item whose add waits for its appraisal.
+    pub(crate) fn item_addition_under_way(&self) -> Option<u32> {
+        self.core
+            .panel
+            .admission
+            .pending
+            .as_ref()
+            .map(|pending| pending.object_id)
+    }
+
+    /// How the add of `object_id` ended, once.
+    pub(crate) fn take_item_addition_outcome(
+        &mut self,
+        object_id: u32,
+    ) -> Option<Result<(), String>> {
+        let outcome = &mut self.core.panel.admission.outcome;
+        outcome
+            .take_if(|(id, _)| *id == object_id)
+            .map(|(_, result)| result)
+    }
+
+    /// Adds a carried item: to the page asked for (`consumable`, and
+    /// `no_buffs` on the Items page), or to the one that takes it.
+    pub(crate) fn begin_item_addition(&mut self, item: &InventoryItem, page: Option<(bool, bool)>) {
+        let (consumable, no_buffs) = page.unwrap_or((!is_for_items_page(item), false));
+        self.core.panel.admission.outcome = None;
         self.core.panel.admission.pending = Some(PendingAddition {
             object_id: item.object_id,
             consumable,
@@ -1182,12 +1382,24 @@ impl TankCx<'_> {
     /// `TickProfileItemAddition`: the waiting add, once its item is
     /// appraised.
     pub(crate) fn tick_profile_item_addition(&mut self, elapsed: f64) {
-        let Some(mut pending) = self.core.panel.admission.pending.take() else {
+        let Some(pending) = self.core.panel.admission.pending.take() else {
             return;
         };
+        let object_id = pending.object_id;
+        if let Some(result) = self.step_item_addition(pending, elapsed) {
+            self.core.panel.admission.outcome = Some((object_id, result));
+        }
+    }
+
+    /// A step of the waiting add: how it ended, or none while it waits.
+    fn step_item_addition(
+        &mut self,
+        mut pending: PendingAddition,
+        elapsed: f64,
+    ) -> Option<Result<(), String>> {
         pending.elapsed += elapsed.max(0.0);
         if pending.profile != self.core.profiles.selected() {
-            return;
+            return Some(Err("the settings profile changed meanwhile".to_owned()));
         }
         let item = self
             .client
@@ -1203,41 +1415,38 @@ impl TankCx<'_> {
                 .owned_items_shared()
                 .iter()
                 .any(|value| value.object_id == pending.object_id);
-            self.announce_profile_notice(if owned {
+            return Some(self.refuse_item_addition(if owned {
                 "Assessment did not complete. Select the item and try again."
             } else {
                 "The selected item is no longer owned."
-            });
-            return;
+            }));
         };
         if !self.ensure_item_assessed(item.object_id) {
             self.core.panel.profile_notice =
                 format!("Assessing {} before adding it\u{2026}", item.name);
             self.core.panel.admission.pending = Some(pending);
-            return;
+            return None;
         }
         let Some(properties) = self.client.rules().item_properties(item.object_id) else {
-            self.announce_profile_notice("Item properties are unavailable. Try again.");
-            return;
+            return Some(self.refuse_item_addition("Item properties are unavailable. Try again."));
         };
         if pending.consumable {
-            match try_consumable(&item, &properties, self.client.rules()) {
-                Some(category) => self.commit_consumable(&item, category),
-                None => self.announce_profile_notice(&format!(
-                    "{} is not a supported consumable.",
-                    item.name
-                )),
-            }
-            return;
+            return Some(
+                match try_consumable(&item, &properties, self.client.rules()) {
+                    Some(category) => self.commit_consumable(&item, category),
+                    None => self.refuse_item_addition(&format!(
+                        "{} is not a supported consumable.",
+                        item.name
+                    )),
+                },
+            );
+        }
+        if !is_for_items_page(&item) {
+            let notice = format!("{} is not supported in Items.", item.name);
+            return Some(self.refuse_item_addition(&notice));
         }
         let pet_device = is_pet_device(&item);
-        if !is_profile_eligible(&item, pet_device)
-            || (item.valid_locations == MISSILE_WEAPON && item.ammo_type == 0)
-        {
-            self.announce_profile_notice(&format!("{} is not supported in Items.", item.name));
-            return;
-        }
-        self.commit_profile_item(
+        let added = self.commit_profile_item(
             &item,
             pending.no_buffs || pet_device || int_property(&properties, 36).is_some(),
         );
@@ -1248,6 +1457,13 @@ impl TankCx<'_> {
                 item.name
             );
         }
+        Some(added)
+    }
+
+    /// An add that is not made: said as any refusal of the page is.
+    fn refuse_item_addition(&mut self, notice: &str) -> Result<(), String> {
+        self.announce_profile_notice(notice);
+        Err(notice.to_owned())
     }
 
     /// The excluded scarab list written to both owners.

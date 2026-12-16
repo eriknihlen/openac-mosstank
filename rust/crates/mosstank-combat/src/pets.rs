@@ -18,6 +18,8 @@ use mosstank_dotnet::text::ordinal;
 use mosstank_meta::scheduler::MacroPassContext;
 use mosstank_settings::model::{CombatSettings, PetRangeMode};
 
+use crate::hunt::{self, HuntRole, HuntScope};
+
 /// The character level an item asks for before it can be used.
 pub const USE_REQUIRES_LEVEL_PROPERTY: u32 = 369;
 /// An item's remaining uses.
@@ -113,12 +115,17 @@ pub fn is_pet_device(item: &InventoryItem) -> bool {
 
 /// The distance monsters are counted within (`PetRange`).
 #[must_use]
-#[allow(clippy::cast_possible_truncation)]
 pub fn pet_range(settings: &CombatSettings) -> f32 {
+    hunt_pet_range(None, settings)
+}
+
+/// [`pet_range`] under a hunt's limits.
+#[allow(clippy::cast_possible_truncation)]
+fn hunt_pet_range(hunt: Option<&HuntScope>, settings: &CombatSettings) -> f32 {
     (if settings.pet_range_mode == PetRangeMode::CUSTOM {
         settings.pet_custom_range
     } else {
-        settings.maximum_range
+        hunt::attack_range(hunt, settings)
     }) as f32
 }
 
@@ -176,7 +183,36 @@ pub fn select_pet(
     wrong_mastery: &mut dyn FnMut(&mut dyn Automation, &InventoryItem),
     refused_types: &HashSet<u32>,
 ) -> PetSummonChoice {
-    let range = pet_range(settings);
+    select_pet_within(
+        pet_range(settings),
+        automation,
+        owned,
+        targets,
+        character,
+        summoning,
+        settings,
+        attack_element,
+        damage_preferences,
+        wrong_mastery,
+        refused_types,
+    )
+}
+
+/// [`select_pet`] with monsters counted within `range` metres.
+#[allow(clippy::too_many_arguments)]
+fn select_pet_within(
+    range: f32,
+    automation: &mut dyn Automation,
+    owned: &[InventoryItem],
+    targets: &[CombatTarget],
+    character: &CharacterInfo,
+    summoning: u32,
+    settings: &CombatSettings,
+    attack_element: &mut dyn FnMut(&mut dyn Automation, &CombatTarget) -> MonsterDamageType,
+    damage_preferences: &dyn Fn(&str) -> Vec<MonsterDamageType>,
+    wrong_mastery: &mut dyn FnMut(&mut dyn Automation, &InventoryItem),
+    refused_types: &HashSet<u32>,
+) -> PetSummonChoice {
     let mut chosen: Option<&CombatTarget> = None;
     let mut nearest = f64::MAX;
     let mut highest = -1;
@@ -574,6 +610,8 @@ pub struct SummonPetRule {
     issue_revision: i64,
     issued_at: f64,
     mastery: MasteryMemory,
+    /// The bounded hunt's limits over the settings, while one runs.
+    hunt: Option<HuntScope>,
 }
 
 /// The session's memory of essences of another mastery. It outlives
@@ -601,6 +639,7 @@ impl Default for SummonPetRule {
             issue_revision: 0,
             issued_at: 0.0,
             mastery: MasteryMemory::default(),
+            hunt: None,
         }
     }
 }
@@ -646,7 +685,7 @@ impl SummonPetRule {
         let completion = automation.last_item_completion();
         self.observe_answer(&completion);
         self.observe_refusals(automation, turn.warn);
-        if !turn.settings.enabled || !turn.settings.summon_pets {
+        if !hunt::fights(self.hunt.as_ref(), turn.settings) || !turn.settings.summon_pets {
             return false;
         }
         // The character can do nothing in the world (register MACRO-1).
@@ -673,12 +712,18 @@ impl SummonPetRule {
             return false;
         }
         let owned = automation.owned_items_shared();
-        let targets = automation.hostile_targets(pet_range(turn.settings));
+        let hunt = self.hunt.as_ref();
+        let range = hunt_pet_range(hunt, turn.settings);
+        let mut targets = automation.hostile_targets(range);
+        targets.retain(|target| {
+            hunt::role(hunt, &target.name, f64::from(target.distance)) != HuntRole::LeftAlone
+        });
         let character = automation.character();
         let summoning = summoning_level(automation);
         let warned_types = &mut self.mastery.warned_types;
         let warn = &mut *turn.warn;
-        self.choice = select_pet(
+        self.choice = select_pet_within(
+            range,
             automation,
             &owned,
             &targets,
@@ -734,12 +779,20 @@ impl SummonPetRule {
         });
     }
 
+    /// The limits of a bounded hunt over the settings, or none; they
+    /// outlive [`Self::reset`].
+    pub fn set_hunt(&mut self, hunt: Option<HuntScope>) {
+        self.hunt = hunt;
+    }
+
     /// Forgets the summon in hand (`Reset`); the session's memory of
     /// essences of another mastery stays (see [`Self::forget_session`]).
     pub fn reset(&mut self) {
         let mastery = std::mem::take(&mut self.mastery);
+        let hunt = self.hunt.take();
         *self = Self {
             mastery,
+            hunt,
             ..Self::default()
         };
     }

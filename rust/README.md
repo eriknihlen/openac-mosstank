@@ -233,6 +233,71 @@ The Mag tab's item info (`Mag.ItemInfoOnIdent.Enabled`, on by default) is
 a port of a separate plugin and writes its own line for the same item, so
 with both on one click prints both lines; turn one off if you want one.
 
+## The control service
+
+MossTank offers other plugins, and the client on behalf of an AI agent, a
+plugin service, `acdream.mosstank/control`: the caller decides what to hunt,
+MossTank does what must be fast (fight, heal, buff, loot). A request is a JSON
+object with `op`, and the answer is one with `ok` and `notice`. `help` tells
+every operation and its members in words.
+
+| op | members |
+|---|---|
+| `help`, `status` | |
+| `start`, `stop` | |
+| `hunt` | `names`, `distance` (metres), `kills`, `seconds`, `loot`, `defend` (metres), `guard` (seconds) |
+| `hunt.stop` | |
+| `items` | |
+| `items.add`, `items.remove` | `ids` (object ids the character carries) |
+| `buff`, `buff.cancel` | |
+| `option.get` | `name` |
+| `option.set` | `name`, `value` |
+| `options` | `filter` |
+| `profiles` | `kind` (`settings`, `loot`, `nav`, `meta`) |
+| `profile.load` | `kind`, `name` |
+
+Kill ten drudges that come within 30 metres, for ten minutes at most, and loot
+them:
+
+```json
+{"op":"hunt","names":["drudge"],"distance":30,"kills":10,"seconds":600,"loot":true}
+```
+
+- What makes the character act, and a profile load, is answered with
+  `"notice":"on the next tick"`; `status` shows what came of it, with
+  `last_error` when it failed. A step that fails drops the ones queued after
+  it. `stop` and `hunt.stop` are never refused, wait for no load, and drop
+  everything queued.
+- The macro uses only the items the profile lists, and a new character's lists
+  none of its wands and weapons. `items` tells what is listed and, in `missing`, what a hunt still
+  lacks (a wand to cast with, a weapon); `items.add` lists carried items as
+  the Items and Consumables pages' Add buttons do, so first add a wand and the
+  weapon the character fights with. `hunt` is refused, with `missing`, until
+  then.
+- `names` is what a hunt seeks. Any other creature within `defend` metres (5;
+  0 for none) is fought too when nothing sought is in reach, and does not
+  count toward `kills`. A creature the monster rules leave alone is left alone
+  even when named.
+- A hunt ends on its `kills` (this character's own killing blows) or its
+  `seconds` (1800 when not given), or when combat is switched off. The seconds
+  count from when the buffs due at its start are on, or from its first fight:
+  until then, 600 seconds at most, `status.hunt` says `preparing` (a first
+  buffing can take some minutes). One that is
+  done and had started the macro leaves it on guard for `guard` seconds (60; 0
+  for none): it heals, buffs and defends, and seeks, loots and walks nothing,
+  while the meta waits. `status.hunt` then says `done` with `guarding` true.
+- A hunt's settings lie over the profile's while it lasts and are never saved:
+  however it ends, the player's own apply again. The macro stops after it if
+  the hunt started it, unless the player started it meanwhile (`/vt start`). A
+  route and a meta that are switched on go on running during the hunt.
+- `option.set`, `items.add`, `items.remove` and `profile.load` change the
+  player's profile for good, as the commands and pages do.
+- An unknown operation or member is refused, and there is none that runs a
+  chat line, a command or an expression. A meta the player saved can do so
+  itself while it runs.
+- The status line `agentState` (`{"running":true,"activity":"fighting","hunt":{"state":"running","kills":3}}`)
+  is published when it changes, at most once a second.
+
 ## Spell professors
 
 A port of UtilityBelt's `/ub professor`: it asks a spell professor (the

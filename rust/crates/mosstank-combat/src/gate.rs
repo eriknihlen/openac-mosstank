@@ -805,6 +805,18 @@ fn find_first_profiled_shield(
     0
 }
 
+/// Whether a stance for casting would stop the macro for want of a wand
+/// ([`NO_WAND_NOTICE`]): none is in hand, and the Items page has none the
+/// character owns.
+pub fn lacks_wand(automation: &mut dyn Automation, combat: &CombatSettings) -> bool {
+    if !automation.equipment_available() {
+        return false;
+    }
+    let items = automation.owned_equipment();
+    !find_wielded(&items).is_some_and(CombatModeGate::is_caster)
+        && find_first_profiled_wand(automation, combat, &items).is_none()
+}
+
 /// The first wand on the profile's Items page the character owns.
 fn find_first_profiled_wand(
     automation: &mut dyn Automation,

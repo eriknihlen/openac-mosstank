@@ -111,6 +111,9 @@ pub struct LootController {
     pub log_is_on: bool,
     /// What the looter is doing, for the panel.
     pub status: String,
+    /// A bounded hunt's word on looting, over the settings' switch while it
+    /// lasts; never part of the settings, which are saved.
+    pub hunt_loots: Option<bool>,
 
     pub(crate) configured_consumable_names: OrdinalStringSet,
     pub(crate) configured_consumable_kinds: OrdinalStringMap<ConsumableCategory>,
@@ -316,6 +319,7 @@ impl LootController {
             log: None,
             log_is_on: true,
             status: "Looting disabled.".to_owned(),
+            hunt_loots: None,
             configured_consumable_names,
             configured_consumable_kinds,
             warned_no_salvage_tool: false,
@@ -532,6 +536,13 @@ impl LootController {
         }
     }
 
+    /// Whether corpses are looted: `EnableLooting`, or a hunt's word while
+    /// one runs.
+    #[must_use]
+    pub fn loots(&self) -> bool {
+        self.hunt_loots.unwrap_or(self.settings.enabled)
+    }
+
     /// The looter's turn in the rule pass; true when it holds the pass.
     pub fn tick(&mut self, host: &mut dyn LootHost, elapsed_seconds: f64, can_act: bool) -> bool {
         self.observe_mana_donors(host);
@@ -540,7 +551,7 @@ impl LootController {
             "No loot profile is active.".clone_into(&mut self.status);
             return false;
         }
-        if !self.settings.enabled {
+        if !self.loots() {
             self.reset_transient();
             "Looting disabled.".clone_into(&mut self.status);
             return false;
@@ -749,7 +760,7 @@ impl LootController {
 
     pub(crate) fn can_process_loot(&self, host: &mut dyn LootHost) -> bool {
         self.settings.profile_active
-            && self.settings.enabled
+            && self.loots()
             && host.is_available()
             && (!self.settings.rules.is_empty()
                 || !casing::is_white_space_only(&self.settings.external_classifier_id))
@@ -961,7 +972,7 @@ impl LootController {
         self.combine_pending = None;
         self.combine_attempts.clear();
         self.abandoned_combine_bags.clear();
-        self.status = if self.settings.enabled {
+        self.status = if self.loots() {
             "Idle.".to_owned()
         } else {
             "Looting disabled.".to_owned()
