@@ -531,12 +531,12 @@ impl ProfileGiveController {
         } else {
             ("ig", PROFILE_GIVE_USAGE)
         };
-        // The very one that was selected, not the nearest of that name.
+        // The very one that was selected, not the nearest of that name; and
+        // still the same one: on another server the id is somebody else's.
         let resolve = |controller: &mut Self, call: &mut UbCall<'_>| {
-            let target = call
-                .host
-                .object(receiver_id)
-                .filter(|target| TARGET_CLASSES.contains(&target.object_class));
+            let target = call.host.object(receiver_id).filter(|target| {
+                TARGET_CLASSES.contains(&target.object_class) && target.name == receiver
+            });
             controller.check_target(call, target, &receiver, usage)
         };
         self.start_command(call, verb, |controller, call| {

@@ -1662,3 +1662,17 @@ fn the_page_quantity_splits_a_stack_and_a_profile_does_not_read_it() {
     press(&mut rig);
     assert_eq!(vec![10, 11, 12], queued(&mut rig));
 }
+
+/// Another server's character may have the id of the one that was selected.
+#[test]
+fn the_page_gives_nothing_to_somebody_else_with_the_receivers_id() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(&mut rig, vec![item(10, "Note")]);
+    set_page(&mut rig, 10, MULE);
+    rig.host.meta.objects = vec![standing("Stranger", MULE, 1.0 / 240.0, 0.0)];
+
+    press(&mut rig);
+
+    assert!(!give(&mut rig).is_running());
+    assert_eq!("player Mule not found", give(&mut rig).refusal());
+}
