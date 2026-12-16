@@ -46,6 +46,8 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub struct MossTank {
     /// MossTank's loot classifier, as the client's other plugins ask it.
     loot_classifier: loot::LootClassifierService,
+    /// The client's handle for the control service, once registered.
+    control: Option<u32>,
     /// The placements the client announced (`Event::EquipmentPlacement`),
     /// kept until a rule reads them: every client view of a call reads this
     /// one buffer (register COMBAT-2).
@@ -267,6 +269,12 @@ impl MossTank {
                 "MossTank's loot classifier is not registered: {error}"
             ));
         }
+        match host.register_service_raw(tank::CONTROL_SERVICE, tank::CONTROL_DESCRIPTION) {
+            Ok(handle) => self.control = Some(handle),
+            Err(error) => host.warn(&format!(
+                "MossTank's control service is not registered: {error}"
+            )),
+        }
         self.go_to_pause = GoToPause::take(host);
         // The host was used here, past the shell's view.
         self.kept.end_call();
@@ -298,6 +306,9 @@ impl MossTank {
         }
         self.go_to_pause.release(host);
         self.loot_classifier.unregister(host);
+        if let Some(handle) = self.control.take() {
+            host.unregister_service(handle);
+        }
         self.observations.clear();
         host.info("MossTank disabled");
     }
@@ -338,6 +349,17 @@ impl MossTank {
             tank.run_held_commands(&mut client)
         };
         heavy |= once_only;
+        // A buff round or a profile load asked of the control service, one a
+        // light tick, after the player's own commands.
+        heavy |= !heavy && !was_loading && {
+            let mut client = HostAutomation::for_call(
+                host,
+                &mut self.observations,
+                &mut self.meta_windows,
+                &mut self.kept,
+            );
+            tank.run_heavy_control_step(&mut client)
+        };
         // A light tick builds ahead what a large spellbook makes costly for
         // the first pass that wants it (the self buffs' lines, the attack
         // catalog), one a tick.
@@ -463,6 +485,14 @@ impl MossTank {
         {
             self.push_windows(host);
             return CallbackAnswer::Intercept(decision);
+        }
+        if let Callback::ServiceRequest(request) = &callback
+            && self.control == Some(request.handle)
+            && let Some(reply) = self.with_tank(host, |tank, client| {
+                tank.control_request(client, &request.payload)
+            })
+        {
+            return CallbackAnswer::Service(Ok(reply));
         }
         let rules = self
             .tank

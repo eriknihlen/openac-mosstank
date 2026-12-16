@@ -54,7 +54,9 @@ impl Tank {
         if std::mem::take(&mut self.core.panel.items_stale) {
             self.core.panel.items_dirty = true;
         }
+        self.run_control_steps(client);
         self.frame(client, elapsed_seconds);
+        self.control_tick(client);
         self.end_call(client);
     }
 
@@ -435,6 +437,7 @@ impl TankCx<'_> {
             core.combat.on_tick(&mut turn, 0.0);
             core.forward_cast_outcomes();
         }
+        self.core.control_session_ended(self.client);
         self.core.clear_fast_cast_movement(self.client);
         self.core.buff_rule.reset();
         self.core.selection_before_pass = None;
@@ -468,6 +471,7 @@ impl TankCx<'_> {
             .destroy_auxiliary_views(self.client.meta());
         self.meta.views().destroy_all(self.client.meta());
         self.reset_command_session();
+        self.core.control.forget_kills();
         self.core.buff_rule.reset();
         self.core.window_attached = self.client.meta().has_ui();
         "Idle.".clone_into(&mut self.core.status);
@@ -591,6 +595,15 @@ impl TankCx<'_> {
     /// four switches are saved and turned off, and a restore is offered.
     pub(crate) fn handle_death(&mut self, macro_running: bool) {
         self.core.buff_rule.on_death();
+        // A hunt ends with the death. One that started the macro stops it
+        // itself, so there is nothing left for the four switches to stop and
+        // they stay as the player has them.
+        self.core.end_hunt(
+            self.client,
+            super::control::HuntState::Died,
+            "the character died",
+        );
+        let macro_running = macro_running && self.core.combat.enabled();
         if !macro_running || !self.core.settings.combat.stop_macro_on_death {
             return;
         }
@@ -1050,6 +1063,11 @@ impl Core {
 
     /// The teardown of a stop (the second half of `SetMacroRunning`).
     pub(crate) fn after_macro_stopped(&mut self, client: &mut dyn TankClient) {
+        self.end_hunt(
+            client,
+            super::control::HuntState::Stopped,
+            "the macro was stopped",
+        );
         if self.buff_rule.is_bursting() {
             self.clear_fast_cast_movement(client);
             self.buff_rule.stop_burst_only();

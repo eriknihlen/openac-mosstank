@@ -645,8 +645,8 @@ fn the_meta_state_is_published_for_other_plugins() {
     let published = |world: &World| {
         world
             .requests::<calls::StatusPublish>()
-            .last()
-            .cloned()
+            .into_iter()
+            .rfind(|(key, _)| key == "metaState")
             .expect("a line published")
     };
 

@@ -171,7 +171,7 @@ impl TankCx<'_> {
             return true;
         }
         self.core.corpse_id_wait_decided = true;
-        if !self.core.settings.inventory.loot.enabled {
+        if !self.core.loots() {
             return true;
         }
         let reach = CORPSE_OPEN_RANGE_METERS
@@ -197,7 +197,7 @@ impl TankCx<'_> {
     /// (`RareCorpseHoldsRoute`).
     pub(crate) fn rare_corpse_holds_route(&mut self) -> bool {
         let range = self.core.settings.inventory.loot.corpse_approach_range;
-        let holds = self.core.settings.inventory.loot.enabled && {
+        let holds = self.core.loots() && {
             let lent = lent_loot!(self.core);
             lent.loot
                 .has_own_rare_corpse_to_fetch(self.client.looter(), range)
@@ -739,7 +739,7 @@ impl Provider {
                 .with_gate(gate(|cx| {
                     cx.item_slot_is_free()
                         && cx.core.combat.enabled()
-                        && cx.core.settings.combat.enabled
+                        && cx.core.combat.fights(&cx.core.settings.combat)
                 }))
                 .with_running_detail(text(|cx| {
                     Some(cx.core.normal_pet_refill.status().to_owned())
@@ -853,7 +853,7 @@ impl Provider {
                     .with_gate(gate(|cx| {
                         !cx.core.settings.inventory.loot.priority_boost
                             && cx.core.combat.enabled()
-                            && cx.core.settings.inventory.loot.enabled
+                            && cx.core.loots()
                             && cx.wait_on_corpse_id()
                     }))
                     .with_running_detail(text(|cx| Some(cx.core.loot.status.clone()))),
@@ -942,7 +942,7 @@ impl Provider {
                 .with_gate(gate(|cx| {
                     cx.item_slot_is_free()
                         && cx.core.combat.enabled()
-                        && cx.core.settings.combat.enabled
+                        && cx.core.combat.fights(&cx.core.settings.combat)
                 }))
                 .with_running_detail(text(|cx| Some(cx.core.idle_pet_refill.status().to_owned()))),
             ),
@@ -1022,7 +1022,7 @@ fn corpse_walk(name: &str, priority: bool) -> ControllerMacroRule<TankFamily> {
         .with_gate(gate(move |cx| {
             let loot = &cx.core.settings.inventory.loot;
             cx.core.combat.enabled()
-                && loot.enabled
+                && cx.core.loots()
                 && loot.priority_boost == priority
                 && cx.wait_on_corpse_id()
                 && cx.core.settings.navigation.enabled

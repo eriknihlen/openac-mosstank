@@ -232,6 +232,50 @@ The Mag tab's item info (`Mag.ItemInfoOnIdent.Enabled`, on by default) is
 a port of a separate plugin and writes its own line for the same item, so
 with both on one click prints both lines; turn one off if you want one.
 
+## The control service
+
+MossTank offers other plugins, and the client on behalf of an AI agent, a
+plugin service, `acdream.mosstank/control`: the caller decides what to hunt,
+MossTank does what must be fast (fight, heal, buff, loot). A request is a JSON
+object with `op`, and the answer is one with `ok` and `notice`. `help` tells
+every operation and its members in words.
+
+| op | members |
+|---|---|
+| `help`, `status` | |
+| `start`, `stop` | |
+| `hunt` | `names`, `distance` (metres), `kills`, `seconds`, `loot` |
+| `hunt.stop` | |
+| `buff`, `buff.cancel` | |
+| `option.get` | `name` |
+| `option.set` | `name`, `value` |
+| `options` | `filter` |
+| `profiles` | `kind` (`settings`, `loot`, `nav`, `meta`) |
+| `profile.load` | `kind`, `name` |
+
+Kill ten drudges that come within 30 metres, for ten minutes at most, and loot
+them:
+
+```json
+{"op":"hunt","names":["drudge"],"distance":30,"kills":10,"seconds":600,"loot":true}
+```
+
+- What makes the character act, and a profile load, is answered with
+  `"notice":"on the next tick"`; `status` shows what came of it, with
+  `last_error` when it failed.
+- A hunt's settings lie over the profile's while it lasts and are never saved:
+  however it ends (its kills or time, a stop, a death, a log-off), the
+  player's own apply again. The macro stops after it if the hunt started it.
+  A creature the monster rules leave alone is left alone even when named. A
+  route and a meta that are switched on go on running.
+- `option.set` and `profile.load` change the player's profile for good, as
+  `/vt opt set` and the `/vt` loads do.
+- An unknown operation or member is refused, and there is none that runs a
+  chat line, a command or an expression. A meta the player saved can do so
+  itself while it runs.
+- The status line `agentState` (`{"running":true,"activity":"fighting","hunt":{"state":"running","kills":3}}`)
+  is published when it changes, at most once a second.
+
 ## Spell professors
 
 A port of UtilityBelt's `/ub professor`: it asks a spell professor (the
