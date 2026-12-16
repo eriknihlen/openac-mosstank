@@ -1,10 +1,10 @@
 {
   "id": "acdream.mosstank",
   "displayName": "MossTank",
-  "version": "0.8.13",
+  "version": "0.8.14",
   "entry": "mosstank.wasm",
   "apiVersion": "1.19",
-  "minHostVersion": "0.2.22",
+  "minHostVersion": "0.2.26",
   "permissionsVersion": 1,
   "permissions": [
     { "name": "chat", "note": "Reads chat to follow combat and loot results, and posts its own status lines." },
