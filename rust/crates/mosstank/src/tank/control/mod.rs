@@ -14,6 +14,7 @@
 //! that it is queued; `status` shows what came of it.
 
 mod hunt;
+mod items;
 mod report;
 mod wire;
 
@@ -26,6 +27,7 @@ use openac_plugin_compat::json::JsonValue;
 
 use hunt::Hunt;
 pub(crate) use hunt::HuntState;
+use items::Adding;
 use report::AgentState;
 use wire::{ECHO_CHARS, HuntRequest, ProfileKind, Reply, Request, clip};
 
@@ -64,6 +66,8 @@ enum Step {
     Hunt(HuntRequest),
     Buff,
     BuffCancel,
+    AddItems(Vec<u32>),
+    RemoveItems(Vec<u32>),
     Load { kind: ProfileKind, name: String },
 }
 
@@ -83,13 +87,18 @@ impl Step {
             Self::Hunt(_) => "hunt",
             Self::Buff => "buff",
             Self::BuffCancel => "buff.cancel",
+            Self::AddItems(_) => "items.add",
+            Self::RemoveItems(_) => "items.remove",
             Self::Load { .. } => "profile.load",
         }
     }
 
     /// A tick's worth of work of its own.
     fn is_heavy(&self) -> bool {
-        matches!(self, Self::Buff | Self::Load { .. })
+        matches!(
+            self,
+            Self::Buff | Self::AddItems(_) | Self::RemoveItems(_) | Self::Load { .. }
+        )
     }
 }
 
@@ -99,6 +108,8 @@ pub(crate) struct ControlState {
     queue: VecDeque<Step>,
     /// A stop asked for, to be made before anything queued.
     stop: Option<StopStep>,
+    /// The items being added, one after the other.
+    adding: Option<Adding>,
     /// The kind of profile whose load is under way.
     loading: Option<ProfileKind>,
     /// What went wrong with a step since the last one was queued.
@@ -120,7 +131,7 @@ impl ControlState {
 
     /// How many steps wait, a stop among them.
     fn waiting(&self) -> usize {
-        self.queue.len() + usize::from(self.stop.is_some())
+        self.queue.len() + usize::from(self.stop.is_some()) + usize::from(self.adding.is_some())
     }
 
     /// A step failed: what was queued after it counted on it, so it is
@@ -168,8 +179,11 @@ impl Core {
     /// The character left the world: its hunt ends, and what was queued for
     /// it is dropped.
     pub(crate) fn control_session_ended(&mut self, client: &mut dyn TankClient) {
+        self.give_up_item_addition();
         self.end_hunt(client, HuntState::Stopped, LEFT_THE_WORLD);
-        if let Some(step) = self.control.queue.pop_front() {
+        if self.control.adding.take().is_some() {
+            self.control.fail("items.add", LEFT_THE_WORLD);
+        } else if let Some(step) = self.control.queue.pop_front() {
             self.control.fail(step.op(), LEFT_THE_WORLD);
         }
     }
@@ -183,6 +197,11 @@ fn extensions_of(kind: ProfileKind) -> &'static [&'static str] {
         ProfileKind::Nav => &[".nav", ".af"],
         ProfileKind::Meta => &[".met", ".af"],
     }
+}
+
+/// Why a hunt cannot begin without `missing`.
+fn lacks(missing: &[String]) -> String {
+    format!("the hunt lacks {}", missing.join("; and "))
 }
 
 /// An option type's word.
@@ -210,9 +229,16 @@ impl TankCx<'_> {
             }
             Step::Hunt(request) => {
                 let meta = self.meta.enabled();
-                return self.core.begin_hunt(self.client, request, meta);
+                let missing = self.missing_for_hunt();
+                let lacking = (!missing.is_empty()).then(|| lacks(&missing));
+                return self.core.begin_hunt(self.client, request, meta, lacking);
             }
             Step::Load { kind, name } => return self.load_profile_by_name(kind, &name),
+            Step::RemoveItems(ids) => return self.remove_items(&ids),
+            Step::AddItems(ids) => {
+                self.core.control.adding = Some(Adding::of(&ids));
+                self.begin_next_item();
+            }
             Step::Buff => self.core.force_buff(self.client),
             Step::BuffCancel => self.core.cancel_force_buff(self.client),
         }
@@ -320,12 +346,14 @@ impl TankCx<'_> {
     /// Makes a stop on the next tick, whatever loads: it is never refused,
     /// and what was queued before it is dropped.
     fn stop_requested(&mut self, stop: StopStep) -> Reply {
+        self.core.give_up_item_addition();
         let control = &mut self.core.control;
         control.last_error = None;
-        let dropped: Vec<JsonValue> = control
-            .queue
-            .drain(..)
-            .map(|step| wire::text(step.op()))
+        let adding = control.adding.take().map(|_| "items.add");
+        let dropped: Vec<JsonValue> = adding
+            .into_iter()
+            .chain(control.queue.drain(..).map(|step| step.op()))
+            .map(wire::text)
             .collect();
         control.stop = control.stop.max(Some(stop));
         let reply = Reply::noticed(QUEUED);
@@ -349,6 +377,9 @@ impl TankCx<'_> {
             Request::Stop => self.stop_requested(StopStep::Macro),
             Request::Hunt(hunt) => self.hunt_requested(hunt),
             Request::HuntStop => self.stop_requested(StopStep::Hunt),
+            Request::Items => self.items_requested(),
+            Request::ItemsAdd { ids } => self.change_items_requested(ids, true),
+            Request::ItemsRemove { ids } => self.change_items_requested(ids, false),
             Request::Buff => self.buff_requested(),
             Request::BuffCancel => self.queue_step(Step::BuffCancel, Vec::new()),
             Request::OptionGet { name } => match commands::read_option(self, &name) {
@@ -384,7 +415,13 @@ impl TankCx<'_> {
             return refusal;
         }
         // What stands in its way is worked out as it begins, after the steps
-        // before it.
+        // before it; with none before it, what it lacks is known now.
+        if self.core.control.waiting() == 0 && self.core.staged_load.is_none() {
+            let missing = self.missing_for_hunt();
+            if !missing.is_empty() {
+                return Reply::refused(&lacks(&missing)).with("missing", items::words(missing));
+            }
+        }
         self.queue_step(Step::Hunt(request), Vec::new())
     }
 
@@ -571,6 +608,21 @@ impl Tank {
     /// Runs the step next in the queue when it is a dear one, on a tick
     /// with room for it; whether there was one.
     pub fn run_heavy_control_step(&mut self, client: &mut dyn TankClient) -> bool {
+        let next_item = self.core.staged_load.is_none()
+            && self
+                .core
+                .control
+                .adding
+                .as_ref()
+                .is_some_and(Adding::is_ready);
+        if next_item {
+            self.begin_call(client);
+            let (mut cx, _) = self.cx(client);
+            let worked = cx.begin_next_item();
+            cx.core.write_out(cx.client);
+            self.end_call(client);
+            return worked;
+        }
         let Some(step) = self.next_control_step(true) else {
             return false;
         };
@@ -581,10 +633,13 @@ impl Tank {
     }
 
     /// The step next in the queue, unless it has to wait: for a load under
-    /// way, the player's commands held for one, or a tick
-    /// of the other kind.
+    /// way, the items being added, the player's commands held for a load, or
+    /// a tick of the other kind.
     fn next_control_step(&mut self, heavy: bool) -> Option<Step> {
-        if self.core.staged_load.is_some() || !self.core.held_commands.is_empty() {
+        if self.core.staged_load.is_some()
+            || self.core.control.adding.is_some()
+            || !self.core.held_commands.is_empty()
+        {
             return None;
         }
         let queue = &mut self.core.control.queue;
@@ -605,8 +660,13 @@ impl Tank {
         }
     }
 
-    /// A profile load the service began is over: whether it took.
+    /// A profile load or an item's add the service began is over: whether it
+    /// took.
     fn judge_control_load(&mut self, client: &mut dyn TankClient) {
+        {
+            let (mut cx, _) = self.cx(client);
+            cx.judge_item_addition();
+        }
         if self.core.staged_load.is_none()
             && let Some(kind) = self.core.control.loading.take()
         {

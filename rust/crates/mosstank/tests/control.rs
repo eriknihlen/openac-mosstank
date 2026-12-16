@@ -225,6 +225,9 @@ fn help_tells_every_op_and_its_example_is_a_request() {
             "stop",
             "hunt",
             "hunt.stop",
+            "items",
+            "items.add",
+            "items.remove",
             "buff",
             "buff.cancel",
             "option.get",
@@ -994,9 +997,9 @@ fn agent_states(world: &World) -> Vec<JsonValue> {
 
 #[test]
 fn the_state_is_published_when_it_changes_and_once_a_second_at_most() {
-    let mut world = World::with_automation(FakeAutomation::combat_capable());
+    let (mut world, mut plugin) = fighter(&[]);
     world.set_reply::<calls::StatusPublish>(&true);
-    let mut plugin = world.enable();
+    world.fake.requests.clear();
     run(&mut world, &mut plugin, 5);
     let first = agent_states(&world);
     assert_eq!(first.len(), 1, "nothing changed since: {first:?}");
@@ -1600,4 +1603,400 @@ fn help_says_what_a_caller_would_otherwise_get_wrong() {
     }
     assert!(word(&op("option.set"), "members.value").contains("240 metres"));
     assert!(word(&op("profile.load"), "does").contains("chat and commands by itself"));
+}
+
+// ---- The profile's items --------------------------------------------------------
+
+const WAND: u32 = 10;
+const AXE: u32 = 20;
+const KIT: u32 = 40;
+const ROCK: u32 = 41;
+
+/// A new character: it knows a buff and carries a wand, an axe, a healing
+/// kit and a rock, and its profile lists nothing.
+fn newcomer() -> (World, MossTank) {
+    let mut automation = FakeAutomation::combat_capable();
+    automation.name = "Newcomer".to_owned();
+    automation.health = (100, 100);
+    automation.stamina = (100, 100);
+    automation.mana = (100, 100);
+    automation.skills = vec![common::automation::skill(1, "Life Magic", 300)];
+    automation.set_known_self_buffs(vec![common::spell(
+        1,
+        10,
+        "Increases the caster's Life Magic skill by 10 points.",
+    )]);
+    // The buffs the pages keep on a wand and a weapon, by the spell table.
+    automation.catalog_spells = [
+        "Defender",
+        "Blood Drinker",
+        "Swift Killer",
+        "Heart Seeker",
+        "Hermetic Link",
+        "Spirit Drinker",
+    ]
+    .iter()
+    .zip(100..)
+    .map(|(name, id)| {
+        common::automation::named_spell(id, id, &format!("Aura of {name} Self I"), 32)
+    })
+    .collect();
+    let mut kit = common::item(KIT, "Plentiful Healing Kit", 0x80);
+    kit.object_class = ac_plugin_abi::world::ObjectClass::HealingKit;
+    automation.item_entries = vec![
+        common::item(WAND, "War Wand", 0x8000),
+        common::item(AXE, "Battle Axe", 1),
+        kit,
+        common::item(ROCK, "Rock", 0x80),
+    ];
+    automation.equipment = vec![
+        equipment_item(WAND, "War Wand", 0x8000),
+        equipment_item(AXE, "Battle Axe", 1),
+    ];
+    automation.hostile_targets = vec![combat_target(DRUDGE, "Drudge Slinker", 700, 20.0)];
+    let mut world = World::with_automation(automation);
+    let mut plugin = world.enable();
+    ticks(&mut world, &mut plugin, 20);
+    (world, plugin)
+}
+
+/// What `items` lists of what the character carries: id, name, what for.
+/// Every profile starts with two gems of a buff listed by name.
+fn listed(world: &mut World, plugin: &mut MossTank) -> Vec<(i64, String, String)> {
+    let answer = done(world, plugin, r#"{"op":"items"}"#);
+    let items = at(&answer, "items").as_array().unwrap();
+    items
+        .iter()
+        .filter(|item| {
+            let carried = at(item, "carried") == &JsonValue::Bool(true);
+            assert_eq!(carried, at(item, "id") != &JsonValue::Null);
+            carried
+        })
+        .map(|item| {
+            (
+                at(item, "id").as_i64().unwrap(),
+                word(item, "name"),
+                word(item, "for"),
+            )
+        })
+        .collect()
+}
+
+fn lacking(answer: &JsonValue) -> Vec<String> {
+    let missing = at(answer, "missing").as_array().unwrap();
+    missing
+        .iter()
+        .map(|line| line.as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_new_character_is_set_up_and_hunts() {
+    let (mut world, mut plugin) = newcomer();
+    let empty = done(&mut world, &mut plugin, r#"{"op":"items"}"#);
+    assert!(listed(&mut world, &mut plugin).is_empty());
+    let missing = lacking(&empty);
+    assert_eq!(missing.len(), 2, "{missing:?}");
+    assert!(missing[0].starts_with("a wand"), "{missing:?}");
+    assert!(missing[1].starts_with("a weapon"), "{missing:?}");
+
+    // Refused at once: the macro is not started to find it out.
+    world.clear_chat();
+    let answer = ask(&mut world, &mut plugin, HUNT);
+    assert_eq!(at(&answer, "ok"), &JsonValue::Bool(false));
+    assert_eq!(lacking(&answer), missing);
+    ticks(&mut world, &mut plugin, 20);
+    assert!(
+        !world.chat().iter().any(|line| line.contains("Macro")),
+        "{:?}",
+        world.chat()
+    );
+    assert_eq!(
+        at(&status(&mut world, &mut plugin), "hunt"),
+        &JsonValue::Null
+    );
+
+    // The hunt asked for right behind the add is judged after it.
+    let before = files(&world);
+    let added = done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"items.add","ids":[10,20,40,10]}"#,
+    );
+    assert_eq!(word(&added, "notice"), "on the next tick");
+    assert_eq!(word(&added, "profile"), "By char");
+    assert_eq!(at(&added, "items").as_array().unwrap().len(), 3);
+    done(&mut world, &mut plugin, HUNT);
+    ticks(&mut world, &mut plugin, 60);
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(at(&told, "last_error"), &JsonValue::Null, "{told:?}");
+    assert_eq!(word(&told, "hunt.state"), "running");
+    assert_ne!(files(&world), before, "the profile is saved");
+    let expected = vec![
+        (i64::from(WAND), "War Wand".to_owned(), "wand".to_owned()),
+        (
+            i64::from(AXE),
+            "Battle Axe".to_owned(),
+            "melee weapon".to_owned(),
+        ),
+        (
+            i64::from(KIT),
+            "Plentiful Healing Kit".to_owned(),
+            "healing kit".to_owned(),
+        ),
+    ];
+    assert_eq!(listed(&mut world, &mut plugin), expected);
+    let items = done(&mut world, &mut plugin, r#"{"op":"items"}"#);
+    assert_eq!(lacking(&items), Vec::<String>::new());
+
+    // The panel's own pages have them, and so does the next start.
+    assert_eq!(
+        world.ui_list(&mut plugin, "ItemNameColumn"),
+        ["War Wand", "Battle Axe"]
+    );
+    assert_eq!(
+        world.ui_list(&mut plugin, "ConsumableRows"),
+        [
+            "Asheron's Benediction",
+            "Blackmoor's Favor",
+            "Plentiful Healing Kit"
+        ]
+    );
+    world.disable(&mut plugin);
+    let mut again = world.enable();
+    ticks(&mut world, &mut again, 20);
+    assert_eq!(listed(&mut world, &mut again), expected);
+}
+
+#[test]
+fn only_what_a_hunt_really_lacks_is_missing() {
+    let (mut world, mut plugin) = newcomer();
+    let missing = |world: &mut World, plugin: &mut MossTank| {
+        lacking(&done(world, plugin, r#"{"op":"items"}"#))
+    };
+    // A weapon and no wand: the buffs need one.
+    done(&mut world, &mut plugin, r#"{"op":"items.add","ids":[20]}"#);
+    ticks(&mut world, &mut plugin, 20);
+    let lacks = missing(&mut world, &mut plugin);
+    assert_eq!(lacks.len(), 1, "{lacks:?}");
+    assert!(lacks[0].starts_with("a wand"));
+    // It does stop the macro, which is why it is asked for.
+    world.vt(&mut plugin, "start");
+    run(&mut world, &mut plugin, 5);
+    assert!(!runs(&plugin));
+    assert!(
+        world
+            .chat()
+            .iter()
+            .any(|line| line.contains("Add at least one wand")),
+        "{:?}",
+        world.chat()
+    );
+    // Without buffing nothing is cast.
+    world.vt(&mut plugin, "opt set EnableBuffing false");
+    assert!(missing(&mut world, &mut plugin).is_empty());
+    world.vt(&mut plugin, "opt set EnableBuffing true");
+
+    // A wand and no weapon: enough for who attacks with magic.
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"items.remove","ids":[20]}"#,
+    );
+    done(&mut world, &mut plugin, r#"{"op":"items.add","ids":[10]}"#);
+    ticks(&mut world, &mut plugin, 20);
+    let magic = |trained: bool| {
+        [33, 34, 43].map(|id| {
+            let mut skill = common::automation::skill(id, "Magic", 100);
+            if !trained {
+                skill.training = ac_plugin_abi::character::Training::Untrained;
+            }
+            skill
+        })
+    };
+    world.automation().skills = magic(true).to_vec();
+    assert!(missing(&mut world, &mut plugin).is_empty());
+    world.automation().skills = magic(false).to_vec();
+    let lacks = missing(&mut world, &mut plugin);
+    assert_eq!(lacks.len(), 1, "{lacks:?}");
+    assert!(lacks[0].starts_with("a weapon"));
+}
+
+#[test]
+fn a_hunt_queued_behind_an_add_is_judged_when_the_whole_list_is_added() {
+    // The wand comes last, and the hunt waits for it.
+    let (mut world, mut plugin) = newcomer();
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"items.add","ids":[20,10]}"#,
+    );
+    done(&mut world, &mut plugin, HUNT);
+    ticks(&mut world, &mut plugin, 60);
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(at(&told, "last_error"), &JsonValue::Null, "{told:?}");
+    assert_eq!(word(&told, "hunt.state"), "running");
+
+    // What was added is not enough: told, and the macro not started.
+    let (mut world, mut plugin) = newcomer();
+    world.clear_chat();
+    done(&mut world, &mut plugin, r#"{"op":"items.add","ids":[20]}"#);
+    done(&mut world, &mut plugin, HUNT);
+    ticks(&mut world, &mut plugin, 60);
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(word(&told, "last_error.op"), "hunt");
+    assert!(word(&told, "last_error.text").contains("lacks a wand"));
+    assert_eq!(word(&told, "hunt.state"), "stopped");
+    assert!(!world.chat().iter().any(|line| line.contains("Macro")));
+}
+
+#[test]
+fn items_are_removed_as_the_pages_do() {
+    let (mut world, mut plugin) = newcomer();
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"items.add","ids":[10,20,40]}"#,
+    );
+    ticks(&mut world, &mut plugin, 40);
+    assert_eq!(listed(&mut world, &mut plugin).len(), 3);
+    let removed = done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"items.remove","ids":[40,10]}"#,
+    );
+    assert_eq!(word(&removed, "profile"), "By char");
+    ticks(&mut world, &mut plugin, 10);
+    let left = listed(&mut world, &mut plugin);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].1, "Battle Axe");
+    assert_eq!(world.ui_list(&mut plugin, "ConsumableRows").len(), 2);
+
+    // One that is not listed: none of them goes.
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"items.remove","ids":[20,10]}"#,
+    );
+    ticks(&mut world, &mut plugin, 10);
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(word(&told, "last_error.op"), "items.remove");
+    assert!(word(&told, "last_error.text").contains("War Wand is not in the profile"));
+    assert_eq!(listed(&mut world, &mut plugin).len(), 1);
+
+    world.disable(&mut plugin);
+    let mut again = world.enable();
+    ticks(&mut world, &mut again, 20);
+    assert_eq!(listed(&mut world, &mut again).len(), 1);
+}
+
+#[test]
+fn only_items_the_character_carries_and_the_pages_take_are_added() {
+    let (mut world, mut plugin) = newcomer();
+    for op in ["items.add", "items.remove"] {
+        for (ids, says) in [
+            ("[10,99]", "does not carry an item 99"),
+            ("[]", "ids is a list"),
+            ("10", "ids is a list"),
+            ("[0]", "ids is a list"),
+            ("[-1]", "ids is a list"),
+            ("[\"10\"]", "ids is a list"),
+        ] {
+            let why = refused(
+                &mut world,
+                &mut plugin,
+                &format!(r#"{{"op":"{op}","ids":{ids}}}"#),
+            );
+            assert!(why.contains(says), "{op} {ids}: {why}");
+        }
+        let many: Vec<String> = (1..=33).map(|id| id.to_string()).collect();
+        let why = refused(
+            &mut world,
+            &mut plugin,
+            &format!(r#"{{"op":"{op}","ids":[{}]}}"#, many.join(",")),
+        );
+        assert!(why.contains("1 to 32"), "{why}");
+    }
+    ticks(&mut world, &mut plugin, 10);
+    assert!(listed(&mut world, &mut plugin).is_empty());
+
+    // The rock is no item for either page: what comes after it is dropped.
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"items.add","ids":[10,41,20]}"#,
+    );
+    done(&mut world, &mut plugin, r#"{"op":"buff"}"#);
+    ticks(&mut world, &mut plugin, 40);
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(word(&told, "last_error.op"), "items.add");
+    let text = word(&told, "last_error.text");
+    assert!(
+        text.contains("Rock is not a supported consumable"),
+        "{text}"
+    );
+    assert!(text.ends_with("queued after it: buff"), "{text}");
+    let names: Vec<String> = listed(&mut world, &mut plugin)
+        .into_iter()
+        .map(|(_, name, _)| name)
+        .collect();
+    assert_eq!(names, ["War Wand"]);
+
+    world.automation().is_available = false;
+    for request in [
+        r#"{"op":"items"}"#,
+        r#"{"op":"items.add","ids":[20]}"#,
+        r#"{"op":"items.remove","ids":[10]}"#,
+    ] {
+        assert_eq!(
+            refused(&mut world, &mut plugin, request),
+            "no character is in the world"
+        );
+    }
+}
+
+#[test]
+fn an_add_waits_for_the_appraisal_and_a_stop_gives_it_up() {
+    for stopped in [false, true] {
+        let mut automation = FakeAutomation::with_full_vitals();
+        automation.name = "Newcomer".to_owned();
+        automation.item_entries = vec![common::item(WAND, "War Wand", 0x8000)];
+        automation.unassessed.insert(WAND);
+        // The appraisal does not come.
+        automation.identify_refusals.insert(WAND);
+        let mut world = World::with_automation(automation);
+        let mut plugin = world.enable();
+        ticks(&mut world, &mut plugin, 20);
+        done(&mut world, &mut plugin, r#"{"op":"items.add","ids":[10]}"#);
+        ticks(&mut world, &mut plugin, 10);
+        assert_eq!(
+            at(&status(&mut world, &mut plugin), "pending").as_i64(),
+            Some(1)
+        );
+        assert!(listed(&mut world, &mut plugin).is_empty());
+        if stopped {
+            let stop = done(&mut world, &mut plugin, r#"{"op":"stop"}"#);
+            let dropped = at(&stop, "dropped").as_array().unwrap();
+            assert_eq!(dropped[0].as_str(), Some("items.add"));
+        }
+        world.automation().unassessed.clear();
+        ticks(&mut world, &mut plugin, 10);
+        assert_eq!(listed(&mut world, &mut plugin).is_empty(), stopped);
+        let told = status(&mut world, &mut plugin);
+        assert_eq!(at(&told, "pending").as_i64(), Some(0));
+        assert_eq!(at(&told, "last_error"), &JsonValue::Null);
+    }
+}
+
+#[test]
+fn help_tells_how_to_set_up_a_new_character() {
+    let (mut world, mut plugin) = newcomer();
+    let help = done(&mut world, &mut plugin, r#"{"op":"help"}"#);
+    let first = word(&help, "first_time");
+    for says in ["items.add", "wand", "weapon", "object ids", "buff", "hunt"] {
+        assert!(first.contains(says), "{says}: {first}");
+    }
+    let ops = at(&help, "ops").as_array().unwrap();
+    let add = ops.iter().find(|op| word(op, "op") == "items.add").unwrap();
+    assert!(word(add, "does").contains("settings profile, for good"));
 }

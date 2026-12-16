@@ -36,11 +36,14 @@ const DEFAULT_GUARD_SECONDS: f64 = 60.0;
 const HUNT_NAMES: usize = 32;
 const HUNT_NAME_CHARS: usize = 64;
 
+/// The most items one request changes.
+const ITEM_IDS: usize = 32;
+
 /// The most characters of the caller's own words an answer repeats.
 pub(super) const ECHO_CHARS: usize = 80;
 
 /// Every operation, as `help` lists them.
-pub(super) const OPS: [Op; 13] = [
+pub(super) const OPS: [Op; 16] = [
     Op {
         name: "help",
         members: &[],
@@ -93,12 +96,33 @@ pub(super) const OPS: [Op; 13] = [
                 "seconds, 0 to 3600, 60 when left out: how long the macro goes on guarding the character after a hunt that is done and had started it. It heals, buffs and fights what defend covers, and seeks, loots and walks nothing. 0 stops it at once",
             ),
         ],
-        does: "Runs the macro for a bounded hunt; give kills, seconds or both. Combat is on while it lasts, even when the profile has it off; switching it from on to off (option EnableCombat) ends the hunt. Its settings lie over the player's without changing or saving them, so ending it for any reason brings the player's own back. A second hunt replaces the first. With looting on, the last kill is looted before the hunt is done (30 seconds at most). If the macro was stopped, the hunt starts it and it stops after the guard; if it was running, or the player starts it meanwhile, it goes on afterwards with no guard. A new hunt, hunt.stop, stop or start ends a guard. A route and a meta that are switched on go on running during the hunt and are not changed: the character may walk away along its route, and the meta may change options, stop the macro, and send chat and commands by itself. During the guard both wait. Switch them off first with option.set EnableNav or EnableMeta if that is not wanted. status.hunt says how it goes: state (running, done, stopped or died), guarding (true while the guard after it lasts; the state is done already), reason, kills, seconds, goal, and warnings: what stands in its way, worked out as it begins.",
+        does: "Runs the macro for a bounded hunt; give kills, seconds or both. It is refused, with missing in the answer, while the profile lacks what it needs (see items). Combat is on while it lasts, even when the profile has it off; switching it from on to off (option EnableCombat) ends the hunt. Its settings lie over the player's without changing or saving them, so ending it for any reason brings the player's own back. A second hunt replaces the first. With looting on, the last kill is looted before the hunt is done (30 seconds at most). If the macro was stopped, the hunt starts it and it stops after the guard; if it was running, or the player starts it meanwhile, it goes on afterwards with no guard. A new hunt, hunt.stop, stop or start ends a guard. A route and a meta that are switched on go on running during the hunt and are not changed: the character may walk away along its route, and the meta may change options, stop the macro, and send chat and commands by itself. During the guard both wait. Switch them off first with option.set EnableNav or EnableMeta if that is not wanted. status.hunt says how it goes: state (running, done, stopped or died), guarding (true while the guard after it lasts; the state is done already), reason, kills, seconds, goal, and warnings: what stands in its way, worked out as it begins.",
     },
     Op {
         name: "hunt.stop",
         members: &[],
         does: "Ends the hunt or its guard now; the macro stops if the hunt started it. Like stop, it is never refused, waits for nothing and drops every step still queued.",
+    },
+    Op {
+        name: "items",
+        members: &[],
+        does: "The items the player's settings profile lists, which are the ones the macro uses: id (null for one listed by name and not carried), name, for (what it is listed for: wand, melee weapon, healing kit and so on) and carried; with the profile's name, and missing: in words, what a hunt still lacks. A hunt is refused while anything is missing.",
+    },
+    Op {
+        name: "items.add",
+        members: &[(
+            "ids",
+            "list of whole numbers, 1 to 32 of them: object ids of items the character carries or wears",
+        )],
+        does: "Lists items in the player's settings profile, for good: it is saved, and the answer names it. It takes what the player can add by hand: wands, weapons, shields, pet essences, healing kits, food, mana stones, spell components, lockpicks and gems that buff. Wands, weapons and shields are kept buffed. Each is appraised first, so it can take some seconds; an item that is not taken is told by last_error, and the ones after it are dropped. One listed already stays as it is.",
+    },
+    Op {
+        name: "items.remove",
+        members: &[(
+            "ids",
+            "list of whole numbers, 1 to 32 of them: object ids of items the character carries or wears",
+        )],
+        does: "Takes items off that list, for good; the items themselves stay where they are. A consumable is listed by its name, so every one of that name goes.",
     },
     Op {
         name: "buff",
@@ -197,6 +221,9 @@ pub(super) enum Request {
     Stop,
     Hunt(HuntRequest),
     HuntStop,
+    Items,
+    ItemsAdd { ids: Vec<u32> },
+    ItemsRemove { ids: Vec<u32> },
     Buff,
     BuffCancel,
     OptionGet { name: String },
@@ -254,6 +281,13 @@ pub(super) fn read(payload: &[u8]) -> Result<Request, String> {
         "stop" => Request::Stop,
         "hunt" => Request::Hunt(members.hunt()?),
         "hunt.stop" => Request::HuntStop,
+        "items" => Request::Items,
+        "items.add" => Request::ItemsAdd {
+            ids: members.ids()?,
+        },
+        "items.remove" => Request::ItemsRemove {
+            ids: members.ids()?,
+        },
         "buff" => Request::Buff,
         "buff.cancel" => Request::BuffCancel,
         "option.get" => Request::OptionGet {
@@ -316,6 +350,32 @@ impl Members<'_> {
                     clip(&text, ECHO_CHARS)
                 )
             })
+    }
+
+    /// Object ids, each once.
+    fn ids(&self) -> Result<Vec<u32>, String> {
+        let ids = self
+            .get("ids")
+            .ok_or_else(|| format!("{} needs ids", self.op))?
+            .as_array()
+            .filter(|ids| (1..=ITEM_IDS).contains(&ids.len()))
+            .and_then(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        id.as_i64()
+                            .and_then(|id| u32::try_from(id).ok())
+                            .filter(|id| *id != 0)
+                    })
+                    .collect::<Option<Vec<u32>>>()
+            })
+            .ok_or_else(|| format!("ids is a list of 1 to {ITEM_IDS} object ids"))?;
+        let mut once = Vec::with_capacity(ids.len());
+        for id in ids {
+            if !once.contains(&id) {
+                once.push(id);
+            }
+        }
+        Ok(once)
     }
 
     /// An option's value as it would be typed.
@@ -480,6 +540,13 @@ impl Reply {
     /// Not done, and why.
     pub(super) fn refused(why: &str) -> Self {
         Self::new(false, Some(why))
+    }
+
+    /// Whether it is not a refusal.
+    pub(super) fn is_ok(&self) -> bool {
+        self.0
+            .first()
+            .is_some_and(|(_, ok)| *ok == JsonValue::Bool(true))
     }
 
     /// With one more member.

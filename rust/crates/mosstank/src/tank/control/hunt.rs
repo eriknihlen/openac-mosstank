@@ -231,7 +231,7 @@ impl Core {
     }
 
     /// Begins a hunt, in the place of one in force; the macro is started
-    /// when it is stopped.
+    /// when it is stopped. `lacking`: what the profile lacks for one.
     ///
     /// # Errors
     /// The hunt cannot be, which leaves one in force as it is, or the macro
@@ -241,9 +241,10 @@ impl Core {
         client: &mut dyn TankClient,
         request: HuntRequest,
         meta_enabled: bool,
+        lacking: Option<String>,
     ) -> Result<(), String> {
         let minimum = self.settings.combat.minimum_range;
-        let impossible = request
+        let too_near = request
             .distance
             .filter(|distance| *distance <= minimum)
             .map(|distance| {
@@ -251,6 +252,7 @@ impl Core {
                     "distance {distance} is not past the profile's AttackMinimumDistance, {minimum} metres: nearer creatures are not attacked"
                 )
             });
+        let impossible = lacking.or(too_near);
         if let Some(why) = &impossible
             && self.hunt_in_force()
         {

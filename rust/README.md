@@ -246,6 +246,8 @@ every operation and its members in words.
 | `start`, `stop` | |
 | `hunt` | `names`, `distance` (metres), `kills`, `seconds`, `loot`, `defend` (metres), `guard` (seconds) |
 | `hunt.stop` | |
+| `items` | |
+| `items.add`, `items.remove` | `ids` (object ids the character carries) |
 | `buff`, `buff.cancel` | |
 | `option.get` | `name` |
 | `option.set` | `name`, `value` |
@@ -265,6 +267,12 @@ them:
   `last_error` when it failed. A step that fails drops the ones queued after
   it. `stop` and `hunt.stop` are never refused, wait for no load, and drop
   everything queued.
+- The macro uses only the items the profile lists, and a new character's lists
+  none of its wands and weapons. `items` tells what is listed and, in `missing`, what a hunt still
+  lacks (a wand to cast with, a weapon); `items.add` lists carried items as
+  the Items and Consumables pages' Add buttons do, so first add a wand and the
+  weapon the character fights with. `hunt` is refused, with `missing`, until
+  then.
 - `names` is what a hunt seeks. Any other creature within `defend` metres (5;
   0 for none) is fought too when nothing sought is in reach, and does not
   count toward `kills`. A creature the monster rules leave alone is left alone
@@ -278,8 +286,8 @@ them:
   however it ends, the player's own apply again. The macro stops after it if
   the hunt started it, unless the player started it meanwhile (`/vt start`). A
   route and a meta that are switched on go on running during the hunt.
-- `option.set` and `profile.load` change the player's profile for good, as
-  `/vt opt set` and the `/vt` loads do.
+- `option.set`, `items.add`, `items.remove` and `profile.load` change the
+  player's profile for good, as the commands and pages do.
 - An unknown operation or member is refused, and there is none that runs a
   chat line, a command or an expression. A meta the player saved can do so
   itself while it runs.

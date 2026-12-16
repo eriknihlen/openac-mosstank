@@ -128,6 +128,10 @@ pub(super) fn help() -> Reply {
     ]);
     Reply::ok()
         .with("about", text(about))
+        .with(
+            "first_time",
+            text("A new character's profile lists none of its wands and weapons, and the macro uses only listed ones. 1. Send items: missing says what a hunt lacks. 2. Find a wand, staff or orb and the weapon the character fights with among what it carries, and send items.add with their object ids; add healing kits the same way. 3. Send items again until missing is empty. 4. Send hunt, and buff if every buff is to be cast afresh first: buffs are cast while the macro runs, and it casts the ones that are due by itself. To have corpses looted, load a loot profile with profile.load, kind loot."),
+        )
         .with("ops", JsonValue::array(ops))
         .with("example", example)
         .with(
