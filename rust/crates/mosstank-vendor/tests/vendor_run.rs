@@ -8,7 +8,9 @@ use std::collections::{HashMap, HashSet};
 use ac_plugin_abi::CharacterInfo;
 use ac_plugin_abi::character::Skill;
 use ac_plugin_abi::combat::{CombatMode, CombatResult, CombatStatus};
-use ac_plugin_abi::items::{InventoryCompletion, InventoryItem, ItemResult, ItemStatus};
+use ac_plugin_abi::items::{
+    InventoryCommandKind, InventoryCompletion, InventoryItem, ItemResult, ItemStatus,
+};
 use ac_plugin_abi::magic::{CastGate, SpellInfo};
 use ac_plugin_abi::navigation::{
     MovementIntent, NavigationObject, NavigationSnapshot, NavigationStatus,
@@ -406,6 +408,18 @@ impl Shop {
             success,
             notice: None,
         });
+    }
+
+    /// The server answers the split of the swords, carried out or refused.
+    fn answer_split(&mut self, weenie_error: u32, refused: bool) {
+        let completion = &mut self.cx.automation.last_inventory_completion;
+        *completion = InventoryCompletion {
+            revision: completion.revision + 1,
+            kind: InventoryCommandKind::SplitToContainer,
+            source_id: SWORD,
+            weenie_error,
+            refused,
+        };
     }
 
     /// Keep up to ten rations; sell every sword; leave the rest.
@@ -1287,4 +1301,75 @@ fn opening_a_vendor_says_which_profile_file_it_read() {
                 == "[UB] AutoVendor: Loaded profile: mosstank/ub/autovendor/Shopkeeper.utl"),
         "{messages:?}"
     );
+}
+
+/// A stack of ten swords that pays more than the free slots hold, so the
+/// run splits it first.
+fn splitting_shop() -> Shop {
+    let mut automation = shop_with_rations(true);
+    automation.owned = vec![owned(SWORD, "Sword", 500_000, 10, 0x1)];
+    let mut shop = shop(automation, VendorTradeSettings::default(), None);
+    shop.write_profile("mosstank/ub/autovendor/Shopkeeper.utl");
+    shop.open(SHOPKEEPER);
+    for _ in 0..6 {
+        if !shop.fake().moves.is_empty() {
+            break;
+        }
+        shop.tick(0.1, true);
+    }
+    assert_eq!(shop.fake().moves, [(SWORD, PLAYER, 5)]);
+    shop
+}
+
+#[test]
+fn a_split_carried_out_lets_the_run_plan_again() {
+    let mut shop = splitting_shop();
+    shop.answer_split(0, false);
+    shop.tick(0.1, true);
+    assert!(shop.controller.is_running());
+}
+
+#[test]
+fn a_refused_split_stops_the_run_with_or_without_a_code() {
+    for (code, reason) in [(0x2A, "0x2A"), (0, "no reason given")] {
+        let mut shop = splitting_shop();
+        shop.answer_split(code, true);
+        shop.tick(0.1, true);
+        assert!(!shop.controller.is_running(), "{code:#x}");
+        let failed = format!("Vendor run stopped: the split failed ({reason}).");
+        assert!(
+            shop.fake()
+                .messages
+                .iter()
+                .any(|line| line.contains(&failed)),
+            "{:?}",
+            shop.fake().messages
+        );
+        shop.tick(0.1, true);
+        assert_eq!(shop.fake().moves.len(), 1);
+    }
+}
+
+#[test]
+fn addsell_reports_a_refused_split_with_or_without_a_code() {
+    for (code, reason) in [(0x2A, "0x2A"), (0, "no reason given")] {
+        let mut automation = shop_with_rations(true);
+        automation.owned = vec![owned(SWORD, "Sword", 40, 10, 0x1)];
+        let mut shop = shop(automation, VendorTradeSettings::default(), None);
+        shop.open(SHOPKEEPER);
+        shop.tick(0.1, true);
+        shop.command("addsell 3 Sword");
+        assert_eq!(shop.fake().moves, [(SWORD, PLAYER, 3)]);
+        shop.fake().messages.clear();
+
+        shop.answer_split(code, true);
+        shop.tick(0.1, true);
+        assert_eq!(
+            shop.fake().messages,
+            [format!(
+                "[UB] Error: addsell: the split of Sword failed ({reason})."
+            )]
+        );
+        assert!(shop.fake().staged_sells.is_empty());
+    }
 }

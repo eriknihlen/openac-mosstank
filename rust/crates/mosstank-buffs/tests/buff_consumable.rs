@@ -129,6 +129,7 @@ impl Surface {
             family,
             tier: 1,
             seconds_remaining: 3000.0,
+            ..ActiveEnchantment::default()
         });
     }
 
@@ -719,6 +720,7 @@ fn page_buff_left(surface: &mut Surface, seconds: f64) {
         family: PAGE_FAMILY,
         tier: 1,
         seconds_remaining: seconds,
+        ..ActiveEnchantment::default()
     });
 }
 

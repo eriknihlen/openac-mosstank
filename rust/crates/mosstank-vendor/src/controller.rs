@@ -18,8 +18,8 @@ use ac_plugin_abi::trade::{
     VendorTransaction,
 };
 use ac_plugin_abi::world::{ItemProperties, ObjectClass};
-use mosstank_automation::Automation;
 use mosstank_automation::locks::{ActionLockKind, SharedActionLocks};
+use mosstank_automation::{Automation, refusal_reason};
 use mosstank_dotnet::text::{casing, ordinal};
 use mosstank_formats::utl::{self, LootAction, LootRule};
 use mosstank_loot::rules::{self, LootDecision};
@@ -1048,12 +1048,12 @@ impl VendorTradeController {
         let completion = cx.automation().last_inventory_completion();
         if completion.revision > self.split_revision && completion.source_id == self.split_object_id
         {
-            if !(completion.revision != 0 && completion.weenie_error == 0) {
+            if completion.refused {
                 self.stop_with_error(
                     cx,
                     format!(
-                        "Vendor run stopped: the split failed (0x{:X}).",
-                        completion.weenie_error
+                        "Vendor run stopped: the split failed ({}).",
+                        refusal_reason(&completion)
                     ),
                 );
                 return;
@@ -1522,10 +1522,11 @@ impl VendorTradeController {
             return;
         }
         self.stage_split_object_id = 0;
-        if !(completion.revision != 0 && completion.weenie_error == 0) {
+        if completion.refused {
             let line = ub_chat::error(&format!(
-                "addsell: the split of {} failed (0x{:X}).",
-                self.stage_split_name, completion.weenie_error
+                "addsell: the split of {} failed ({}).",
+                self.stage_split_name,
+                refusal_reason(&completion)
             ));
             Self::say(cx, &line);
             return;

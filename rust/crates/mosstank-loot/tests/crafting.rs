@@ -370,6 +370,7 @@ fn split_answered(client: &mut Client) {
         kind: InventoryCommandKind::SplitToContainer,
         source_id: 20,
         weenie_error: 0,
+        refused: false,
     };
     client.busy = false;
 }
@@ -399,6 +400,28 @@ fn controller_waits_for_split_receipt_and_both_published_stacks_before_applying(
     assert!(controller.tick(&mut turn(&mut client, &settings, &profiles), 0.05, true));
     assert_eq!(client.applies, [(20, 21)]);
     assert_eq!(controller.status(), "Crafting Strong Chorizite Oil");
+}
+
+#[test]
+fn a_refused_split_ends_the_craft_at_once_with_or_without_a_code() {
+    for (code, status) in [
+        (0x2A, "AutoCraft split failed (0x2A)"),
+        (0, "AutoCraft split failed (no reason given)"),
+    ] {
+        let mut client = oil_client();
+        let settings = settings(true, false);
+        let profiles = wanting("Strong Chorizite Oil");
+        let mut controller = CraftingController::new(game_info());
+        assert!(controller.tick(&mut turn(&mut client, &settings, &profiles), 0.0, true));
+        assert_eq!(client.moves, [(20, 1, 1)]);
+
+        split_answered(&mut client);
+        client.inventory_completion.weenie_error = code;
+        client.inventory_completion.refused = true;
+        assert!(controller.tick(&mut turn(&mut client, &settings, &profiles), 0.05, true));
+        assert_eq!(controller.status(), status);
+        assert!(client.applies.is_empty());
+    }
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/CraftingTests.cs :: ARuleBelowTheWinnerObservesTheSplitButDoesNotResumeTheCraft

@@ -29,6 +29,16 @@ use ac_plugin_abi::world::{ItemProperties, Position, WorldObject};
 
 use crate::spells::SpellCatalog;
 
+/// What the server gave as the reason for a refused inventory request: its
+/// error code, or that it gave none, as it does for most refusals.
+#[must_use]
+pub fn refusal_reason(completion: &InventoryCompletion) -> String {
+    match completion.weenie_error {
+        0 => "no reason given".to_owned(),
+        error => format!("0x{error:X}"),
+    }
+}
+
 /// The shared cooldown every summoning essence belongs to
 /// (`PluginInventoryItem.SummoningCooldownId`).
 pub const SUMMONING_COOLDOWN_ID: u32 = 213;

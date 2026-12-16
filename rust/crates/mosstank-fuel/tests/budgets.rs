@@ -2178,6 +2178,7 @@ fn wear_gear(session: &mut Session) -> Vec<(u32, String)> {
                 family: spell.family,
                 tier: spell.tier,
                 seconds_remaining: f64::INFINITY,
+                ..ac_plugin_abi::character::ActiveEnchantment::default()
             })
     }));
     session
