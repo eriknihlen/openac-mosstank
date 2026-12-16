@@ -238,6 +238,15 @@ impl CombatController {
             self.pass_candidates.insert(target.object_id, None);
             return None;
         }
+        // A hunt that names its creatures leaves every other one alone.
+        if !self.hunts(&target.name) {
+            self.pass_candidates.insert(target.object_id, None);
+            self.pass_target_reasons.insert(
+                target.object_id,
+                "not one of the creatures hunted".to_owned(),
+            );
+            return None;
+        }
         // The rule must want it attacked at all.
         let authored = cx.settings.resolve_rule(target);
         let rule = self.with_pass_cleared_actions(target.object_id, &authored);
@@ -293,7 +302,7 @@ impl CombatController {
     /// Whether the monster worth walking to is beyond the creep distance
     /// (or there is none): the approach rule's idle-peace fallback gate.
     pub fn is_approach_outside_creep_distance(&mut self, cx: &mut Ctx<'_>) -> bool {
-        if !self.enabled || !cx.settings.enabled || !cx.automation.is_available() {
+        if !self.enabled || !self.fights(cx.settings) || !cx.automation.is_available() {
             return true;
         }
         self.clear_pass_memos();
@@ -328,10 +337,10 @@ impl CombatController {
     /// is one worth walking to.
     pub fn tick_monster_approach(&mut self, cx: &mut Ctx<'_>, can_act: bool) -> bool {
         if !self.enabled
-            || !cx.settings.enabled
+            || !self.fights(cx.settings)
             || !cx.automation.is_available()
             || !can_act
-            || cx.settings.approach_distance <= cx.settings.maximum_range
+            || self.approach_range(cx.settings) <= self.attack_range(cx.settings)
         {
             self.stop_approach_movement(cx.automation);
             return false;
@@ -343,7 +352,7 @@ impl CombatController {
             return false;
         };
         // The walk ends where the attack begins.
-        if approach.distance <= cx.settings.maximum_range {
+        if approach.distance <= self.attack_range(cx.settings) {
             self.stop_approach_movement(cx.automation);
             return false;
         }
@@ -359,7 +368,7 @@ impl CombatController {
         #[allow(clippy::cast_possible_truncation)]
         let reachable = cx
             .automation
-            .hostile_targets(cx.settings.approach_distance as f32);
+            .hostile_targets(self.approach_range(cx.settings) as f32);
         if reachable.is_empty() {
             return None;
         }
@@ -369,7 +378,7 @@ impl CombatController {
         let equipment = self.pass_equipment(cx.automation);
         let (wielded_weapon, wielded_offhand) = wielded_pair(&equipment);
         let mut candidates = Vec::new();
-        let range = cx.settings.approach_distance;
+        let range = self.approach_range(cx.settings);
         for target in &reachable {
             if let Some(candidate) = self.try_build_candidate(
                 cx,

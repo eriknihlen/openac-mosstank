@@ -229,7 +229,7 @@ impl CorpseApproachController {
         if !can_act {
             return self.decline(turn.host, "Corpse walk paused.".to_owned());
         }
-        if !turn.loot.settings.enabled {
+        if !turn.loot.loots() {
             return self.decline(turn.host, "Looting disabled.".to_owned());
         }
         if !snapshot.is_available || snapshot.is_portal_space {

@@ -145,6 +145,17 @@ impl Snapshot {
     }
 }
 
+/// The creature a chat line says this character killed (empty when the
+/// sentence names none): one of the killing-blow sentences in the plain
+/// combat log.
+#[must_use]
+pub fn own_kill(text: &str, log_text_type: u32) -> Option<String> {
+    if log_text_type != DEFAULT_LOG_TEXT_TYPE {
+        return None;
+    }
+    combat_text::is_killing_blow(text)
+}
+
 /// The recorder.
 #[derive(Debug, Default)]
 pub struct KillStatistics {
@@ -263,8 +274,7 @@ impl KillStatistics {
         }
         self.last_sequence = sequence;
         if let Some(session) = &mut self.session
-            && log_text_type == DEFAULT_LOG_TEXT_TYPE
-            && combat_text::is_killing_blow(text).is_some()
+            && own_kill(text, log_text_type).is_some()
         {
             session.total_kills += 1;
         }

@@ -344,7 +344,7 @@ impl LootController {
         host: &mut dyn LootHost,
         range_meters: f64,
     ) -> Option<LootCorpse> {
-        if !self.settings.profile_active || !self.settings.enabled || !host.is_available() {
+        if !self.settings.profile_active || !self.loots() || !host.is_available() {
             return None;
         }
         if !host.loot_available() {
@@ -363,7 +363,7 @@ impl LootController {
     /// Whether the open step still has known work while its paced scan is
     /// waiting.
     pub fn has_eligible_corpse_in_open_range(&mut self, host: &mut dyn LootHost) -> bool {
-        if !self.settings.profile_active || !self.settings.enabled || !host.is_available() {
+        if !self.settings.profile_active || !self.loots() || !host.is_available() {
             return false;
         }
         if !host.loot_available() {

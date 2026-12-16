@@ -8,6 +8,7 @@
 //! - [`dispel`]: clearing vulnerabilities (`DispelController`).
 //! - [`drain`]: the drain arm's planner (`CorpseDrainPlan`).
 //! - [`failure`]: the monsters given up on (`CombatFailureTracker`).
+//! - [`hunt`]: what a bounded hunt lays over the settings (`HuntScope`).
 //! - [`item_debuff`]: where a debuff can come from (`CombatItemDebuffPlanner`).
 //! - [`power`]: the automatic attack power (`AutoAttackPower`).
 //! - [`selection`]: which monster to fight (`CombatTargetSelector`).
@@ -30,6 +31,7 @@ pub mod drain;
 pub mod failure;
 pub mod gate;
 pub mod health;
+pub mod hunt;
 pub mod item_debuff;
 pub mod mover;
 pub mod pets;

@@ -43,6 +43,7 @@ use crate::debuff::{DebuffIdentity, DebuffLines, DebuffTracker};
 use crate::failure::CombatFailureTracker;
 use crate::gate::{CombatModeGate, SharedCombatModeGate};
 use crate::health::MonsterHealthTracker;
+use crate::hunt::{self, HuntScope};
 use crate::item_debuff::CombatDebuffSource;
 use crate::mover::{NO_FACE_HEADING_STAMP, NavigationMover};
 use crate::selection::CombatTargetCandidate;
@@ -347,6 +348,8 @@ pub struct CombatController {
     breakable_turn_target_id: u32,
     cast_tracker: SharedCastTracker,
     game_info: VtankGameInfoDatabase,
+    /// The bounded hunt's limits over the settings, while one runs.
+    hunt: Option<HuntScope>,
     enabled: bool,
     combat_control: bool,
     status: String,
@@ -514,6 +517,7 @@ impl CombatController {
             reported_give_ups: HashMap::new(),
             cannot_attack_reason: None,
             posted_attack_warnings: HashSet::new(),
+            hunt: None,
             decision_actions: None,
             next_target_diagnostic: 0.0,
             frame_advanced_since_tick: 0.0,
@@ -582,6 +586,41 @@ impl CombatController {
         self.game_info = game_info;
     }
 
+    /// The limits of a bounded hunt over the settings, or none. The next
+    /// turn of the attack scans afresh with them. They outlive a stop of the
+    /// macro: whoever set them takes them off.
+    pub fn set_hunt(&mut self, hunt: Option<HuntScope>) {
+        if self.hunt != hunt {
+            self.hunt = hunt;
+            self.until_scan = 0.0;
+        }
+    }
+
+    /// Whether to fight: `EnableCombat`, or a hunt's word while one runs.
+    #[must_use]
+    pub fn fights(&self, settings: &CombatSettings) -> bool {
+        hunt::fights(self.hunt.as_ref(), settings)
+    }
+
+    /// How far off a monster is attacked, metres: the attack distance, or a
+    /// hunt's while one runs.
+    #[must_use]
+    pub fn attack_range(&self, settings: &CombatSettings) -> f64 {
+        hunt::attack_range(self.hunt.as_ref(), settings)
+    }
+
+    /// How far off a monster is walked to, metres.
+    fn approach_range(&self, settings: &CombatSettings) -> f64 {
+        hunt::approach_range(self.hunt.as_ref(), settings)
+    }
+
+    /// Whether a creature of this name may be attacked: every one, but
+    /// while a hunt names its creatures.
+    #[must_use]
+    pub fn hunts(&self, name: &str) -> bool {
+        hunt::wants(self.hunt.as_ref(), name)
+    }
+
     /// The game database every decision reads.
     #[must_use]
     pub fn game_info(&self) -> &VtankGameInfoDatabase {
@@ -600,6 +639,12 @@ impl CombatController {
     #[must_use]
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    /// The name of the monster being fought, empty for none.
+    #[must_use]
+    pub fn target_name(&self) -> &str {
+        &self.target_name
     }
 
     /// The target line for the panel.
@@ -996,11 +1041,11 @@ impl CombatController {
         self.combat_control = cx.automation.combat_control(true);
         self.enabled = true;
         self.paused = false;
-        self.combat_policy_suspended = !cx.settings.enabled;
+        self.combat_policy_suspended = !self.fights(cx.settings);
         self.remote_cast_cursor = 0;
         self.replaying_backlog = true;
         self.until_scan = 0.0;
-        self.set_status(if cx.settings.enabled {
+        self.set_status(if self.fights(cx.settings) {
             "Scanning for targets"
         } else {
             "Combat disabled"
@@ -1082,7 +1127,7 @@ impl CombatController {
         if self.paused {
             return;
         }
-        if !cx.settings.enabled {
+        if !self.fights(cx.settings) {
             if self.combat_policy_suspended {
                 return;
             }
@@ -1140,7 +1185,7 @@ impl CombatController {
         self.until_scan -= elapsed_seconds.max(0.0);
         if self.until_scan <= 0.0 {
             // The attack's pool is what the character can hit now.
-            self.acquisition_range = cx.settings.maximum_range;
+            self.acquisition_range = self.attack_range(cx.settings);
             #[allow(clippy::cast_possible_truncation)]
             let range = self.acquisition_range as f32;
             self.targets = cx.automation.hostile_targets(range);
