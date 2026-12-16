@@ -91,7 +91,12 @@ pub(crate) fn execute_vtank(cx: &mut TankCx<'_>, input: &str) {
         "ub" => execute_ub(cx, ""),
         "start" => {
             // Why it did not start has been said by the start itself.
-            if cx.core.start_macro(cx.client) == MacroStart::AlreadyRunning {
+            if cx.core.take_macro_from_hunt() {
+                Core::write_vtank(
+                    cx.client,
+                    "Macro is already running for a hunt; it keeps running after it.",
+                );
+            } else if cx.core.start_macro(cx.client) == MacroStart::AlreadyRunning {
                 Core::write_vtank(cx.client, "Macro is already running.");
             }
         }

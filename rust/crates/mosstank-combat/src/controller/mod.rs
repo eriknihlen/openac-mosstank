@@ -43,7 +43,7 @@ use crate::debuff::{DebuffIdentity, DebuffLines, DebuffTracker};
 use crate::failure::CombatFailureTracker;
 use crate::gate::{CombatModeGate, SharedCombatModeGate};
 use crate::health::MonsterHealthTracker;
-use crate::hunt::{self, HuntScope};
+use crate::hunt::{self, HuntRole, HuntScope};
 use crate::item_debuff::CombatDebuffSource;
 use crate::mover::{NO_FACE_HEADING_STAMP, NavigationMover};
 use crate::selection::CombatTargetCandidate;
@@ -614,11 +614,22 @@ impl CombatController {
         hunt::approach_range(self.hunt.as_ref(), settings)
     }
 
-    /// Whether a creature of this name may be attacked: every one, but
-    /// while a hunt names its creatures.
+    /// What a hunt has to do with a creature of this name, so far off;
+    /// every one is sought while no hunt runs.
     #[must_use]
-    pub fn hunts(&self, name: &str) -> bool {
-        hunt::wants(self.hunt.as_ref(), name)
+    pub fn hunt_role(&self, name: &str, distance: f64) -> HuntRole {
+        hunt::role(self.hunt.as_ref(), name, distance)
+    }
+
+    /// Keeps only the candidates a hunt seeks while there is one of them:
+    /// the others are fought when nothing sought is in reach.
+    fn prefer_sought(&self, candidates: &mut Vec<CombatTargetCandidate>) {
+        let sought = |candidate: &CombatTargetCandidate| {
+            self.hunt_role(&candidate.target.name, candidate.distance) == HuntRole::Sought
+        };
+        if candidates.iter().any(sought) {
+            candidates.retain(sought);
+        }
     }
 
     /// The game database every decision reads.

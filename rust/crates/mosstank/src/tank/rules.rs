@@ -434,6 +434,10 @@ impl TankCx<'_> {
 impl Core {
     /// The three navigation slots alone (`NavigationSlotsAreClear`).
     pub(crate) fn navigation_slots_are_clear(&self) -> bool {
+        // The guard after a hunt walks nowhere.
+        if self.is_guarding() {
+            return false;
+        }
         let mut locks = self.locks.borrow_mut();
         !locks.is_locked(ActionLockKind::Navigation)
             && !locks.is_locked(ActionLockKind::SpreadLockTargetRequested)
@@ -453,9 +457,13 @@ impl MacroContext for TankCx<'_> {
     }
 
     /// The meta is looked at only while the macro runs, and waits for the
-    /// other clients its functions need (`MetaPeersReady`).
+    /// other clients its functions need (`MetaPeersReady`) and for the guard
+    /// after a hunt.
     fn meta_pass(&mut self, elapsed_seconds: f64) {
-        if !self.core.combat.enabled() || !self.core.meta_peers_ready(self.client) {
+        if !self.core.combat.enabled()
+            || self.core.is_guarding()
+            || !self.core.meta_peers_ready(self.client)
+        {
             return;
         }
         self.with_engine(|engine, host, services| engine.on_tick(host, services, elapsed_seconds));

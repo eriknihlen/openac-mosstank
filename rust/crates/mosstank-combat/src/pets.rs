@@ -18,7 +18,7 @@ use mosstank_dotnet::text::ordinal;
 use mosstank_meta::scheduler::MacroPassContext;
 use mosstank_settings::model::{CombatSettings, PetRangeMode};
 
-use crate::hunt::{self, HuntScope};
+use crate::hunt::{self, HuntRole, HuntScope};
 
 /// The character level an item asks for before it can be used.
 pub const USE_REQUIRES_LEVEL_PROPERTY: u32 = 369;
@@ -715,7 +715,9 @@ impl SummonPetRule {
         let hunt = self.hunt.as_ref();
         let range = hunt_pet_range(hunt, turn.settings);
         let mut targets = automation.hostile_targets(range);
-        targets.retain(|target| hunt::wants(hunt, &target.name));
+        targets.retain(|target| {
+            hunt::role(hunt, &target.name, f64::from(target.distance)) != HuntRole::LeftAlone
+        });
         let character = automation.character();
         let summoning = summoning_level(automation);
         let warned_types = &mut self.mastery.warned_types;

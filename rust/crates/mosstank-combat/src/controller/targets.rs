@@ -16,6 +16,7 @@ use super::{
 use crate::MacroLogChannel;
 use crate::debuff;
 use crate::failure::CombatSuppressionReason;
+use crate::hunt::HuntRole;
 use crate::mover::{
     CREEP_DISTANCE_METERS, CreepSettings, FACE_HEADING_REISSUE_SECONDS, NO_FACE_HEADING_STAMP,
     desired_heading, signed_heading_delta,
@@ -74,6 +75,7 @@ impl CombatController {
             }
             candidates.push(candidate);
         }
+        self.prefer_sought(&mut candidates);
 
         let order = |candidates: &[CombatTargetCandidate]| {
             selection::select(
@@ -238,12 +240,12 @@ impl CombatController {
             self.pass_candidates.insert(target.object_id, None);
             return None;
         }
-        // A hunt that names its creatures leaves every other one alone.
-        if !self.hunts(&target.name) {
+        // A hunt leaves alone what it neither seeks nor has to fear.
+        if self.hunt_role(&target.name, f64::from(target.distance)) == HuntRole::LeftAlone {
             self.pass_candidates.insert(target.object_id, None);
             self.pass_target_reasons.insert(
                 target.object_id,
-                "not one of the creatures hunted".to_owned(),
+                "neither hunted nor near enough to defend against".to_owned(),
             );
             return None;
         }
@@ -392,6 +394,7 @@ impl CombatController {
                 candidates.push(candidate);
             }
         }
+        self.prefer_sought(&mut candidates);
         if candidates.is_empty() {
             return None;
         }

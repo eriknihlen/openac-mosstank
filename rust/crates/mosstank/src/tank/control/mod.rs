@@ -24,10 +24,10 @@ use mosstank_settings::options::{self, VtankSettingValueType};
 use mosstank_ub::commands::strip_extension;
 use openac_plugin_compat::json::JsonValue;
 
+use hunt::Hunt;
 pub(crate) use hunt::HuntState;
-use hunt::{Hunt, hunt_warnings};
 use report::AgentState;
-use wire::{HuntRequest, ProfileKind, Reply, Request};
+use wire::{ECHO_CHARS, HuntRequest, ProfileKind, Reply, Request, clip};
 
 use super::commands::{self, CommandError, MacroStart};
 use super::{Core, Tank, TankCx};
@@ -48,6 +48,11 @@ const QUEUED: &str = "on the next tick";
 /// The most steps that wait at once.
 const MAXIMUM_STEPS: usize = 16;
 
+/// The most characters of an option's text `options` shows, and
+/// `option.get` and `option.set`.
+const LISTED_OPTION_CHARS: usize = 120;
+const OPTION_CHARS: usize = 4_000;
+
 /// The most bytes of names a `profiles` answer carries, well under what a
 /// service's answer may be.
 const PROFILE_NAMES_BYTES: usize = 40 * 1024;
@@ -56,21 +61,26 @@ const PROFILE_NAMES_BYTES: usize = 40 * 1024;
 #[derive(Debug, Clone, PartialEq)]
 enum Step {
     Start,
-    Stop,
     Hunt(HuntRequest),
-    HuntStop,
     Buff,
     BuffCancel,
     Load { kind: ProfileKind, name: String },
+}
+
+/// A stop asked for: it waits for the next tick and for nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum StopStep {
+    /// The hunt, or the guard after it.
+    Hunt,
+    /// The macro, and a hunt with it.
+    Macro,
 }
 
 impl Step {
     fn op(&self) -> &'static str {
         match self {
             Self::Start => "start",
-            Self::Stop => "stop",
             Self::Hunt(_) => "hunt",
-            Self::HuntStop => "hunt.stop",
             Self::Buff => "buff",
             Self::BuffCancel => "buff.cancel",
             Self::Load { .. } => "profile.load",
@@ -87,6 +97,8 @@ impl Step {
 #[derive(Debug, Default)]
 pub(crate) struct ControlState {
     queue: VecDeque<Step>,
+    /// A stop asked for, to be made before anything queued.
+    stop: Option<StopStep>,
     /// The kind of profile whose load is under way.
     loading: Option<ProfileKind>,
     /// What went wrong with a step since the last one was queued.
@@ -104,6 +116,26 @@ impl ControlState {
     /// Another session begins: its kills are counted from none.
     pub(crate) fn forget_kills(&mut self) {
         self.kills = 0;
+    }
+
+    /// How many steps wait, a stop among them.
+    fn waiting(&self) -> usize {
+        self.queue.len() + usize::from(self.stop.is_some())
+    }
+
+    /// A step failed: what was queued after it counted on it, so it is
+    /// dropped too, and said with the failure.
+    fn fail(&mut self, op: &'static str, why: &str) {
+        let dropped: Vec<&str> = self.queue.drain(..).map(|step| step.op()).collect();
+        let text = if dropped.is_empty() {
+            why.to_owned()
+        } else {
+            format!(
+                "{why}; dropped with it, as queued after it: {}",
+                dropped.join(", ")
+            )
+        };
+        self.last_error = Some((op, text));
     }
 }
 
@@ -128,11 +160,8 @@ impl Core {
             return;
         };
         self.control.kills += 1;
-        let hunted = self.combat.hunts(&name);
-        if let Some(hunt) = self.running_hunt_mut()
-            && hunted
-        {
-            hunt.count_kill();
+        if let Some(hunt) = self.running_hunt_mut() {
+            hunt.count_kill(&name);
         }
     }
 
@@ -140,9 +169,8 @@ impl Core {
     /// it is dropped.
     pub(crate) fn control_session_ended(&mut self, client: &mut dyn TankClient) {
         self.end_hunt(client, HuntState::Stopped, LEFT_THE_WORLD);
-        if let Some(step) = self.control.queue.front() {
-            self.control.last_error = Some((step.op(), LEFT_THE_WORLD.to_owned()));
-            self.control.queue.clear();
+        if let Some(step) = self.control.queue.pop_front() {
+            self.control.fail(step.op(), LEFT_THE_WORLD);
         }
     }
 }
@@ -171,18 +199,20 @@ impl TankCx<'_> {
     /// Runs one queued step.
     fn run_control_step(&mut self, step: Step) -> Result<(), String> {
         match step {
+            // Asked for while the macro runs for a hunt, it is the hunt's no
+            // longer.
+            Step::Start if self.core.take_macro_from_hunt() => {}
             Step::Start => {
                 return match self.core.start_macro(self.client) {
                     MacroStart::Started | MacroStart::AlreadyRunning => Ok(()),
                     MacroStart::Refused(why) => Err(why),
                 };
             }
-            Step::Hunt(request) => return self.core.begin_hunt(self.client, request),
+            Step::Hunt(request) => {
+                let meta = self.meta.enabled();
+                return self.core.begin_hunt(self.client, request, meta);
+            }
             Step::Load { kind, name } => return self.load_profile_by_name(kind, &name),
-            Step::Stop => self.core.stop_macro(self.client),
-            Step::HuntStop => self
-                .core
-                .end_hunt(self.client, HuntState::Stopped, "hunt.stop"),
             Step::Buff => self.core.force_buff(self.client),
             Step::BuffCancel => self.core.cancel_force_buff(self.client),
         }
@@ -287,6 +317,24 @@ impl TankCx<'_> {
         )
     }
 
+    /// Makes a stop on the next tick, whatever loads: it is never refused,
+    /// and what was queued before it is dropped.
+    fn stop_requested(&mut self, stop: StopStep) -> Reply {
+        let control = &mut self.core.control;
+        control.last_error = None;
+        let dropped: Vec<JsonValue> = control
+            .queue
+            .drain(..)
+            .map(|step| wire::text(step.op()))
+            .collect();
+        control.stop = control.stop.max(Some(stop));
+        let reply = Reply::noticed(QUEUED);
+        if dropped.is_empty() {
+            return reply;
+        }
+        reply.with("dropped", JsonValue::Array(dropped))
+    }
+
     /// The refusal of a step that needs the character, while there is none.
     fn refuse_out_of_world(&mut self) -> Option<Reply> {
         (!self.client.rules().is_available())
@@ -298,23 +346,15 @@ impl TankCx<'_> {
         match request {
             Request::Help | Request::Status => report::help(),
             Request::Start => self.start_requested(),
-            Request::Stop => self.queue_step(Step::Stop, Vec::new()),
+            Request::Stop => self.stop_requested(StopStep::Macro),
             Request::Hunt(hunt) => self.hunt_requested(hunt),
-            Request::HuntStop => {
-                let queue = &self.core.control.queue;
-                if self.core.running_hunt().is_none()
-                    && !queue.iter().any(|step| matches!(step, Step::Hunt(_)))
-                {
-                    return Reply::noticed("no hunt runs");
-                }
-                self.queue_step(Step::HuntStop, Vec::new())
-            }
+            Request::HuntStop => self.stop_requested(StopStep::Hunt),
             Request::Buff => self.buff_requested(),
             Request::BuffCancel => self.queue_step(Step::BuffCancel, Vec::new()),
             Request::OptionGet { name } => match commands::read_option(self, &name) {
                 Ok((name, value)) => Reply::ok()
                     .with("name", wire::text(name))
-                    .with("value", report::option_value(&value)),
+                    .with("value", report::option_value(&value, OPTION_CHARS)),
                 Err(error) => Reply::refused(error.text()),
             },
             Request::OptionSet { name, value } => self.set_option_requested(&name, &value),
@@ -328,12 +368,13 @@ impl TankCx<'_> {
         if let Some(refusal) = self.refuse_out_of_world() {
             return refusal;
         }
-        if self.core.control.queue.is_empty() && self.core.combat.enabled() {
-            return Reply::noticed(if self.core.hunt_owns_macro() {
-                "the macro already runs, for the hunt; it stops when the hunt ends"
-            } else {
-                "the macro already runs"
-            });
+        let control = &self.core.control;
+        if control.queue.is_empty()
+            && control.stop.is_none()
+            && self.core.combat.enabled()
+            && !self.core.hunt_owns_macro()
+        {
+            return Reply::noticed("the macro already runs");
         }
         self.queue_step(Step::Start, Vec::new())
     }
@@ -342,16 +383,9 @@ impl TankCx<'_> {
         if let Some(refusal) = self.refuse_out_of_world() {
             return refusal;
         }
-        let minimum = self.core.settings.combat.minimum_range;
-        if let Some(distance) = request.distance
-            && distance <= minimum
-        {
-            return Reply::refused(&format!(
-                "distance must be past {minimum} metres, the profile's AttackMinimumDistance: nearer creatures are not attacked"
-            ));
-        }
-        let warnings = hunt_warnings(self.core, self.meta.enabled(), &request);
-        self.queue_step(Step::Hunt(request), warnings)
+        // What stands in its way is worked out as it begins, after the steps
+        // before it.
+        self.queue_step(Step::Hunt(request), Vec::new())
     }
 
     fn buff_requested(&mut self) -> Reply {
@@ -371,19 +405,25 @@ impl TankCx<'_> {
     }
 
     fn set_option_requested(&mut self, name: &str, value: &str) -> Reply {
+        if let Some(refusal) = self.refuse_out_of_world() {
+            return refusal;
+        }
         if self.core.staged_load.is_some() {
             return Reply::refused("the character's profiles are loading; try again in a moment");
         }
+        let heeds_switch = self.core.hunt_heeds_combat_switch();
         match commands::write_option(self, name, value) {
             Ok((name, value)) => {
-                let reply = if self.core.hunt_covers_option(name) {
+                let reply = if heeds_switch && name == "EnableCombat" && !value.is_truthy() {
+                    Reply::noticed("saved; switching combat off ends the hunt")
+                } else if self.core.hunt_covers_option(name) {
                     Reply::noticed("saved; the hunt's own setting applies until it ends")
                 } else {
                     Reply::ok()
                 };
                 reply
                     .with("name", wire::text(name))
-                    .with("value", report::option_value(&value))
+                    .with("value", report::option_value(&value, OPTION_CHARS))
             }
             Err(error) => Reply::refused(error.text()),
         }
@@ -397,7 +437,10 @@ impl TankCx<'_> {
                 let mut members = vec![
                     ("name", wire::text(*name)),
                     ("type", wire::text(type_word(options::declared_type(name)))),
-                    ("value", report::option_value(&self.get_meta_option(name))),
+                    (
+                        "value",
+                        report::option_value(&self.get_meta_option(name), LISTED_OPTION_CHARS),
+                    ),
                 ];
                 if !filter.is_empty() {
                     members.push(("does", wire::text(options::description_of(name))));
@@ -447,6 +490,9 @@ impl TankCx<'_> {
     /// Only a profile that is in its folder is loaded, so a name can neither
     /// leave the folder nor make a profile that is not there.
     fn load_requested(&mut self, kind: ProfileKind, name: &str) -> Reply {
+        if let Some(refusal) = self.refuse_out_of_world() {
+            return refusal;
+        }
         let names = match self.profile_names(kind) {
             Ok(names) => names,
             Err(error) => return Reply::refused(&error),
@@ -476,8 +522,9 @@ impl TankCx<'_> {
         match found {
             Some(name) => self.queue_step(Step::Load { kind, name }, Vec::new()),
             None => Reply::refused(&format!(
-                "there is no {} profile \"{name}\"; profiles lists them",
-                kind.word()
+                "there is no {} profile \"{}\"; profiles lists them",
+                kind.word(),
+                clip(name, ECHO_CHARS)
             )),
         }
     }
@@ -505,9 +552,17 @@ impl Tank {
         reply.bytes()
     }
 
-    /// Runs the steps queued, in order, up to the first dear one or a
-    /// profile load under way (the start of a tick's call).
+    /// Makes a stop asked for, then runs the steps queued, in order, up to
+    /// the first dear one or a profile load under way (the start of a tick's
+    /// call).
     pub(crate) fn run_control_steps(&mut self, client: &mut dyn TankClient) {
+        match self.core.control.stop.take() {
+            Some(StopStep::Macro) => self.core.stop_macro(client),
+            Some(StopStep::Hunt) => self.core.end_hunt(client, HuntState::Stopped, "hunt.stop"),
+            None => {}
+        }
+        self.core.write_out(client);
+        self.judge_control_load(client);
         while let Some(step) = self.next_control_step(false) {
             self.run_one_control_step(client, step);
         }
@@ -526,7 +581,8 @@ impl Tank {
     }
 
     /// The step next in the queue, unless it has to wait: for a load under
-    /// way, the player's commands held for one, or a tick of the other kind.
+    /// way, the player's commands held for one, or a tick
+    /// of the other kind.
     fn next_control_step(&mut self, heavy: bool) -> Option<Step> {
         if self.core.staged_load.is_some() || !self.core.held_commands.is_empty() {
             return None;
@@ -545,21 +601,26 @@ impl Tank {
         cx.core.write_out(cx.client);
         if let Err(why) = result {
             cx.core.control.loading = None;
-            cx.core.control.last_error = Some((op, why));
+            cx.core.control.fail(op, &why);
+        }
+    }
+
+    /// A profile load the service began is over: whether it took.
+    fn judge_control_load(&mut self, client: &mut dyn TankClient) {
+        if self.core.staged_load.is_none()
+            && let Some(kind) = self.core.control.loading.take()
+        {
+            let (cx, _) = self.cx(client);
+            if let Some(why) = cx.load_failure(kind) {
+                cx.core.control.fail("profile.load", &why);
+            }
         }
     }
 
     /// The end of a tick: a load that finished is judged, the hunt looked
     /// at, and what changed published.
     pub(crate) fn control_tick(&mut self, client: &mut dyn TankClient) {
-        if self.core.staged_load.is_none()
-            && let Some(kind) = self.core.control.loading.take()
-        {
-            let (cx, _) = self.cx(client);
-            if let Some(why) = cx.load_failure(kind) {
-                cx.core.control.last_error = Some(("profile.load", why));
-            }
-        }
+        self.judge_control_load(client);
         self.step_hunt(client);
         self.publish_agent_state(client);
         self.core.write_out(client);

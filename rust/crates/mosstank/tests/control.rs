@@ -164,7 +164,8 @@ fn assert_own_settings(world: &mut World, plugin: &mut MossTank) {
     assert!((meters - 5.0).abs() < 1e-6, "{meters}");
 }
 
-const HUNT: &str = r#"{"op":"hunt","names":["drudge"],"distance":30,"kills":2,"seconds":600}"#;
+const HUNT: &str =
+    r#"{"op":"hunt","names":["drudge"],"distance":30,"kills":2,"seconds":600,"guard":0}"#;
 
 /// The far drudge hunted until it is swung at.
 fn hunting() -> (World, MossTank) {
@@ -250,7 +251,7 @@ fn what_is_not_a_request_is_refused_by_name() {
         (r#"{"op":"start","now":true}"#, "unknown member \"now\""),
         (
             r#"{"op":"hunt","kills":1,"range":9}"#,
-            "unknown member \"range\"; hunt takes names, distance, kills, seconds, loot",
+            "unknown member \"range\"; hunt takes names, distance, kills, seconds, loot, defend, guard",
         ),
         (
             r#"{"op":"hunt","kills":1,"kills":2}"#,
@@ -307,11 +308,12 @@ fn nothing_runs_a_chat_line_a_command_or_an_expression() {
         let why = refused(&mut world, &mut plugin, &request);
         assert!(why.starts_with("unknown op"), "{why}");
     }
-    ask(
+    let kept = done(
         &mut world,
         &mut plugin,
         r#"{"op":"option.set","name":"RechargeHandlerSet","value":"/vt start"}"#,
     );
+    assert_eq!(word(&kept, "value"), "/vt start", "kept as text, not run");
     run(&mut world, &mut plugin, 1);
     assert!(!runs(&plugin));
     assert_eq!(world.fake.submitted, submitted);
@@ -440,7 +442,7 @@ fn a_hunt_ends_when_its_time_is_up() {
     done(
         &mut world,
         &mut plugin,
-        r#"{"op":"hunt","distance":30,"seconds":4}"#,
+        r#"{"op":"hunt","distance":30,"seconds":4,"guard":0}"#,
     );
     run(&mut world, &mut plugin, 3);
     assert!(runs(&plugin));
@@ -473,9 +475,6 @@ fn every_stop_ends_the_hunt_and_its_settings() {
         assert!(!runs(&plugin), "{stop}");
         assert_own_settings(&mut world, &mut plugin);
     }
-    let (mut world, mut plugin) = far_drudge();
-    let none = done(&mut world, &mut plugin, r#"{"op":"hunt.stop"}"#);
-    assert_eq!(word(&none, "notice"), "no hunt runs");
 }
 
 #[test]
@@ -579,7 +578,7 @@ fn only_the_creatures_named_are_attacked_while_the_hunt_lasts() {
     done(
         &mut world,
         &mut plugin,
-        r#"{"op":"hunt","names":["SLINK"],"seconds":60}"#,
+        r#"{"op":"hunt","names":["SLINK"],"seconds":60,"defend":0}"#,
     );
     run(&mut world, &mut plugin, 2);
     world.automation().call_log.clear();
@@ -664,12 +663,45 @@ fn a_second_hunt_takes_the_place_of_the_first() {
 fn a_distance_inside_the_profiles_minimum_is_refused() {
     let (mut world, mut plugin) = far_drudge();
     world.vt(&mut plugin, "opt set AttackMinimumDistance 0.05");
-    let why = refused(
+    // Asked for after an option that makes room for it, it is worked out
+    // once the steps before it have run.
+    done(
         &mut world,
         &mut plugin,
         r#"{"op":"hunt","kills":1,"distance":10}"#,
     );
-    assert!(why.contains("AttackMinimumDistance"), "{why}");
+    run(&mut world, &mut plugin, 1);
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(word(&told, "last_error.op"), "hunt");
+    assert!(word(&told, "last_error.text").contains("AttackMinimumDistance"));
+    assert_eq!(word(&told, "hunt.state"), "stopped");
+    assert!(!runs(&plugin));
+
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"hunt","kills":1,"distance":10}"#,
+    );
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"option.set","name":"AttackMinimumDistance","value":0}"#,
+    );
+    run(&mut world, &mut plugin, 1);
+    assert!(runs(&plugin));
+
+    // One that cannot be leaves the one under way alone.
+    world.vt(&mut plugin, "opt set AttackMinimumDistance 0.05");
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"hunt","kills":9,"distance":10}"#,
+    );
+    run(&mut world, &mut plugin, 1);
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(word(&told, "last_error.op"), "hunt");
+    assert_eq!(at(&told, "hunt.goal.kills").as_i64(), Some(1));
+    assert_eq!(word(&told, "hunt.state"), "running");
 }
 
 /// A loot profile that keeps everything.
@@ -693,13 +725,15 @@ fn a_hunt_loots_as_asked_and_waits_for_the_last_kills_corpse() {
     let answer = done(
         &mut world,
         &mut plugin,
-        r#"{"op":"hunt","distance":30,"kills":1,"loot":true}"#,
+        r#"{"op":"hunt","distance":30,"kills":1,"loot":true,"guard":0}"#,
     );
-    let warnings = at(&answer, "warnings").as_array().unwrap();
-    assert!(
-        warnings[0].as_str().unwrap().contains("only within reach"),
-        "{warnings:?}"
+    assert_eq!(answer.get("warnings"), None, "they are in status.hunt");
+    run(&mut world, &mut plugin, 1);
+    let warnings = format!(
+        "{:?}",
+        at(&status(&mut world, &mut plugin), "hunt.warnings")
     );
+    assert!(warnings.contains("only within reach"), "{warnings}");
     run(&mut world, &mut plugin, 3);
     world.post_chat(&mut plugin, "You killed Drudge Slinker!");
     run(&mut world, &mut plugin, 1);
@@ -989,4 +1023,581 @@ fn the_state_is_published_when_it_changes_and_once_a_second_at_most() {
     run(&mut world, &mut plugin, 2);
     let last = agent_states(&world).pop().unwrap();
     assert_eq!(at(&last, "hunt.kills").as_i64(), Some(30));
+}
+
+// ---- The combat switch, defence and the guard ---------------------------------
+
+/// The macro's `hunt` as it stands, the request taken and run for a second.
+fn hunt_for(world: &mut World, plugin: &mut MossTank, request: &str) -> JsonValue {
+    done(world, plugin, request);
+    run(world, plugin, 1);
+    at(&status(world, plugin), "hunt").clone()
+}
+
+#[test]
+fn combat_switched_off_ends_the_hunt() {
+    for how in ["option.set", "/vt opt", "the panel"] {
+        let (mut world, mut plugin) = hunting();
+        match how {
+            "option.set" => {
+                let answer = done(
+                    &mut world,
+                    &mut plugin,
+                    r#"{"op":"option.set","name":"EnableCombat","value":false}"#,
+                );
+                assert!(word(&answer, "notice").contains("ends the hunt"));
+            }
+            "/vt opt" => world.vt(&mut plugin, "opt set EnableCombat false"),
+            _ => world.act(&mut plugin, "ToggleCombatEnabled"),
+        }
+        world.automation().call_log.clear();
+        run(&mut world, &mut plugin, 2);
+        assert!(swings(&mut world).is_empty(), "{how}: it fought on");
+        let over = status(&mut world, &mut plugin);
+        assert_eq!(word(&over, "hunt.state"), "stopped", "{how}");
+        assert_eq!(word(&over, "hunt.reason"), "combat was switched off");
+        assert_eq!(at(&over, "hunt.guarding"), &JsonValue::Bool(false));
+        assert!(!runs(&plugin));
+    }
+}
+
+#[test]
+fn a_hunt_begun_with_combat_off_heeds_the_switch_once_it_was_on() {
+    let (mut world, mut plugin) = far_drudge();
+    world.vt(&mut plugin, "opt set EnableCombat false");
+    hunt_for(&mut world, &mut plugin, HUNT);
+    run(&mut world, &mut plugin, 4);
+    assert!(swings(&mut world).contains(&DRUDGE));
+    // Off again says nothing new.
+    world.vt(&mut plugin, "opt set EnableCombat false");
+    run(&mut world, &mut plugin, 1);
+    assert_eq!(
+        word(&status(&mut world, &mut plugin), "hunt.state"),
+        "running"
+    );
+    world.vt(&mut plugin, "opt set EnableCombat true");
+    run(&mut world, &mut plugin, 1);
+    world.vt(&mut plugin, "opt set EnableCombat false");
+    run(&mut world, &mut plugin, 1);
+    assert_eq!(
+        word(&status(&mut world, &mut plugin), "hunt.reason"),
+        "combat was switched off"
+    );
+}
+
+#[test]
+fn a_creature_that_is_near_is_fought_after_the_ones_sought() {
+    let (mut world, mut plugin) = fighter(&[
+        (DRUDGE, "Drudge Slinker", 20.0),
+        (MOSSWART, "Mosswart Gibberer", 2.0),
+    ]);
+    let hunt = hunt_for(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"hunt","names":["drudge"],"distance":30,"kills":5}"#,
+    );
+    assert_eq!(at(&hunt, "goal.defend").as_i64(), Some(5));
+    run(&mut world, &mut plugin, 5);
+    let first = swings(&mut world);
+    assert!(!first.is_empty());
+    assert!(first.iter().all(|id| *id == DRUDGE), "{first:?}");
+
+    // Nothing sought is left: the one at its heels is fought.
+    world.automation().hostile_targets.remove(0);
+    run(&mut world, &mut plugin, 6);
+    assert!(swings(&mut world).contains(&MOSSWART));
+    world.post_chat(&mut plugin, "You killed Mosswart Gibberer!");
+    run(&mut world, &mut plugin, 1);
+    let after = status(&mut world, &mut plugin);
+    assert_eq!(at(&after, "hunt.kills").as_i64(), Some(0));
+    assert_eq!(at(&after, "kills").as_i64(), Some(1));
+
+    // Past the distance it is left alone.
+    world.automation().hostile_targets[0].distance = 8.0;
+    run(&mut world, &mut plugin, 2);
+    world.automation().call_log.clear();
+    run(&mut world, &mut plugin, 5);
+    assert!(swings(&mut world).is_empty());
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"hunt","names":["drudge"],"kills":5,"defend":10}"#,
+    );
+    run(&mut world, &mut plugin, 6);
+    assert!(swings(&mut world).contains(&MOSSWART), "defend says 10 m");
+}
+
+#[test]
+fn a_creature_the_monster_rules_leave_alone_is_not_attacked_even_when_named() {
+    let (mut world, mut plugin) = fighter(&[
+        (DRUDGE, "Drudge Slinker", 2.0),
+        (MOSSWART, "Mosswart Gibberer", 3.0),
+    ]);
+    world.act_text(&mut plugin, "SetMonsterExpressionDraft", "Drudge Slinker");
+    world.act(&mut plugin, "AddMonsterRule");
+    let row = i32::try_from(world.ui_list(&mut plugin, "MonsterPriorityColumn").len()).unwrap() - 1;
+    for _ in 0..8 {
+        if world.ui_list(&mut plugin, "MonsterPriorityColumn").pop() == Some("-1".to_owned()) {
+            break;
+        }
+        world.act_int(&mut plugin, "CycleMonsterPriorityAt", row);
+    }
+    assert_eq!(
+        world.ui_list(&mut plugin, "MonsterPriorityColumn").pop(),
+        Some("-1".to_owned())
+    );
+    hunt_for(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"hunt","names":["drudge"],"distance":30,"kills":5}"#,
+    );
+    run(&mut world, &mut plugin, 6);
+    let swung = swings(&mut world);
+    assert!(swung.contains(&MOSSWART), "in defence: {swung:?}");
+    assert!(!swung.contains(&DRUDGE), "{swung:?}");
+    world.automation().hostile_targets.truncate(1);
+    run(&mut world, &mut plugin, 3);
+    let why = word(&status(&mut world, &mut plugin), "activity");
+    assert!(
+        why.contains("1 of them left alone by the monster rules"),
+        "{why}"
+    );
+}
+
+const GUARDED: &str =
+    r#"{"op":"hunt","names":["drudge"],"distance":30,"kills":1,"loot":false,"guard":20}"#;
+
+/// A hunt done, its guard begun, with the far drudge still there.
+fn guarding() -> (World, MossTank) {
+    let (mut world, mut plugin) = far_drudge();
+    done(&mut world, &mut plugin, GUARDED);
+    run(&mut world, &mut plugin, 4);
+    world.post_chat(&mut plugin, "You killed Drudge Slinker!");
+    run(&mut world, &mut plugin, 1);
+    let over = status(&mut world, &mut plugin);
+    assert_eq!(word(&over, "hunt.state"), "done");
+    assert_eq!(at(&over, "hunt.guarding"), &JsonValue::Bool(true));
+    assert!(runs(&plugin));
+    world.automation().call_log.clear();
+    (world, plugin)
+}
+
+#[test]
+fn the_guard_after_a_hunt_defends_and_seeks_nothing_then_stops() {
+    let (mut world, mut plugin) = guarding();
+    let before = files(&world);
+    run(&mut world, &mut plugin, 5);
+    assert!(swings(&mut world).is_empty(), "it sought the far drudge");
+    let idle = status(&mut world, &mut plugin);
+    assert!(word(&idle, "activity").contains("guarding"), "{idle:?}");
+
+    world.automation().hostile_targets = vec![combat_target(MOSSWART, "Mosswart", 700, 3.0)];
+    run(&mut world, &mut plugin, 5);
+    assert!(swings(&mut world).contains(&MOSSWART));
+    world.post_chat(&mut plugin, "You killed Mosswart!");
+    world.post_chat(&mut plugin, "You killed Drudge Slinker!");
+    run(&mut world, &mut plugin, 10);
+    let over = status(&mut world, &mut plugin);
+    assert_eq!(word(&over, "hunt.state"), "done");
+    assert_eq!(word(&over, "hunt.reason"), "killed 1");
+    assert_eq!(at(&over, "hunt.kills").as_i64(), Some(1));
+    assert_eq!(at(&over, "hunt.guarding"), &JsonValue::Bool(false));
+    assert!(!runs(&plugin), "the guard's 20 s are over");
+    assert_eq!(files(&world), before);
+    world.automation().hostile_targets = vec![combat_target(DRUDGE, "Drudge Slinker", 700, 20.0)];
+    assert_own_settings(&mut world, &mut plugin);
+}
+
+#[test]
+fn every_stop_and_start_and_a_new_hunt_end_the_guard() {
+    for (how, keeps_running) in [
+        (r#"{"op":"stop"}"#, false),
+        (r#"{"op":"hunt.stop"}"#, false),
+        ("/vt stop", false),
+        ("/vt start", true),
+        (r#"{"op":"start"}"#, true),
+        (r#"{"op":"hunt","names":["olthoi"],"kills":1}"#, true),
+    ] {
+        let (mut world, mut plugin) = guarding();
+        match how.strip_prefix("/vt ") {
+            Some(line) => world.vt(&mut plugin, line),
+            None => drop(done(&mut world, &mut plugin, how)),
+        }
+        run(&mut world, &mut plugin, 1);
+        let after = status(&mut world, &mut plugin);
+        assert_eq!(
+            at(&after, "hunt.guarding"),
+            &JsonValue::Bool(false),
+            "{how}"
+        );
+        assert_eq!(runs(&plugin), keeps_running, "{how}");
+        if how.contains("\"hunt\"") {
+            assert_eq!(word(&after, "hunt.state"), "running");
+            continue;
+        }
+        assert_eq!(word(&after, "hunt.state"), "done", "{how}");
+        run(&mut world, &mut plugin, 25);
+        assert_eq!(runs(&plugin), keeps_running, "{how}: 25 s later");
+        assert_own_settings(&mut world, &mut plugin);
+    }
+}
+
+#[test]
+fn the_guard_walks_no_route_and_lets_the_meta_wait() {
+    let (mut world, mut plugin) = fighter(&[]);
+    // Two states that send each other on at every look.
+    let hop = |from: &str, to: &str| {
+        format!(
+            "STATE: {{{from}}} ~~ {{\r\n\tIF:\tAlways\r\n\t\tDO:\tSetState {{{to}}}\r\n~~ }}\r\n"
+        )
+    };
+    world.profiles.insert(
+        "mosstank/metas/Hop.af",
+        &format!("{}{}", hop("Default", "Other"), hop("Other", "Default")),
+    );
+    world.vt(&mut plugin, "meta load Hop");
+    world.vt(&mut plugin, "opt set EnableMeta true");
+    let place = |world: &mut World, north_south: f64| {
+        let position = ac_plugin_abi::world::Position {
+            cell_id: 0x0001_0001,
+            north_south,
+            is_outdoor: true,
+            ..ac_plugin_abi::world::Position::default()
+        };
+        let navigation = &mut world.automation().navigation;
+        navigation.position = position.clone();
+        navigation.confirmed_position = position;
+    };
+    place(&mut world, 0.5);
+    world.act(&mut plugin, "AddRoutePoint");
+    place(&mut world, 0.0);
+    world.act(&mut plugin, "ToggleNavigation");
+
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"hunt","seconds":5,"guard":30}"#,
+    );
+    // How many times the meta moved and the route pressed forward, in 3 s.
+    let watch = |world: &mut World, plugin: &mut MossTank| {
+        world.automation().movement_intents.clear();
+        let mut moves = 0;
+        let mut state = plugin.tank().unwrap().meta_state().to_owned();
+        for _ in 0..30 {
+            world.fake.clock.monotonic_ms += 100;
+            world.frame(plugin, 0.1);
+            let now = plugin.tank().unwrap().meta_state().to_owned();
+            moves += usize::from(now != state);
+            state = now;
+        }
+        let intents = &world.automation().movement_intents;
+        (moves, intents.iter().filter(|i| i.forward).count())
+    };
+    run(&mut world, &mut plugin, 1);
+    let (moves, steps) = watch(&mut world, &mut plugin);
+    assert!(moves > 0 && steps > 0, "{moves} {steps}");
+    let warnings = format!(
+        "{:?}",
+        at(&status(&mut world, &mut plugin), "hunt.warnings")
+    );
+    assert!(warnings.contains("also walks its route"), "{warnings}");
+    assert!(warnings.contains("chat and commands"), "{warnings}");
+    run(&mut world, &mut plugin, 3);
+    assert_eq!(
+        at(&status(&mut world, &mut plugin), "hunt.guarding"),
+        &JsonValue::Bool(true)
+    );
+    assert_eq!(watch(&mut world, &mut plugin), (0, 0));
+}
+
+#[test]
+fn a_macro_the_player_starts_during_a_hunt_is_the_players() {
+    let (mut world, mut plugin) = hunting();
+    world.clear_chat();
+    world.vt(&mut plugin, "start");
+    assert!(
+        world
+            .chat()
+            .iter()
+            .any(|line| line.contains("keeps running after it")),
+        "{:?}",
+        world.chat()
+    );
+    assert_eq!(
+        word(&status(&mut world, &mut plugin), "hunt.state"),
+        "running"
+    );
+    world.post_chat(&mut plugin, "You killed Drudge Slinker!");
+    world.post_chat(&mut plugin, "You killed Drudge Slinker!");
+    run(&mut world, &mut plugin, 2);
+    let over = status(&mut world, &mut plugin);
+    assert_eq!(word(&over, "hunt.state"), "done");
+    assert_eq!(at(&over, "hunt.guarding"), &JsonValue::Bool(false));
+    assert!(runs(&plugin));
+    assert_own_settings(&mut world, &mut plugin);
+
+    // A start by the shell's own switch does the same (the panel's).
+    let (mut world, mut plugin) = hunting();
+    world.with_tank(&mut plugin, |tank, client| {
+        tank.set_macro_running(client, true)
+    });
+    done(&mut world, &mut plugin, r#"{"op":"hunt.stop"}"#);
+    run(&mut world, &mut plugin, 1);
+    assert!(runs(&plugin));
+}
+
+#[test]
+fn no_guard_follows_a_hunt_on_the_players_own_macro() {
+    let (mut world, mut plugin) = far_drudge();
+    world.vt(&mut plugin, "start");
+    done(&mut world, &mut plugin, GUARDED);
+    run(&mut world, &mut plugin, 2);
+    world.post_chat(&mut plugin, "You killed Drudge Slinker!");
+    run(&mut world, &mut plugin, 1);
+    let over = status(&mut world, &mut plugin);
+    assert_eq!(word(&over, "hunt.state"), "done");
+    assert_eq!(at(&over, "hunt.guarding"), &JsonValue::Bool(false));
+    run(&mut world, &mut plugin, 25);
+    assert!(runs(&plugin));
+}
+
+#[test]
+fn a_hunt_with_kills_alone_ends_after_half_an_hour() {
+    let (mut world, mut plugin) = fighter(&[]);
+    let hunt = hunt_for(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"hunt","kills":3,"guard":0}"#,
+    );
+    assert_eq!(at(&hunt, "goal.seconds").as_i64(), Some(1800));
+    let warnings = format!("{:?}", at(&hunt, "warnings"));
+    assert!(warnings.contains("after 1800 seconds"), "{warnings}");
+    world.fake.clock.monotonic_ms += 1_790_000;
+    run(&mut world, &mut plugin, 1);
+    assert!(runs(&plugin));
+    world.fake.clock.monotonic_ms += 10_000;
+    run(&mut world, &mut plugin, 1);
+    assert_eq!(
+        word(&status(&mut world, &mut plugin), "hunt.reason"),
+        "the time is up"
+    );
+
+    let hunt = hunt_for(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"hunt","kills":3,"seconds":60,"defend":0}"#,
+    );
+    assert_eq!(at(&hunt, "warnings"), &JsonValue::Array(Vec::new()));
+}
+
+#[test]
+fn a_profile_loaded_during_a_hunt_leaves_the_hunt_its_settings() {
+    let (mut world, mut plugin) = hunting();
+    common::write_session_proof_fixture(&mut world);
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"profile.load","kind":"loot","name":"vt-proof-loot"}"#,
+    );
+    ticks(&mut world, &mut plugin, 30);
+    let loaded = status(&mut world, &mut plugin);
+    assert_eq!(word(&loaded, "profiles.loot"), "vt-proof-loot");
+    assert_eq!(word(&loaded, "hunt.state"), "running");
+    // The character's own settings, read again in the middle of it.
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"profile.load","kind":"settings","name":"By char"}"#,
+    );
+    ticks(&mut world, &mut plugin, 30);
+    let loaded = status(&mut world, &mut plugin);
+    assert_eq!(at(&loaded, "last_error"), &JsonValue::Null);
+    assert_eq!(word(&loaded, "hunt.state"), "running");
+    world.automation().call_log.clear();
+    run(&mut world, &mut plugin, 6);
+    assert!(swings(&mut world).contains(&DRUDGE), "the hunt's 30 m");
+    done(&mut world, &mut plugin, r#"{"op":"hunt.stop"}"#);
+    run(&mut world, &mut plugin, 1);
+    assert_own_settings(&mut world, &mut plugin);
+}
+
+// ---- The queue ------------------------------------------------------------------
+
+#[test]
+fn a_step_that_fails_drops_the_ones_after_it() {
+    let (mut world, mut plugin) = fighter(&[]);
+    world
+        .profiles
+        .insert("mosstank/loot/Broken.utl", "UTL\nnot a profile");
+    for request in [
+        r#"{"op":"profile.load","kind":"loot","name":"Broken"}"#,
+        r#"{"op":"hunt","kills":1}"#,
+        r#"{"op":"buff"}"#,
+    ] {
+        done(&mut world, &mut plugin, request);
+    }
+    ticks(&mut world, &mut plugin, 30);
+    assert!(!runs(&plugin), "the hunt began without its loot profile");
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(word(&told, "last_error.op"), "profile.load");
+    let text = word(&told, "last_error.text");
+    assert!(text.ends_with("queued after it: hunt, buff"), "{text}");
+    assert_eq!(at(&told, "pending").as_i64(), Some(0));
+    assert_eq!(at(&told, "hunt"), &JsonValue::Null);
+}
+
+#[test]
+fn stops_are_taken_at_once_and_clear_the_queue() {
+    use mosstank_formats::fixtures;
+    let (mut world, mut plugin) = hunting();
+    let mut big = utl::try_read(Some(&fixtures::read_vtank("loot-c.utl"))).unwrap();
+    let rules = big.rules.clone();
+    while big.rules.len() < 3000 {
+        big.rules.extend(rules.iter().cloned());
+    }
+    world
+        .profiles
+        .insert("mosstank/loot/Big.utl", &utl::write(&big));
+    done(
+        &mut world,
+        &mut plugin,
+        r#"{"op":"profile.load","kind":"loot","name":"Big"}"#,
+    );
+    for _ in 0..40 {
+        if plugin.tank().unwrap().is_loading_profiles() {
+            break;
+        }
+        ticks(&mut world, &mut plugin, 1);
+    }
+    assert!(plugin.tank().unwrap().is_loading_profiles());
+
+    // As many steps as may wait, and one more.
+    for _ in 0..16 {
+        done(&mut world, &mut plugin, r#"{"op":"buff"}"#);
+    }
+    let why = refused(&mut world, &mut plugin, r#"{"op":"buff"}"#);
+    assert!(why.contains("too many steps"), "{why}");
+    let stop = done(&mut world, &mut plugin, r#"{"op":"hunt.stop"}"#);
+    assert_eq!(at(&stop, "dropped").as_array().unwrap().len(), 16);
+    done(&mut world, &mut plugin, r#"{"op":"stop"}"#);
+    ticks(&mut world, &mut plugin, 1);
+    assert!(
+        plugin.tank().unwrap().is_loading_profiles(),
+        "the load is long over, so this proves nothing"
+    );
+    assert!(!runs(&plugin), "the stop waited for the load");
+    let told = status(&mut world, &mut plugin);
+    assert_eq!(word(&told, "hunt.state"), "stopped");
+    assert_eq!(at(&told, "pending").as_i64(), Some(0));
+
+    // Not refused with nobody in the world either.
+    world.automation().is_available = false;
+    done(&mut world, &mut plugin, r#"{"op":"stop"}"#);
+    done(&mut world, &mut plugin, r#"{"op":"hunt.stop"}"#);
+}
+
+#[test]
+fn what_needs_the_character_is_refused_without_one() {
+    let (mut world, mut plugin) = fighter(&[]);
+    world
+        .profiles
+        .insert("mosstank/loot/Everything.utl", &keep_all());
+    world.automation().is_available = false;
+    for request in [
+        r#"{"op":"start"}"#,
+        r#"{"op":"hunt","kills":1}"#,
+        r#"{"op":"buff"}"#,
+        r#"{"op":"option.set","name":"EnableNav","value":true}"#,
+        r#"{"op":"profile.load","kind":"loot","name":"Everything"}"#,
+    ] {
+        assert_eq!(
+            refused(&mut world, &mut plugin, request),
+            "no character is in the world",
+            "{request}"
+        );
+    }
+    assert_eq!(world.option_text(&mut plugin, "EnableNav"), "False");
+}
+
+// ---- The size of an answer ---------------------------------------------------------
+
+#[test]
+fn no_answer_outgrows_what_a_service_may_send() {
+    let (mut world, mut plugin) = fighter(&[]);
+    // `ask` holds every answer to the limit.
+    let long = "x".repeat(60_000);
+    for name in ["RechargeHandlerSet", "BlacklistedSpellComps"] {
+        let answer = done(
+            &mut world,
+            &mut plugin,
+            &format!(r#"{{"op":"option.set","name":"{name}","value":"{long}"}}"#),
+        );
+        assert!(word(&answer, "value").chars().count() <= 4_001);
+    }
+    assert_eq!(
+        world
+            .option_text(&mut plugin, "BlacklistedSpellComps")
+            .len(),
+        60_000,
+        "only the answer is cut"
+    );
+    for request in [
+        r#"{"op":"options"}"#.to_owned(),
+        r#"{"op":"options","filter":"e"}"#.to_owned(),
+        r#"{"op":"option.get","name":"RechargeHandlerSet"}"#.to_owned(),
+        r#"{"op":"status"}"#.to_owned(),
+    ] {
+        done(&mut world, &mut plugin, &request);
+    }
+    for request in [
+        format!(r#"{{"op":"{long}"}}"#),
+        format!(r#"{{"op":"stop","{long}":1}}"#),
+        format!(r#"{{"op":"profiles","kind":"{long}"}}"#),
+        format!(r#"{{"op":"profile.load","kind":"nav","name":"{long}"}}"#),
+    ] {
+        assert!(refused(&mut world, &mut plugin, &request).len() < 1_000);
+    }
+
+    let names = |count: usize, chars: usize| {
+        let name = format!("\"{}\"", "\\u0001y".repeat(chars / 2));
+        format!(
+            r#"{{"op":"hunt","kills":1,"names":[{}]}}"#,
+            vec![name; count].join(",")
+        )
+    };
+    for request in [names(33, 64), names(1, 66)] {
+        let why = refused(&mut world, &mut plugin, &request);
+        assert!(why.contains("at most 32 names"), "{why}");
+    }
+    done(&mut world, &mut plugin, &names(32, 64));
+    run(&mut world, &mut plugin, 1);
+    status(&mut world, &mut plugin);
+}
+
+#[test]
+fn help_says_what_a_caller_would_otherwise_get_wrong() {
+    let (mut world, mut plugin) = fighter(&[]);
+    let help = done(&mut world, &mut plugin, r#"{"op":"help"}"#);
+    let op = |name: &str| {
+        at(&help, "ops")
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| word(op, "op") == name)
+            .unwrap()
+            .clone()
+    };
+    let hunt = op("hunt");
+    for (path, says) in [
+        ("members.names", "what the hunt seeks"),
+        ("members.defend", "0 turns it off"),
+        ("members.guard", "guarding the character"),
+        ("members.kills", "own killing blows"),
+        ("does", "ends the hunt"),
+        ("does", "send chat and commands by itself"),
+    ] {
+        assert!(word(&hunt, path).contains(says), "{path}");
+    }
+    assert!(word(&op("option.set"), "members.value").contains("240 metres"));
+    assert!(word(&op("profile.load"), "does").contains("chat and commands by itself"));
 }

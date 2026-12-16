@@ -244,7 +244,7 @@ every operation and its members in words.
 |---|---|
 | `help`, `status` | |
 | `start`, `stop` | |
-| `hunt` | `names`, `distance` (metres), `kills`, `seconds`, `loot` |
+| `hunt` | `names`, `distance` (metres), `kills`, `seconds`, `loot`, `defend` (metres), `guard` (seconds) |
 | `hunt.stop` | |
 | `buff`, `buff.cancel` | |
 | `option.get` | `name` |
@@ -262,12 +262,22 @@ them:
 
 - What makes the character act, and a profile load, is answered with
   `"notice":"on the next tick"`; `status` shows what came of it, with
-  `last_error` when it failed.
+  `last_error` when it failed. A step that fails drops the ones queued after
+  it. `stop` and `hunt.stop` are never refused, wait for no load, and drop
+  everything queued.
+- `names` is what a hunt seeks. Any other creature within `defend` metres (5;
+  0 for none) is fought too when nothing sought is in reach, and does not
+  count toward `kills`. A creature the monster rules leave alone is left alone
+  even when named.
+- A hunt ends on its `kills` (this character's own killing blows) or its
+  `seconds` (1800 when not given), or when combat is switched off. One that is
+  done and had started the macro leaves it on guard for `guard` seconds (60; 0
+  for none): it heals, buffs and defends, and seeks, loots and walks nothing,
+  while the meta waits. `status.hunt` then says `done` with `guarding` true.
 - A hunt's settings lie over the profile's while it lasts and are never saved:
-  however it ends (its kills or time, a stop, a death, a log-off), the
-  player's own apply again. The macro stops after it if the hunt started it.
-  A creature the monster rules leave alone is left alone even when named. A
-  route and a meta that are switched on go on running.
+  however it ends, the player's own apply again. The macro stops after it if
+  the hunt started it, unless the player started it meanwhile (`/vt start`). A
+  route and a meta that are switched on go on running during the hunt.
 - `option.set` and `profile.load` change the player's profile for good, as
   `/vt opt set` and the `/vt` loads do.
 - An unknown operation or member is refused, and there is none that runs a

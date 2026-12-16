@@ -830,13 +830,21 @@ fn a_hunt_summons_only_for_what_it_hunts_and_within_its_distance() {
     let mut rule = SummonPetRule::new();
     assert!(!valid(&mut rule, &mut client, &settings, 0.3));
 
-    let drudges = HuntScope::new(&["drudge".to_owned()], Some(30.0));
+    let drudges = HuntScope::new(&["drudge".to_owned()], Some(30.0), 5.0, true);
     rule.set_hunt(Some(drudges.clone()));
     rule.reset();
     assert!(valid(&mut rule, &mut client, &settings, 0.3));
-    rule.set_hunt(Some(drudges.without_fighting()));
+    rule.set_hunt(Some(drudges.only_defending()));
     assert!(!valid(&mut rule, &mut client, &settings, 0.3));
-    rule.set_hunt(Some(HuntScope::new(&["olthoi".to_owned()], Some(30.0))));
+    client.targets[0].distance = 4.0;
+    assert!(valid(&mut rule, &mut client, &settings, 0.3));
+    client.targets[0].distance = 20.0;
+    rule.set_hunt(Some(HuntScope::new(
+        &["olthoi".to_owned()],
+        Some(30.0),
+        5.0,
+        true,
+    )));
     assert!(!valid(&mut rule, &mut client, &settings, 0.3));
     rule.set_hunt(None);
     assert!(!valid(&mut rule, &mut client, &settings, 0.3));

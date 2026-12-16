@@ -1034,6 +1034,9 @@ impl Core {
             return;
         }
         if self.combat.enabled() == running {
+            if running {
+                self.take_macro_from_hunt();
+            }
             return;
         }
         {

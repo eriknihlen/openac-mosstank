@@ -6,6 +6,7 @@
 //! and, when no rule had work, what the fight, the buffs, the looter and the
 //! route each say.
 
+use mosstank_combat::hunt::HuntRole;
 use mosstank_expr::ExpressionValue;
 use openac_plugin_compat::json::JsonValue;
 
@@ -95,19 +96,19 @@ impl AgentState {
     }
 }
 
-/// An option's value as JSON.
-pub(super) fn option_value(value: &ExpressionValue) -> JsonValue {
+/// An option's value as JSON, a text cut to `chars` characters.
+pub(super) fn option_value(value: &ExpressionValue, chars: usize) -> JsonValue {
     match value {
         ExpressionValue::Boolean(_) => JsonValue::Bool(value.is_truthy()),
         ExpressionValue::Number(value) => number(*value),
-        _ => text(value.to_display_string()),
+        _ => text(wire::clip(&value.to_display_string(), chars)),
     }
 }
 
 /// Every operation in words, for a caller that knows nothing of MossTank.
 pub(super) fn help() -> Reply {
     let about = format!(
-        "MossTank plays the character's reflexes in Asheron's Call: it fights, heals, buffs and loots by the player's own saved rules. Send a JSON object with op and its members; every answer has ok and notice (text or null). An answer with the notice \"{QUEUED}\" is queued: ask status afterwards what came of it, with last_error when it failed. An unknown op or member is refused by name. The service sends no chat, no command lines and no server commands."
+        "MossTank plays the character's reflexes in Asheron's Call: it fights, heals, buffs and loots by the player's own saved rules. Send a JSON object with op and its members; every answer has ok and notice (text or null). An answer with the notice \"{QUEUED}\" is queued: ask status afterwards what came of it, with last_error when it failed. An unknown op or member is refused by name. The service itself sends no chat, no command lines and no server commands; a meta the player wrote can, while it runs."
     );
     let ops = OPS.iter().map(|op| {
         let members = op.members.iter().map(|(name, what)| (*name, text(*what)));
@@ -145,11 +146,13 @@ fn goal(request: &HuntRequest) -> JsonValue {
         ("names", JsonValue::array(names)),
         ("distance", request.distance.map_or(JsonValue::Null, number)),
         ("kills", kills),
-        ("seconds", request.seconds.map_or(JsonValue::Null, number)),
+        ("seconds", number(request.seconds)),
         (
             "loot",
             request.loot.map_or(JsonValue::Null, JsonValue::Bool),
         ),
+        ("defend", number(request.defend)),
+        ("guard", number(request.guard)),
     ])
 }
 
@@ -223,6 +226,9 @@ impl Tank {
     fn idle_reasons(&self, client: &mut dyn TankClient) -> String {
         let core = &self.core;
         let mut reasons = Vec::new();
+        if core.is_guarding() {
+            return "idle: guarding the character after the hunt".to_owned();
+        }
         if core
             .running_hunt()
             .is_some_and(super::hunt::Hunt::is_looting_the_last)
@@ -261,7 +267,13 @@ impl Tank {
             .filter(|names| !names.is_empty());
         let wanted = names.map_or_else(String::new, |names| format!(" named like {names}"));
         let mut seen = client.rules().hostile_targets(f32::MAX);
-        seen.retain(|target| !target.is_dead && core.combat.hunts(&target.name));
+        seen.retain(|target| {
+            !target.is_dead
+                && core
+                    .combat
+                    .hunt_role(&target.name, f64::from(target.distance))
+                    == HuntRole::Sought
+        });
         let near: Vec<_> = seen
             .iter()
             .filter(|target| f64::from(target.distance) <= range)
@@ -337,7 +349,7 @@ impl Tank {
             .with("switches", switches)
             .with("kills", wire::count(core.control.kills))
             .with("hunt", self.hunt_report())
-            .with("pending", wire::count(core.control.queue.len() as u64))
+            .with("pending", wire::count(core.control.waiting() as u64))
             .with("last_error", last_error)
     }
 
@@ -349,6 +361,8 @@ impl Tank {
             Step::Hunt(request) => Some(request),
             _ => None,
         });
+        let mut guarding = false;
+        let mut warnings: &[String] = &[];
         let (state, reason, kills, seconds, request) = match (queued, &control.hunt) {
             (Some(request), _) => (
                 HuntState::Running,
@@ -357,25 +371,34 @@ impl Tank {
                 0.0,
                 request,
             ),
-            (None, Some(hunt)) => (
-                hunt.state,
-                if hunt.is_looting_the_last() {
-                    Some("looting the last kill")
-                } else {
-                    hunt.reason.as_deref()
-                },
-                hunt.kills,
-                hunt.seconds(self.core.control_now()),
-                &hunt.request,
-            ),
+            (None, Some(hunt)) => {
+                guarding = hunt.is_guarding();
+                warnings = &hunt.warnings;
+                (
+                    hunt.state,
+                    if hunt.is_looting_the_last() {
+                        Some("looting the last kill")
+                    } else {
+                        hunt.reason.as_deref()
+                    },
+                    hunt.kills,
+                    hunt.seconds(self.core.control_now()),
+                    &hunt.request,
+                )
+            }
             (None, None) => return JsonValue::Null,
         };
         JsonValue::object([
             ("state", text(state.word())),
+            ("guarding", JsonValue::Bool(guarding)),
             ("reason", text_or_null(reason)),
             ("kills", wire::count(u64::from(kills))),
             ("seconds", number((seconds * 10.0).round() / 10.0)),
             ("goal", goal(request)),
+            (
+                "warnings",
+                JsonValue::array(warnings.iter().map(|warning| text(warning.as_str()))),
+            ),
         ])
     }
 

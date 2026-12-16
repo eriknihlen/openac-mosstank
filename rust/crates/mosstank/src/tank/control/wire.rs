@@ -17,8 +17,27 @@ pub(super) const HUNT_METERS: std::ops::RangeInclusive<f64> = 1.0..=100.0;
 /// How long a hunt may last, seconds: a day.
 pub(super) const HUNT_SECONDS: std::ops::RangeInclusive<f64> = 1.0..=86_400.0;
 
-/// The most names a hunt takes.
-const HUNT_NAMES: usize = 64;
+/// How long a hunt with no time of its own may last, seconds.
+pub(super) const DEFAULT_HUNT_SECONDS: f64 = 1_800.0;
+
+/// How near a hunt may defend itself, metres; 0 for not at all.
+const DEFEND_METERS: std::ops::RangeInclusive<f64> = 0.0..=100.0;
+
+/// How near it does when the caller does not say.
+const DEFAULT_DEFEND_METERS: f64 = 5.0;
+
+/// How long the guard after a hunt may last, seconds; 0 for none.
+const GUARD_SECONDS: std::ops::RangeInclusive<f64> = 0.0..=3_600.0;
+
+/// How long it lasts when the caller does not say.
+const DEFAULT_GUARD_SECONDS: f64 = 60.0;
+
+/// The most names a hunt takes, and the most characters of each.
+const HUNT_NAMES: usize = 32;
+const HUNT_NAME_CHARS: usize = 64;
+
+/// The most characters of the caller's own words an answer repeats.
+pub(super) const ECHO_CHARS: usize = 80;
 
 /// Every operation, as `help` lists them.
 pub(super) const OPS: [Op; 13] = [
@@ -30,24 +49,24 @@ pub(super) const OPS: [Op; 13] = [
     Op {
         name: "status",
         members: &[],
-        does: "What the macro is doing: running, activity (in words; when it stands idle, why, as far as it is known) and activity_kind (stopped, offline, loading, held, fighting, looting, healing, buffing, travelling, upkeep or idle), target {id, name} or null, meta_state, profiles {settings, loot, nav, meta}, switches {combat, buffing, looting, navigation, meta} as the player's profile has them, kills (this character's since it logged in or MossTank started), hunt (see hunt), pending (queued steps not run yet) and last_error {op, text} or null: what went wrong with a step since the last one was queued.",
+        does: "What the macro is doing: running, activity (in words; when it stands idle, why, as far as it is known) and activity_kind (stopped, offline, loading, held, fighting, looting, healing, buffing, travelling, upkeep or idle), target {id, name} or null, meta_state, profiles {settings, loot, nav, meta}, switches {combat, buffing, looting, navigation, meta} as the player's profile has them, kills (this character's since it logged in or MossTank started), hunt (see hunt), pending (queued steps not run yet) and last_error {op, text} or null: what went wrong with a step since the last one was queued. A step that fails drops the ones queued after it, and last_error names them. The kills are counted from the killing blows the game tells this character of, so one a pet or a fellow finishes is not among them.",
     },
     Op {
         name: "start",
         members: &[],
-        does: "Runs the macro: it fights, heals, buffs, loots and walks its route, each as its switch and profile say.",
+        does: "Runs the macro until it is stopped: it fights, heals, buffs, loots and walks its route, each as its switch and profile say. During a hunt, or the guard after one, it makes the macro keep running afterwards.",
     },
     Op {
         name: "stop",
         members: &[],
-        does: "Stops the macro, and a hunt with it.",
+        does: "Stops the macro, and a hunt or its guard with it. It is never refused, waits for nothing and drops every step still queued.",
     },
     Op {
         name: "hunt",
         members: &[
             (
                 "names",
-                "list of text: only creatures whose name contains one of these (any case) are attacked; left out or empty, whatever the player's monster rules attack. A creature those rules say to leave alone is left alone even when named",
+                "list of text, at most 32 of 64 characters: what the hunt seeks, the creatures whose name contains one of these (any case); left out or empty, whatever the player's monster rules attack. A creature those rules say to leave alone is left alone even when named. Others are fought only as defend says",
             ),
             (
                 "distance",
@@ -55,23 +74,31 @@ pub(super) const OPS: [Op; 13] = [
             ),
             (
                 "kills",
-                "whole number from 1: the hunt is done after this many kills of the creatures hunted",
+                "whole number from 1: the hunt is done after this many kills of the creatures it seeks, counted from this character's own killing blows",
             ),
             (
                 "seconds",
-                "seconds, 1 to 86400: the hunt is done after this long",
+                "seconds, 1 to 86400: the hunt is done after this long; left out, 1800",
             ),
             (
                 "loot",
                 "true or false: whether corpses are looted, by the active loot profile; left out, as the profile has it",
             ),
+            (
+                "defend",
+                "metres, 0 to 100, 5 when left out: any creature this near that the monster rules allow is fought, named or not, when nothing sought is in reach, and also while the last kill is looted. It does not count toward kills. 0 turns it off",
+            ),
+            (
+                "guard",
+                "seconds, 0 to 3600, 60 when left out: how long the macro goes on guarding the character after a hunt that is done and had started it. It heals, buffs and fights what defend covers, and seeks, loots and walks nothing. 0 stops it at once",
+            ),
         ],
-        does: "Runs the macro for a bounded hunt; give kills, seconds or both. Combat is on while it lasts, and its settings lie over the player's without changing or saving them, so ending it for any reason brings the player's own back. A second hunt replaces the first. With looting on, the last kill is looted before the hunt is done (30 seconds at most). If the macro was stopped, the hunt starts it and stops it at the end; if it was running, it goes on afterwards. A route and a meta that are switched on go on running during the hunt and are not changed: the character may walk away along its route, and the meta may change options or stop the macro. Switch them off first with option.set EnableNav or EnableMeta if that is not wanted. status.hunt says how it goes: state (running, done, stopped or died), reason, kills, seconds and goal.",
+        does: "Runs the macro for a bounded hunt; give kills, seconds or both. Combat is on while it lasts, even when the profile has it off; switching it from on to off (option EnableCombat) ends the hunt. Its settings lie over the player's without changing or saving them, so ending it for any reason brings the player's own back. A second hunt replaces the first. With looting on, the last kill is looted before the hunt is done (30 seconds at most). If the macro was stopped, the hunt starts it and it stops after the guard; if it was running, or the player starts it meanwhile, it goes on afterwards with no guard. A new hunt, hunt.stop, stop or start ends a guard. A route and a meta that are switched on go on running during the hunt and are not changed: the character may walk away along its route, and the meta may change options, stop the macro, and send chat and commands by itself. During the guard both wait. Switch them off first with option.set EnableNav or EnableMeta if that is not wanted. status.hunt says how it goes: state (running, done, stopped or died), guarding (true while the guard after it lasts; the state is done already), reason, kills, seconds, goal, and warnings: what stands in its way, worked out as it begins.",
     },
     Op {
         name: "hunt.stop",
         members: &[],
-        does: "Ends the hunt now; the macro stops if the hunt started it.",
+        does: "Ends the hunt or its guard now; the macro stops if the hunt started it. Like stop, it is never refused, waits for nothing and drops every step still queued.",
     },
     Op {
         name: "buff",
@@ -94,7 +121,7 @@ pub(super) const OPS: [Op; 13] = [
             ("name", "text: the option's name, any case"),
             (
                 "value",
-                "true or false, a number, or text, as the option's type asks (see options); a number past the option's limits is set to the nearest limit",
+                "true or false, a number, or text, as the option's type asks (see options); a number past the option's limits is set to the nearest limit. Distances are in map units of 240 metres, not in metres as hunt has them: 30 metres is 0.125",
             ),
         ],
         does: "Changes an option of the player's settings profile, for good: it is saved. Answers with its value now.",
@@ -105,7 +132,7 @@ pub(super) const OPS: [Op; 13] = [
             "filter",
             "text: only options whose name contains it, any case, each with what it does; left out, every option without the descriptions",
         )],
-        does: "The options: name, type (bool, int, number or text) and value. Distances are in map units of 240 metres: an AttackDistance of 0.125 is 30 metres. The switches are EnableCombat, EnableBuffing, EnableLooting, EnableNav and EnableMeta.",
+        does: "The options: name, type (bool, int, number or text) and value. Distances are in map units of 240 metres: an AttackDistance of 0.125 is 30 metres. A long text is cut short here; option.get has more of it. The switches are EnableCombat, EnableBuffing, EnableLooting, EnableNav and EnableMeta.",
     },
     Op {
         name: "profiles",
@@ -121,7 +148,7 @@ pub(super) const OPS: [Op; 13] = [
                 "text: the name of a saved profile, as profiles lists them, any case",
             ),
         ],
-        does: "Selects and loads a saved profile for this character, for good. settings is every option and rule with its loot profile and route, loot is what to pick up, nav is a route, and meta is a script of rules the player wrote, which runs with the macro while EnableMeta is on.",
+        does: "Selects and loads a saved profile for this character, for good. settings is every option and rule with its loot profile and route, loot is what to pick up, nav is a route, and meta is a script of rules the player wrote, which runs with the macro while EnableMeta is on and can send chat and commands by itself.",
     },
 ];
 
@@ -153,8 +180,12 @@ pub(crate) struct HuntRequest {
     pub(super) names: Vec<String>,
     pub(super) distance: Option<f64>,
     pub(super) kills: Option<u32>,
-    pub(super) seconds: Option<f64>,
+    pub(super) seconds: f64,
+    /// Whether the caller gave the seconds.
+    pub(super) seconds_given: bool,
     pub(super) loot: Option<bool>,
+    pub(super) defend: f64,
+    pub(super) guard: f64,
 }
 
 /// A request read.
@@ -190,11 +221,16 @@ pub(super) fn read(payload: &[u8]) -> Result<Request, String> {
     };
     let op = OPS.iter().find(|op| op.name == name).ok_or_else(|| {
         let known: Vec<&str> = OPS.iter().map(|op| op.name).collect();
-        format!("unknown op \"{name}\"; there are {}", known.join(", "))
+        format!(
+            "unknown op \"{}\"; there are {}",
+            clip(name, ECHO_CHARS),
+            known.join(", ")
+        )
     })?;
     for (index, (member, _)) in members.iter().enumerate() {
         if member != "op" && !op.members.iter().any(|(known, _)| known == member) {
             let known: Vec<&str> = op.members.iter().map(|(known, _)| *known).collect();
+            let member = clip(member, ECHO_CHARS);
             return Err(if known.is_empty() {
                 format!("unknown member \"{member}\"; {name} takes none")
             } else {
@@ -274,7 +310,12 @@ impl Members<'_> {
         ProfileKind::ALL
             .into_iter()
             .find(|kind| ordinal::equals_ignore_case(kind.word(), &text))
-            .ok_or_else(|| format!("unknown kind \"{text}\"; it is settings, loot, nav or meta"))
+            .ok_or_else(|| {
+                format!(
+                    "unknown kind \"{}\"; it is settings, loot, nav or meta",
+                    clip(&text, ECHO_CHARS)
+                )
+            })
     }
 
     /// An option's value as it would be typed.
@@ -325,12 +366,13 @@ impl Members<'_> {
                         .iter()
                         .map(|name| {
                             let name = name.as_str()?.trim();
-                            (!name.is_empty()).then(|| name.to_owned())
+                            (!name.is_empty() && name.chars().count() <= HUNT_NAME_CHARS)
+                                .then(|| name.to_owned())
                         })
                         .collect::<Option<Vec<String>>>()
                 })
                 .ok_or_else(|| {
-                    format!("names is a list of at most {HUNT_NAMES} names, none of them blank")
+                    format!("names is a list of at most {HUNT_NAMES} names, none of them blank or longer than {HUNT_NAME_CHARS} characters")
                 })?,
         };
         let kills = match self.get("kills") {
@@ -351,12 +393,27 @@ impl Members<'_> {
             names,
             distance: self.within("distance", &HUNT_METERS, "metres")?,
             kills,
-            seconds,
+            seconds: seconds.unwrap_or(DEFAULT_HUNT_SECONDS),
+            seconds_given: seconds.is_some(),
+            defend: self
+                .within("defend", &DEFEND_METERS, "metres")?
+                .unwrap_or(DEFAULT_DEFEND_METERS),
+            guard: self
+                .within("guard", &GUARD_SECONDS, "seconds")?
+                .unwrap_or(DEFAULT_GUARD_SECONDS),
             loot: match self.get("loot") {
                 None => None,
                 Some(loot) => Some(loot.as_bool().ok_or("loot is true or false")?),
             },
         })
+    }
+}
+
+/// `text` as it is, or its first `chars` characters and an ellipsis.
+pub(super) fn clip(text: &str, chars: usize) -> std::borrow::Cow<'_, str> {
+    match text.char_indices().nth(chars) {
+        None => text.into(),
+        Some((end, _)) => format!("{}\u{2026}", &text[..end]).into(),
     }
 }
 
@@ -431,8 +488,13 @@ impl Reply {
         self
     }
 
-    /// The answer's bytes.
+    /// The answer's bytes; one longer than a service may answer says so
+    /// instead.
     pub(super) fn bytes(self) -> Vec<u8> {
-        compact(&JsonValue::Object(self.0)).into_bytes()
+        let bytes = compact(&JsonValue::Object(self.0)).into_bytes();
+        if bytes.len() > ac_plugin_abi::services::MAX_PAYLOAD {
+            return Self::refused("the answer is too long to send; ask for less").bytes();
+        }
+        bytes
     }
 }
