@@ -1249,7 +1249,7 @@ fn an_answer_without_an_error_that_leaves_the_item_does_not_count_it_given() {
 }
 
 #[test]
-fn a_stack_the_target_took_part_of_counts_as_given() {
+fn a_stack_the_target_took_part_of_counts_as_given_and_is_asked_for_again() {
     let mut rig = collector(vec![stack(10, "Prismatic Taper", 5)]);
     give_tapers(&mut rig, "Collector");
     tick(&mut rig, 0.1);
@@ -1258,9 +1258,10 @@ fn a_stack_the_target_took_part_of_counts_as_given() {
     complete(&mut rig, 1, 10, 0);
     tick(&mut rig, 0.1);
 
-    assert!(!give(&mut rig).is_running());
-    assert_eq!(vec![10], gives(&rig));
-    assert!(give(&mut rig).status().contains("1 item(s)"));
+    // The rest of the stack is still to go: it is asked for again.
+    assert!(give(&mut rig).is_running());
+    assert_eq!(vec![10, 10], gives(&rig));
+    assert!(give(&mut rig).status().contains("Giving item 2"));
 }
 
 #[test]
@@ -1470,12 +1471,20 @@ fn a_stack_that_shrinks_while_the_give_waits_for_a_line_counts_as_given() {
     rig.host.meta.owned_items[0].stack_size = 4;
     tick(&mut rig, 0.1);
 
-    assert_eq!(vec![10, 11], gives(&rig));
+    // The rest of the stack is asked for again; this time all of it goes.
+    assert_eq!(vec![10, 10], gives(&rig));
+    rig.host
+        .meta
+        .owned_items
+        .retain(|item| item.object_id != 10);
+    complete(&mut rig, 2, 10, 0);
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10, 10, 11], gives(&rig));
     give_eleven_and_finish(&mut rig);
     assert!(
         give(&mut rig)
             .finished_line()
-            .ends_with("to give 2 item(s). 0"),
+            .ends_with("to give 3 item(s). 0"),
         "{}",
         give(&mut rig).finished_line()
     );
@@ -1677,4 +1686,244 @@ fn the_page_gives_nothing_to_somebody_else_with_the_receivers_id() {
 
     assert!(!give(&mut rig).is_running());
     assert_eq!("player Mule not found", give(&mut rig).refusal());
+}
+
+// ---- a target that takes one from a stack per give ------------------------
+
+/// Runs the give to its end with every ask answered at once: the target
+/// takes one from the stack asked for, however many were asked for, as a
+/// non-player character that accepts an item by an emote does.
+fn run_taking_one_at_a_time(rig: &mut Rig) {
+    let mut revision = rig.host.meta.item_state.last_inventory_completion.revision;
+    for _ in 0..500 {
+        if !give(rig).is_running() {
+            return;
+        }
+        let asked_before = rig.host.gives.len();
+        tick(rig, 0.1);
+        if rig.host.gives.len() > asked_before {
+            let (asked, ..) = *rig.host.gives.last().expect("an ask");
+            let packs = &mut rig.host.meta.owned_items;
+            if let Some(index) = packs.iter().position(|item| item.object_id == asked) {
+                packs[index].stack_size -= 1;
+                if packs[index].stack_size == 0 {
+                    packs.remove(index);
+                }
+            }
+            revision += 1;
+            complete(rig, revision, asked, 0);
+        }
+    }
+    panic!("the give did not end");
+}
+
+/// Runs the give to its end with every ask answered at once: the target
+/// takes what was asked for, the whole item for an amount of 0.
+fn run_taking_what_is_asked(rig: &mut Rig) {
+    let mut revision = rig.host.meta.item_state.last_inventory_completion.revision;
+    for _ in 0..500 {
+        if !give(rig).is_running() {
+            return;
+        }
+        let asked_before = rig.host.gives.len();
+        tick(rig, 0.1);
+        if rig.host.gives.len() > asked_before {
+            let (asked, _, amount) = *rig.host.gives.last().expect("an ask");
+            let packs = &mut rig.host.meta.owned_items;
+            if let Some(index) = packs.iter().position(|item| item.object_id == asked) {
+                let size = packs[index].stack_size;
+                let amount = i32::try_from(amount).expect("a small amount");
+                if amount == 0 || amount >= size {
+                    packs.remove(index);
+                } else {
+                    packs[index].stack_size = size - amount;
+                }
+            }
+            revision += 1;
+            complete(rig, revision, asked, 0);
+        }
+    }
+    panic!("the give did not end");
+}
+
+fn stack_left(rig: &Rig, id: u32) -> Option<i32> {
+    rig.host
+        .meta
+        .owned_items
+        .iter()
+        .find(|item| item.object_id == id)
+        .map(|item| item.stack_size)
+}
+
+#[test]
+fn the_page_with_no_quantity_gives_every_stack_whole_to_one_that_takes_one_at_a_time() {
+    let mut rig = collector(vec![
+        stack(10, "Prismatic Taper", 4),
+        item(11, "Personal Note"),
+        stack(12, "Prismatic Taper", 3),
+        stack(13, "Prismatic Taper", 2),
+    ]);
+    set_page(&mut rig, 10, MULE);
+    press(&mut rig);
+    run_taking_one_at_a_time(&mut rig);
+
+    let asked: Vec<(u32, u32)> = rig.host.gives.iter().map(|&(id, _, n)| (id, n)).collect();
+    let mut expected = vec![(10, 0); 4];
+    expected.extend([(12, 0); 3]);
+    expected.extend([(13, 0); 2]);
+    assert_eq!(expected, asked);
+    assert!(rig.host.gives.iter().all(|give| give.1 == MULE));
+    assert_eq!(
+        vec![11],
+        rig.host
+            .meta
+            .owned_items
+            .iter()
+            .map(|item| item.object_id)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 9 item(s). 0"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+    assert!(give(&mut rig).status().contains("9 item(s) given"));
+}
+
+#[test]
+fn the_page_quantity_gives_exactly_that_many_to_one_that_takes_one_at_a_time() {
+    let mut rig = collector(vec![stack(10, "Trade Taper", 10)]);
+    set_page(&mut rig, 10, MULE);
+    give(&mut rig).set_page_count("4");
+    press(&mut rig);
+    run_taking_one_at_a_time(&mut rig);
+
+    // The amount asked for comes down by what each give took.
+    assert_eq!(
+        vec![(10, MULE, 4), (10, MULE, 3), (10, MULE, 2), (10, MULE, 1)],
+        rig.host.gives
+    );
+    assert_eq!(Some(6), stack_left(&rig, 10));
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 4 item(s). 0"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+
+    // A quantity that runs over a whole stack into the next.
+    rig.host.gives.clear();
+    owned(
+        &mut rig,
+        vec![stack(10, "Trade Taper", 3), stack(11, "Trade Taper", 10)],
+    );
+    give(&mut rig).set_page_count("5");
+    press(&mut rig);
+    run_taking_one_at_a_time(&mut rig);
+    assert_eq!(
+        vec![
+            (10, MULE, 0),
+            (10, MULE, 0),
+            (10, MULE, 0),
+            (11, MULE, 2),
+            (11, MULE, 1)
+        ],
+        rig.host.gives
+    );
+    assert_eq!(None, stack_left(&rig, 10));
+    assert_eq!(Some(8), stack_left(&rig, 11));
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 5 item(s). 0")
+    );
+}
+
+#[test]
+fn a_target_that_takes_whole_stacks_is_asked_once_per_stack() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![
+            stack(10, "Prismatic Taper", 10),
+            stack(11, "Prismatic Taper", 3),
+        ],
+    );
+    set_page(&mut rig, 10, MULE);
+    press(&mut rig);
+    run_taking_what_is_asked(&mut rig);
+
+    assert_eq!(vec![(10, MULE, 0), (11, MULE, 0)], rig.host.gives);
+    assert!(rig.host.meta.owned_items.is_empty());
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 2 item(s). 0")
+    );
+}
+
+#[test]
+fn a_player_given_part_of_a_stack_is_asked_once() {
+    let mut rig = nearby("Mule", 1.0);
+    owned(
+        &mut rig,
+        vec![stack(10, "Trade Taper", 10), stack(11, "Trade Taper", 10)],
+    );
+    set_page(&mut rig, 10, MULE);
+    give(&mut rig).set_page_count("14");
+    press(&mut rig);
+    run_taking_what_is_asked(&mut rig);
+
+    assert_eq!(vec![(10, MULE, 0), (11, MULE, 4)], rig.host.gives);
+    assert_eq!(Some(6), stack_left(&rig, 11));
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 5 item(s). 0"),
+        "{}",
+        give(&mut rig).finished_line()
+    );
+}
+
+#[test]
+fn a_stack_asked_for_again_waits_the_give_delay_between_asks() {
+    let mut rig = collector(vec![stack(10, "Prismatic Taper", 3)]);
+    rig.live.give_delay.set(0.5);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10], gives(&rig));
+    rig.host.meta.owned_items[0].stack_size = 2;
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.2);
+    assert_eq!(vec![10], gives(&rig));
+    tick(&mut rig, 0.4);
+    assert_eq!(vec![10, 10], gives(&rig));
+}
+
+#[test]
+fn a_stack_asked_for_again_that_gives_nothing_more_ends_the_run() {
+    let mut rig = collector(vec![stack(10, "Prismatic Taper", 5)]);
+    give_tapers(&mut rig, "Collector");
+    tick(&mut rig, 0.1);
+    rig.host.meta.owned_items[0].stack_size = 4;
+    complete(&mut rig, 1, 10, 0);
+    tick(&mut rig, 0.1);
+    assert_eq!(vec![10, 10], gives(&rig));
+
+    // The second ask is answered without an error but takes nothing.
+    complete(&mut rig, 2, 10, 0);
+    tick_until_asked(&mut rig, 3, 3.0);
+    assert!(!give(&mut rig).is_running());
+    assert_eq!(vec![10, 10], gives(&rig));
+    assert_eq!(Some(4), stack_left(&rig, 10));
+    assert!(give(&mut rig).status().contains("1 item(s) given"));
+    assert!(give(&mut rig).status().contains("1 not taken"));
+    assert!(
+        give(&mut rig)
+            .finished_line()
+            .ends_with("to give 1 item(s). 1")
+    );
 }
