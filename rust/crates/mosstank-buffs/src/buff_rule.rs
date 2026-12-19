@@ -196,6 +196,10 @@ pub struct BuffSelfRule {
     /// Why each configured consumable (by name) was last passed over, as
     /// said in the log: a reason is said once, and again when it changes.
     consumable_skip_reasons: HashMap<String, String>,
+    /// Why each wanted bane or Impenetrability (by its tier-I name) was
+    /// last found not castable, as said in the log: said once, and again
+    /// when the reason changes; forgotten once a tier of it is castable.
+    character_enchant_skip_reasons: HashMap<String, String>,
     /// Each skill's level the last time the rule read the skills with a
     /// caster wielded: what a cast reaches once the caster is out
     /// ([`Self::casting_skills`]).
@@ -246,6 +250,7 @@ impl BuffSelfRule {
             consumable_appraisals: AppraisalRequests::new(),
             consumable_appraisal_wanted: (0, String::new()),
             consumable_skip_reasons: HashMap::new(),
+            character_enchant_skip_reasons: HashMap::new(),
             caster_skills: None,
             gate: std::rc::Rc::new(std::cell::RefCell::new(
                 mosstank_combat::gate::CombatModeGate::new(),
@@ -378,6 +383,7 @@ impl BuffSelfRule {
         self.consumable_appraisals.reset();
         self.consumable_appraisal_wanted = (0, String::new());
         self.consumable_skip_reasons.clear();
+        self.character_enchant_skip_reasons.clear();
         self.bursting = false;
         self.buff_cast_recast_remaining = 0.0;
         self.now_seconds = 0.0;
@@ -398,6 +404,7 @@ impl BuffSelfRule {
     pub fn reset_once_per_run_warnings(&mut self) {
         self.item_missing_warnings.clear();
         self.consumable_skip_reasons.clear();
+        self.character_enchant_skip_reasons.clear();
     }
 
     /// Captures the self buffs' lines ahead of the pass that will want
@@ -1024,7 +1031,13 @@ impl BuffSelfRule {
                     }
                     resolved
                 };
+                let skip_reason = resolved.is_none().then(|| report.skip_reason());
                 report.finish(self, &mut *turn.automation);
+                self.note_character_enchant_skip(
+                    &mut *turn.automation,
+                    &tier_one_name,
+                    skip_reason,
+                );
                 resolved
             };
             let Some(spell) = spell else {
@@ -1057,6 +1070,34 @@ impl BuffSelfRule {
             });
         }
         None
+    }
+
+    /// Says in the log, at info level, why a wanted bane or Impenetrability
+    /// is not cast (`reason`, `None` once a tier of it is castable): once
+    /// per spell, and again when the reason changes.
+    fn note_character_enchant_skip(
+        &mut self,
+        automation: &mut dyn Automation,
+        tier_one_name: &str,
+        reason: Option<String>,
+    ) {
+        let Some(reason) = reason else {
+            self.character_enchant_skip_reasons.remove(tier_one_name);
+            return;
+        };
+        if self
+            .character_enchant_skip_reasons
+            .get(tier_one_name)
+            .is_some_and(|said| *said == reason)
+        {
+            return;
+        }
+        automation.log_info(&format!(
+            "MossTank: {} not cast (BuffBanes is on): {reason}",
+            stem_of(tier_one_name)
+        ));
+        self.character_enchant_skip_reasons
+            .insert(tier_one_name.to_owned(), reason);
     }
 
     fn character_enchant_names(&self, settings: &BuffSettings) -> Vec<String> {
@@ -1704,6 +1745,40 @@ impl<'h> RuleReport<'h> {
         Self {
             host,
             events: Vec::new(),
+        }
+    }
+
+    /// Why the walk found no tier to cast, from its last tier trace: the
+    /// distinct reasons of the tiers on the line, weakest tier first, with
+    /// only the weakest tier's skill shortfall.
+    fn skip_reason(&self) -> String {
+        let rejections = self.events.iter().rev().find_map(|event| match event {
+            ReportEvent::Pick(boxed) if boxed.1.is_none() => Some(&boxed.2),
+            _ => None,
+        });
+        let Some(rejections) = rejections else {
+            return "no spell of it is known".to_owned();
+        };
+        let mut reasons: Vec<&str> = Vec::new();
+        for rejection in rejections.iter().rev() {
+            let reason = rejection.reason.as_str();
+            // Another line's tier (other components or target), not this one.
+            if reason == "comp set" || reason == "unknown" {
+                continue;
+            }
+            let said = if reason.starts_with("skill ") {
+                reasons.iter().any(|kept| kept.starts_with("skill "))
+            } else {
+                reasons.contains(&reason)
+            };
+            if !said {
+                reasons.push(reason);
+            }
+        }
+        if reasons.is_empty() {
+            "no known tier of it is castable".to_owned()
+        } else {
+            reasons.join(", ")
         }
     }
 
