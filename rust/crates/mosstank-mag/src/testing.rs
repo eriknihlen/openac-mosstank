@@ -37,6 +37,10 @@ pub struct FakeMagHost {
     pub identified: Vec<u32>,
     /// What the next appraisals answer, in order; `Started` once empty.
     pub identify_answers: VecDeque<ItemStatus>,
+    /// Every item used on another: the item, its target.
+    pub applied: Vec<(u32, u32)>,
+    /// What the next such uses answer, in order; `Started` once empty.
+    pub apply_answers: VecDeque<ItemStatus>,
     /// How many times the owned items were listed.
     pub owned_listings: usize,
     /// How many times an owned item's properties were read.
@@ -78,6 +82,8 @@ impl FakeMagHost {
             now_ms: 0.0,
             identified: Vec::new(),
             identify_answers: VecDeque::new(),
+            applied: Vec::new(),
+            apply_answers: VecDeque::new(),
             owned_listings: 0,
             property_reads: 0,
             spell_lookups: 0,
@@ -95,7 +101,7 @@ impl FakeMagHost {
 }
 
 impl MetaHost for FakeMagHost {
-    mosstank_meta::delegate_meta_host!(meta: log, chat_post, chat_submit, chat_compose, chat_captured, chat_add_filter, chat_remove_filter, ub_display, character, skill, attributes, enchantments, objects, object, properties, int_property, open_container, world_time, navigation, set_movement_intent, clear_movement_intent, selection, select, item_state, use_item, apply_item, give_item, drop_item, move_item, salvage, corpses, owned_equipment, equip, equipment_busy, known_spells, is_spell_known, spell_component, cooldown_remaining, is_casting, has_components, cast, spell_extras, combat, hostile_targets, enter_combat_mode, fellowship, fellowship_roster, login, login_set_next, login_clear_next, logout, peer_clients, peer_casts, has_ui, register_panel, unregister_panel, ui_view_exists, ui_view_visible, ui_control_exists, ui_set_control_label, ui_set_control_visible);
+    mosstank_meta::delegate_meta_host!(meta: log, chat_post, chat_submit, chat_compose, chat_captured, chat_add_filter, chat_remove_filter, ub_display, character, skill, attributes, enchantments, objects, object, properties, int_property, open_container, world_time, navigation, set_movement_intent, clear_movement_intent, selection, select, item_state, use_item, give_item, drop_item, move_item, salvage, corpses, owned_equipment, equip, equipment_busy, known_spells, is_spell_known, spell_component, cooldown_remaining, is_casting, has_components, cast, spell_extras, combat, hostile_targets, enter_combat_mode, fellowship, fellowship_roster, login, login_set_next, login_clear_next, logout, peer_clients, peer_casts, has_ui, register_panel, unregister_panel, ui_view_exists, ui_view_visible, ui_control_exists, ui_set_control_label, ui_set_control_visible);
 
     fn identify(&mut self, object_id: u32) -> ItemResult {
         self.identified.push(object_id);
@@ -109,6 +115,15 @@ impl MetaHost for FakeMagHost {
     fn owned_items(&mut self) -> Vec<InventoryItem> {
         self.owned_listings += 1;
         self.meta.owned_items()
+    }
+
+    fn apply_item(&mut self, object_id: u32, target_id: u32) -> ItemResult {
+        self.applied.push((object_id, target_id));
+        let status = self
+            .apply_answers
+            .pop_front()
+            .unwrap_or(ItemStatus::Started);
+        ItemResult::of(status)
     }
 
     fn spell(&mut self, spell_id: u32) -> Option<SpellInfo> {

@@ -804,7 +804,8 @@
   </group>
 
   <!-- The Mag tab: Mag-Tools' tracker pages (its Views/mainView.xml), each
-       a sub-tab, the item info line's two options, and the button that
+       a sub-tab, the item info line's two options, the Aetheria
+       revealer's, and the button that
        opens the Inventory window. -->
   <group x="8" y="42" w="976" h="229" visible="{MagVisible}"
          anchor="left top right bottom">
@@ -822,6 +823,10 @@
               checked="{MagLeftClickIdent}" onchange="{SetMagLeftClickIdent}"
               color="theme:text|#FFE8DEC3"
               tooltip="Selecting an item with the mouse asks for its appraisal, so its info line prints without appraising it by hand (needs the item info line on)." />
+    <checkbox x="545" y="0" w="160" h="18" text="Auto reveal Aetheria"
+              checked="{MagRevealAetheria}" onchange="{SetMagRevealAetheria}"
+              color="theme:text|#FFE8DEC3"
+              tooltip="Use the Aetheria Mana Stone you carry on every Coalesced Aetheria you pick up, while you stand still in peace mode. The running macro drops to peace for it when no monster is around." />
     <button x="876" y="0" w="96" h="18" text="Inventory..." anchor="right top"
             onclick="{OpenMagInventory}"
             tooltip="Open the Inventory window: search every logged character's items." />

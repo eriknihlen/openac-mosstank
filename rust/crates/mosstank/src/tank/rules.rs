@@ -930,7 +930,12 @@ impl Provider {
             S::CraftFoodIdle => Box::new(
                 ControllerMacroRule::new(
                     "CraftFoodIdle",
-                    tick(|cx, context| cx.tick_crafting(context, CraftBand::Idle)),
+                    // The Aetheria revealer takes the same turn: an idle
+                    // craft of Mag-Tools', not a row of VTank's list.
+                    tick(|cx, context| {
+                        cx.tick_crafting(context, CraftBand::Idle)
+                            || cx.claim_aetheria_turn(context.can_act)
+                    }),
                 )
                 .with_gate(gate(|cx| {
                     cx.item_slot_is_free() && cx.core.combat.enabled()

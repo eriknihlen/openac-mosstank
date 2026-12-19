@@ -20,6 +20,9 @@ pub const COMBAT_SORT_ALPHA: &str = "Mag.CombatTracker.SortAlphabetically";
 /// Log the inventory to a file (default on; Mag-Tools: off, but the
 /// inventory search reads the files).
 pub const INVENTORY_LOGGER: &str = "Mag.InventoryManagement.InventoryLogger";
+/// Reveal the Coalesced Aetheria carried, with the Aetheria Mana Stone
+/// (default on).
+pub const AETHERIA_REVEALER: &str = "Mag.InventoryManagement.AetheriaRevealer";
 /// Show the mana overlay (default off; not Mag-Tools': the Mana page's
 /// rows drawn on the game).
 pub const MANA_SHOW_OVERLAY: &str = "Mag.ManaManagement.ShowOverlay";

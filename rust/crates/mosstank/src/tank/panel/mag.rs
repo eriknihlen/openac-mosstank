@@ -1,6 +1,7 @@
 //! The Mag tab: Mag-Tools' tracker pages (Combat, Mana, Inv. Items), one
 //! sub-tab each, bound to the Mag features' state in
-//! [`mosstank_mag::MagParts`], the item info line's two boxes, and the
+//! [`mosstank_mag::MagParts`], the item info line's two boxes, the Aetheria
+//! revealer's, and the
 //! button that opens the Inventory window; and the Inventory window's own
 //! bindings.
 
@@ -30,6 +31,7 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         // The item info line's boxes, beside the sub-tabs.
         "MagItemInfoOnIdent" => b(flag(cx, settings::ITEM_INFO_ENABLED)),
         "MagLeftClickIdent" => b(flag(cx, settings::ITEM_INFO_LEFT_CLICK)),
+        "MagRevealAetheria" => b(flag(cx, settings::AETHERIA_REVEALER)),
 
         // The Combat page: its three tabs.
         "MagCombatCurrentSelected" => b(combat_page == CombatPage::Current),
@@ -129,6 +131,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         }
         "SetMagItemInfoOnIdent" => set_flag(cx, settings::ITEM_INFO_ENABLED, arg.int() != 0),
         "SetMagLeftClickIdent" => set_flag(cx, settings::ITEM_INFO_LEFT_CLICK, arg.int() != 0),
+        "SetMagRevealAetheria" => set_flag(cx, settings::AETHERIA_REVEALER, arg.int() != 0),
 
         // The Combat page.
         "ShowMagCombatCurrent" | "ShowMagCombatPersistent" | "ShowMagCombatOptions" => {

@@ -2,6 +2,7 @@
 //! Mag-Tools by Mag-nus (used with the author's permission; see
 //! `rust/NOTICE.md`), as host-free state the plugin drives.
 //!
+//! - [`aetheria`]: the Aetheria revealer.
 //! - [`combat`]: the combat tracker: the chat's attacks, kills and
 //!   surges, the current session's and the persistent stats, their files.
 //! - [`fmt`]: .NET Framework number formatting (en-US).
@@ -27,6 +28,7 @@
 //! [`mosstank_meta::host::MetaHost`] and the calls only the Mag features
 //! make).
 
+pub mod aetheria;
 pub mod combat;
 pub mod fmt;
 pub mod host;
@@ -78,6 +80,8 @@ pub struct MagParts {
     pub mana_overlay: mana_overlay::ManaOverlay,
     /// The Inv. Items page.
     pub inv_items: inv_items::InvItemsTracker,
+    /// The Aetheria revealer.
+    pub aetheria: aetheria::AetheriaRevealer,
     /// The combat tracker.
     pub combat: combat::Combat,
 }

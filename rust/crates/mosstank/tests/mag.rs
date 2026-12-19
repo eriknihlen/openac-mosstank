@@ -1640,3 +1640,101 @@ fn the_od_column_and_filter_follow_the_loaded_loot_profile() {
     frames(&mut world, &mut plugin, 10);
     assert_eq!(world.ui_list(&mut plugin, "MagInventoryRowOds").len(), 2);
 }
+
+#[test]
+fn the_aetheria_revealer_is_on_by_default_and_its_box_turns_it_off() {
+    use ac_plugin_abi::combat::{CombatMode, CombatSnapshot};
+    use ac_plugin_abi::items::{ItemResult, ItemState, ItemStatus};
+    let (stone, coalesced) = (0x5000_0010, 0x5000_0011);
+    for enabled in [true, false] {
+        let mut world = World::with_character("Mag");
+        world.own_items(vec![
+            item(stone, "Aetheria Mana Stone", 0x800),
+            item(coalesced, "Coalesced Aetheria", 0x800),
+        ]);
+        world.set_reply::<calls::ItemsInventoryComplete>(&true);
+        world.set_reply::<calls::ItemsState>(&ItemState {
+            is_available: true,
+            ..ItemState::default()
+        });
+        world.set_reply::<calls::ItemsApply>(&ItemResult::of(ItemStatus::Started));
+        // Fighting while the profile loads and the box is set.
+        let mut combat = CombatSnapshot {
+            mode: CombatMode::Melee,
+            ..CombatSnapshot::default()
+        };
+        world.set_reply::<calls::CombatSnapshot>(&combat);
+        let mut plugin = world.enable();
+        world.ticks(&mut plugin, 5);
+        assert!(world.ui_bool(&mut plugin, "MagRevealAetheria"));
+        if !enabled {
+            world.act_int(&mut plugin, "SetMagRevealAetheria", 0);
+            assert!(!world.ui_bool(&mut plugin, "MagRevealAetheria"));
+        }
+        assert!(world.requests::<calls::ItemsApply>().is_empty());
+
+        combat.mode = CombatMode::Peace;
+        world.set_reply::<calls::CombatSnapshot>(&combat);
+        for _ in 0..3 {
+            world.fake.clock.monotonic_ms += 1_000;
+            world.tick(&mut plugin);
+        }
+        let expected: &[(u32, u32)] = if enabled { &[(stone, coalesced)] } else { &[] };
+        assert_eq!(world.requests::<calls::ItemsApply>(), expected);
+    }
+}
+
+#[test]
+fn the_macro_drops_to_peace_for_the_revealer_only_with_no_monster_around() {
+    use ac_plugin_abi::combat::{CombatMode, CombatSnapshot, CombatTarget};
+    use ac_plugin_abi::items::{ItemResult, ItemState, ItemStatus};
+    for (case, start, monster, enabled, drops) in [
+        ("idle", true, false, true, true),
+        ("a monster around", true, true, true, false),
+        ("the box off", true, false, false, false),
+        ("the macro off", false, false, true, false),
+    ] {
+        let mut world = World::with_character("Mag");
+        world.own_items(vec![
+            item(0x5000_0010, "Aetheria Mana Stone", 0x800),
+            item(0x5000_0011, "Coalesced Aetheria", 0x800),
+        ]);
+        world.set_reply::<calls::ItemsInventoryComplete>(&true);
+        world.set_reply::<calls::ItemsState>(&ItemState {
+            is_available: true,
+            ..ItemState::default()
+        });
+        world.set_reply::<calls::ItemsApply>(&ItemResult::of(ItemStatus::Started));
+        world.set_reply::<calls::CombatSnapshot>(&CombatSnapshot {
+            mode: CombatMode::Melee,
+            ..CombatSnapshot::default()
+        });
+        if monster {
+            world.set_reply::<calls::CombatHostileTargets>(&vec![CombatTarget {
+                object_id: 0x8000_0001,
+                name: "Drudge".to_owned(),
+                distance: 8.0,
+                ..CombatTarget::default()
+            }]);
+        }
+        let mut plugin = world.enable();
+        world.ticks(&mut plugin, 5);
+        if !enabled {
+            world.act_int(&mut plugin, "SetMagRevealAetheria", 0);
+        }
+        if start {
+            world.vt(&mut plugin, "start");
+        }
+        for _ in 0..10 {
+            world.fake.clock.monotonic_ms += 100;
+            world.tick(&mut plugin);
+        }
+        let asked = world.requests::<calls::CombatEnterMode>();
+        assert_eq!(
+            asked.contains(&CombatMode::Peace),
+            drops,
+            "{case}: {asked:?}"
+        );
+        assert!(world.requests::<calls::ItemsApply>().is_empty(), "{case}");
+    }
+}
