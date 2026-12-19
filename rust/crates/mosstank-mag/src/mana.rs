@@ -44,6 +44,8 @@ use ac_plugin_abi::ChatLine;
 use ac_plugin_abi::items::{EquipmentObservation, InventoryItem};
 use ac_plugin_abi::world::{ObjectChange, ObjectChangeKind};
 
+use mosstank_data::item_spells::ItemSpells;
+
 use crate::host::MagHost;
 use crate::identify::IdentifyQueue;
 
@@ -63,8 +65,6 @@ pub const AMMO_SLOT: u32 = 0x0080_0000;
 /// 99, 0)`.
 pub const NO_BURN: Duration = Duration::from_secs(99 * 3600 + 99 * 60);
 
-/// A spellbook entry with this bit is a spell active on the item.
-const ACTIVE_ON_ITEM: u32 = 0x8000_0000;
 /// A system line's kind.
 const SYSTEM_LINE: u32 = 4;
 /// The mana rate's float property (`ManaRate`, mana a second, negative).
@@ -191,13 +191,9 @@ impl Snapshot {
             has_id_data: object.has_appraisal_data,
             ..Self::default()
         };
-        for &spell in &object.spell_ids {
-            if spell & ACTIVE_ON_ITEM == 0 {
-                snapshot.spells.push(spell);
-            } else {
-                snapshot.active_on_item.push(spell & !ACTIVE_ON_ITEM);
-            }
-        }
+        let lists = ItemSpells::of_object(&object.spell_ids, &object.active_spell_ids);
+        snapshot.spells = lists.own;
+        snapshot.active_on_item = lists.active;
         if let Some(item) = item {
             snapshot.wielder_id = item.wielder_id;
             snapshot.valid_locations = item.valid_locations;

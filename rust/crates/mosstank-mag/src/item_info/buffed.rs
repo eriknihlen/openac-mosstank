@@ -6,10 +6,11 @@
 
 use ac_plugin_abi::world::ObjectClass;
 
-use super::spells::SpellLists;
 use std::fmt::Write as _;
 
 use super::{Values, key, put};
+use mosstank_data::item_spells::ItemSpells;
+
 use crate::fmt;
 
 /// One spell's effect on a key: what it adds when it is on the item
@@ -121,7 +122,7 @@ fn effect<T: Copy>(table: &[SpellEffect<T>], spell: u32, key: u32) -> Option<Spe
 }
 
 /// `GetBuffedIntValueKey(key, default)`.
-pub(crate) fn buffed_int(v: &Values<'_>, lists: &SpellLists, key: u32, default: i32) -> i32 {
+pub(crate) fn buffed_int(v: &Values<'_>, lists: &ItemSpells, key: u32, default: i32) -> i32 {
     let Some(mut value) = v.long_opt(key) else {
         return default;
     };
@@ -130,7 +131,7 @@ pub(crate) fn buffed_int(v: &Values<'_>, lists: &SpellLists, key: u32, default: 
             value = value.wrapping_sub(e.change);
         }
     }
-    for &spell in &lists.spells {
+    for &spell in &lists.own {
         if let Some(e) = effect(&LONG_SPELL_EFFECTS, spell, key) {
             value = value.wrapping_add(e.bonus);
         }
@@ -139,7 +140,7 @@ pub(crate) fn buffed_int(v: &Values<'_>, lists: &SpellLists, key: u32, default: 
 }
 
 /// `GetBuffedDoubleValueKey(key, default)`.
-pub(crate) fn buffed_double(v: &Values<'_>, lists: &SpellLists, key: u32, default: f64) -> f64 {
+pub(crate) fn buffed_double(v: &Values<'_>, lists: &ItemSpells, key: u32, default: f64) -> f64 {
     let Some(mut value) = v.double_opt(key) else {
         return default;
     };
@@ -152,7 +153,7 @@ pub(crate) fn buffed_double(v: &Values<'_>, lists: &SpellLists, key: u32, defaul
             }
         }
     }
-    for &spell in &lists.spells {
+    for &spell in &lists.own {
         if let Some(e) = effect(&DOUBLE_SPELL_EFFECTS, spell, key)
             && (e.bonus - 0.0).abs() > DOUBLE_EPSILON
         {
@@ -177,7 +178,7 @@ fn damage_over_time(max_damage: i32, variance: f64) -> f64 {
 
 /// `CalcedBuffedTinkedDoT`: the damage over time once the tinks left are
 /// spent best (each an iron or a granite), -1 without a weapon profile.
-fn calced_buffed_tinked_dot(v: &Values<'_>, lists: &SpellLists) -> f64 {
+fn calced_buffed_tinked_dot(v: &Values<'_>, lists: &ItemSpells) -> f64 {
     let (Some(mut variance), true) = (v.double_opt(key::VARIANCE), v.has_long(key::MAX_DAMAGE))
     else {
         return -1.0;
@@ -207,7 +208,7 @@ fn calced_buffed_tinked_dot(v: &Values<'_>, lists: &SpellLists) -> f64 {
 
 /// `CalcedBuffedMissileDamage`: -1 without the damage, its modifier or the
 /// elemental bonus.
-fn calced_buffed_missile_damage(v: &Values<'_>, lists: &SpellLists) -> f64 {
+fn calced_buffed_missile_damage(v: &Values<'_>, lists: &ItemSpells) -> f64 {
     if !v.has_long(key::MAX_DAMAGE)
         || v.double_opt(key::DAMAGE_BONUS).is_none()
         || !v.has_long(key::ELEMENTAL_DMG_BONUS)
@@ -220,7 +221,7 @@ fn calced_buffed_missile_damage(v: &Values<'_>, lists: &SpellLists) -> f64 {
 }
 
 /// Append the block: `", (" + damage + " " + attack/defence/mana + ")"`.
-pub(crate) fn append(sb: &mut String, v: &Values<'_>, lists: &SpellLists, class: ObjectClass) {
+pub(crate) fn append(sb: &mut String, v: &Values<'_>, lists: &ItemSpells, class: ObjectClass) {
     sb.push_str(", (");
 
     // (Damage)

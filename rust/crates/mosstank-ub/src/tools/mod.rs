@@ -241,6 +241,7 @@ impl UbTools {
         self.looter.reset(call);
         self.item_info.reset();
         self.professor.reset();
+        self.tinker.reset();
     }
 }
 

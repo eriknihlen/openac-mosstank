@@ -183,9 +183,12 @@ pub(crate) struct FastCast {
 }
 
 /// What the stopped-and-saved switches were when the character died.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 #[allow(clippy::struct_excessive_bools)]
 pub(crate) struct DeathSaved {
+    /// Whose switches they are: a relog keeps them, another character's
+    /// death restore does not use them.
+    character: String,
     nav: bool,
     loot: bool,
     buff: bool,
@@ -231,6 +234,12 @@ pub struct Core {
     pub(crate) route_profiles: RouteProfileStore,
     pub(crate) meta_profiles: MetaProfileStore,
     pub(crate) embedded_route_label: Option<String>,
+    /// The route in memory is no file's: a meta's own route went with its
+    /// meta and nothing came in its place. It is not written over the
+    /// selected file, which still holds its own.
+    pub(crate) route_in_no_file: bool,
+    /// Seconds until a binding the storage failed is tried again.
+    pub(crate) bind_retry_remaining: f64,
     pub(crate) folders: StorageFolderPreparer,
     pub(crate) queued_announcements: Vec<String>,
     pub(crate) game_info: VtankGameInfoDatabase,
@@ -286,7 +295,8 @@ pub struct Core {
     pub(crate) corpse_id_wait_decided: bool,
     pub(crate) navigation_waits_on_corpse_id: bool,
     pub(crate) route_held_for_rare: bool,
-    pub(crate) death_saved: DeathSaved,
+    /// `None` when no death stopped the macro, or it was restored since.
+    pub(crate) death_saved: Option<DeathSaved>,
     pub(crate) was_dead_for_macro: bool,
     /// Why the character can do nothing in the world this frame (it is
     /// dead, or in portal space), if it cannot: the rules may not act, and
@@ -544,6 +554,7 @@ impl Core {
 
     /// `ResetOncePerRunWarnings`.
     pub(crate) fn reset_once_per_run_warnings(&mut self) {
+        self.combat.reset_once_per_run_warnings();
         self.random_helper.reset_once_per_run_warnings();
         self.gate.borrow_mut().reset_once_per_run_warnings();
         self.navigation.reset_once_per_run_warnings();
@@ -816,6 +827,8 @@ impl Tank {
             route_profiles: RouteProfileStore::new(),
             meta_profiles,
             embedded_route_label: None,
+            route_in_no_file: false,
+            bind_retry_remaining: 0.0,
             folders,
             queued_announcements: Vec::new(),
             game_info,
@@ -856,7 +869,7 @@ impl Tank {
             corpse_id_wait_decided: false,
             navigation_waits_on_corpse_id: false,
             route_held_for_rare: false,
-            death_saved: DeathSaved::default(),
+            death_saved: None,
             was_dead_for_macro: false,
             world_hold: None,
             death_hold: None,

@@ -26,7 +26,9 @@
 
 use ac_plugin_abi::items::{InventoryItem, ItemStatus};
 use ac_plugin_abi::world::{ItemProperties, ObjectClass, WorldObject, selection_source};
+use mosstank_data::item_spells::ItemSpells;
 use mosstank_loot::requirements::{item_double, item_int};
+use mosstank_loot::rules::item_from_object;
 use openac_plugin_compat::number::{self, MidpointRounding};
 
 use crate::chat;
@@ -313,7 +315,7 @@ pub fn describe(call: &mut UbCall<'_>, object: &WorldObject) -> String {
                 .into_iter()
                 .find(|item| item.object_id == object.object_id)
         })
-        .unwrap_or_else(|| inventory_item(object, &properties));
+        .unwrap_or_else(|| item_from_object(object, &properties));
     // The rule the looter's decision names, whatever it says to do with the
     // item (VTank's classification names its rule either way); the item
     // alone when no rule is named.
@@ -332,8 +334,14 @@ pub fn describe(call: &mut UbCall<'_>, object: &WorldObject) -> String {
             difficulty: info.difficulty,
         })
     };
+    let appraised = if object.spell_ids.is_empty() {
+        &item.appraised_spell_ids
+    } else {
+        &object.spell_ids
+    };
     let description = Description {
         object,
+        spells: ItemSpells::of_object(appraised, &object.active_spell_ids),
         item: &item,
         properties: &properties,
         show_value_and_burden,
@@ -342,35 +350,6 @@ pub fn describe(call: &mut UbCall<'_>, object: &WorldObject) -> String {
     // UtilityBelt wraps the label in a select link; the client shows a
     // plugin's tags other than a coordinate as written, so it is plain.
     format!("{label}{description} ")
-}
-
-/// What an object the character neither carries nor sees in an open
-/// container reads as to the loot rules: what the object and its appraisal
-/// say.
-fn inventory_item(object: &WorldObject, properties: &ItemProperties) -> InventoryItem {
-    let weapon = properties.weapon.clone().unwrap_or_default();
-    InventoryItem {
-        object_id: object.object_id,
-        weenie_class_id: object.weenie_class_id,
-        name: object.name.clone(),
-        item_type: object.item_type,
-        container_id: object.container_id,
-        wielder_id: object.wielder_id,
-        stack_size: object.stack_size,
-        icon_id: object.icon_id,
-        coverage_mask: object.coverage_mask,
-        items_capacity: object.items_capacity,
-        containers_capacity: object.containers_capacity,
-        appraised_spell_ids: object.spell_ids.clone(),
-        material_type: properties
-            .int(MATERIAL)
-            .and_then(|id| u32::try_from(id).ok())
-            .unwrap_or(0),
-        damage: weapon.damage,
-        damage_variance: weapon.damage_variance,
-        damage_type: weapon.damage_type,
-        ..InventoryItem::default()
-    }
 }
 
 /// The name the reference shows (`Util.GetObjectName`): the material in
@@ -408,6 +387,8 @@ pub struct Description<'a> {
     pub object: &'a WorldObject,
     /// The object as the loot rules read it.
     pub item: &'a InventoryItem,
+    /// The spells its appraisal listed, its own and the active ones.
+    pub spells: ItemSpells,
     /// Its appraisal.
     pub properties: &'a ItemProperties,
     /// Add the value and the burden.
@@ -442,11 +423,7 @@ impl Description<'_> {
     }
 
     fn spells(&self) -> &[u32] {
-        if self.object.spell_ids.is_empty() {
-            &self.item.appraised_spell_ids
-        } else {
-            &self.object.spell_ids
-        }
+        &self.spells.own
     }
 
     /// The description, each part after a comma, as the reference writes
@@ -827,7 +804,7 @@ impl Description<'_> {
     /// taken off (`GetBuffedDoubleValueKey`).
     fn buffed(&self, key: u32, base: f64) -> f64 {
         let mut value = base;
-        for spell_id in &self.object.active_spell_ids {
+        for spell_id in &self.spells.active {
             if let Some(&(_, _, change, _)) = DOUBLE_SPELL_EFFECTS
                 .iter()
                 .find(|(spell, effect_key, ..)| spell == spell_id && *effect_key == key)

@@ -4,7 +4,7 @@
 //! depends on it.
 
 use ac_plugin_abi::items::InventoryItem;
-use ac_plugin_abi::world::ItemProperties;
+use ac_plugin_abi::world::{ItemProperties, WorldObject};
 use mosstank_automation::Automation;
 use mosstank_dotnet::collections::IgnoreCaseStringMap;
 use mosstank_dotnet::text::{casing, ordinal};
@@ -12,6 +12,9 @@ use mosstank_formats::utl::{LootAction, LootRule};
 
 use crate::expression::{LootRuleExpression, is_catch_all};
 use crate::requirements;
+
+/// The item property carrying its material.
+const MATERIAL_PROPERTY: u32 = 131;
 
 /// What the rule list chose for an item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,6 +187,36 @@ pub(crate) fn held_count(
         held = held.wrapping_add(*count);
     }
     held
+}
+
+/// What an object the character neither carries nor sees in an open
+/// container reads as to the rules: what the object and its appraisal say.
+#[must_use]
+pub fn item_from_object(object: &WorldObject, properties: &ItemProperties) -> InventoryItem {
+    let weapon = properties.weapon.clone().unwrap_or_default();
+    InventoryItem {
+        object_id: object.object_id,
+        weenie_class_id: object.weenie_class_id,
+        name: object.name.clone(),
+        item_type: object.item_type,
+        object_class: object.object_class,
+        container_id: object.container_id,
+        wielder_id: object.wielder_id,
+        stack_size: object.stack_size,
+        icon_id: object.icon_id,
+        coverage_mask: object.coverage_mask,
+        items_capacity: object.items_capacity,
+        containers_capacity: object.containers_capacity,
+        appraised_spell_ids: object.spell_ids.clone(),
+        material_type: properties
+            .int(MATERIAL_PROPERTY)
+            .and_then(|id| u32::try_from(id).ok())
+            .unwrap_or(0),
+        damage: weapon.damage,
+        damage_variance: weapon.damage_variance,
+        damage_type: weapon.damage_type,
+        ..InventoryItem::default()
+    }
 }
 
 /// The rule list's decision: the first rule that matches, unless it says

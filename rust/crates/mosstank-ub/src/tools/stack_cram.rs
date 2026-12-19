@@ -307,7 +307,15 @@ impl InventoryMaintenanceController {
         };
         if !result.accepted() {
             self.status = format!("Stack/Cram waiting: {:?}", result.status);
-            return result.status == ItemStatus::Busy;
+            // Busy is the client's one-request-at-a-time gate: it never
+            // looked at this pair. Any other answer is a refusal of it.
+            if result.status == ItemStatus::Busy {
+                return true;
+            }
+            if result.status != ItemStatus::Unavailable {
+                self.count_refusal(host, &next);
+            }
+            return false;
         }
 
         self.pending = Some(next);
@@ -345,20 +353,29 @@ impl InventoryMaintenanceController {
         if is_success(completion) {
             self.attempts.remove(&key);
         } else {
-            let attempts = self.attempts.get(&key).copied().unwrap_or_default() + 1;
-            self.attempts.insert(key, attempts);
             self.status = format!("Stack/Cram failed ({})", refusal_reason(completion));
-            if attempts > AUTHENTIC_ABANDON_ATTEMPTS {
-                self.ignored.insert(pending.source_object_id);
-                self.ignored.insert(pending.target_object_id);
-                mosstank_meta::chat::post_mosstank(
-                    host,
-                    "[MossTank] Abandoned trying to stack/cram two bugged items.",
-                );
-            }
+            self.count_refusal(host, &pending);
         }
         self.pending = None;
         self.until_scan = 0.0;
+    }
+
+    /// One more refusal of a pair, by the server or by the client itself;
+    /// past the limit both items are left alone.
+    fn count_refusal(&mut self, host: &mut dyn UbHost, plan: &InventoryMaintenancePlan) {
+        let attempts = self
+            .attempts
+            .entry((plan.source_object_id, plan.target_object_id))
+            .or_default();
+        *attempts += 1;
+        if *attempts > AUTHENTIC_ABANDON_ATTEMPTS {
+            self.ignored.insert(plan.source_object_id);
+            self.ignored.insert(plan.target_object_id);
+            mosstank_meta::chat::post_mosstank(
+                host,
+                "[MossTank] Abandoned trying to stack/cram two bugged items.",
+            );
+        }
     }
 }
 

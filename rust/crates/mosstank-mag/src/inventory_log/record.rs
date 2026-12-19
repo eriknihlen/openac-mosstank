@@ -5,10 +5,8 @@
 
 use ac_plugin_abi::items::{InventoryItem, ObjectHeader};
 use ac_plugin_abi::world::{ArmorProfile, ItemProperties, ObjectClass, WeaponProfile, WorldObject};
+use mosstank_data::item_spells::{ACTIVE_ON_ITEM, ItemSpells};
 use openac_plugin_compat::json::{JsonNumber, JsonValue, system_text_json};
-
-/// The appraisal's mark on a spell active on the item.
-const ACTIVE_ON_ITEM: u32 = 0x8000_0000;
 
 /// The game property ids the client lists an item's numbers from.
 mod key {
@@ -299,15 +297,10 @@ impl ItemRecord {
         id_time_ms: i64,
     ) -> Self {
         let has_id_data = object.is_some_and(|object| object.has_appraisal_data);
-        let mut spells = Vec::new();
-        let mut active_spells = Vec::new();
-        for &id in &item.appraised_spell_ids {
-            if id & ACTIVE_ON_ITEM != 0 {
-                active_spells.push(id & !ACTIVE_ON_ITEM);
-            } else {
-                spells.push(id);
-            }
-        }
+        let ItemSpells {
+            own: spells,
+            active: active_spells,
+        } = ItemSpells::split(&item.appraised_spell_ids);
         Self {
             id: item.object_id,
             name: item.name.clone(),

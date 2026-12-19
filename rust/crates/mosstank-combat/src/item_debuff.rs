@@ -4,6 +4,7 @@
 
 use std::collections::HashSet;
 
+use crate::controller::is_profiled;
 use ac_plugin_abi::character::Skill;
 use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::magic::SpellInfo;
@@ -147,11 +148,7 @@ fn collect(
     }
 
     for item in input.items {
-        let profiled = input
-            .settings
-            .combat_item_object_ids
-            .contains(&item.object_id)
-            || input.settings.combat_item_names.contains(&item.name);
+        let profiled = is_profiled(input.settings, item.object_id, &item.name);
         let consumable = input.settings.consumable_names.contains(&item.name);
         if !profiled && !consumable {
             continue;

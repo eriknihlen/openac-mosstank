@@ -155,7 +155,7 @@ impl NavigationAutomation for HostAutomation<'_, '_> {
     }
 
     fn appraisal_awaiting_id(&mut self) -> u32 {
-        self.host().loot_state().appraisal.awaiting_id
+        self.reader().loot_state().appraisal.awaiting_id
     }
 
     fn known_spell_list(&mut self, list: SpellList) -> Vec<SpellInfo> {

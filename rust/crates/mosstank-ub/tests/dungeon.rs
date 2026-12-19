@@ -1676,6 +1676,8 @@ fn a_session_reset_lets_go_of_the_maps_icons() {
     rig.tick();
     rig.paint();
     assert_eq!(0, rig.ui.released);
+    assert!(rig.controller.canvas_visible());
     rig.controller.reset(&mut rig.ui);
     assert_eq!(1, rig.ui.released);
+    assert!(!rig.controller.canvas_visible());
 }

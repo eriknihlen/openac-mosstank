@@ -7,6 +7,7 @@ use ac_plugin_abi::combat::CombatMode;
 use ac_plugin_abi::magic::SpellList;
 use ac_plugin_abi::navigation::NavigationStatus;
 use ac_plugin_abi::world::{ObjectClass, Position, WorldObject};
+use mosstank_data::item_spells::ItemSpells;
 use mosstank_dotnet::compat::regex::{DotNetRegex, RegexOptions};
 use mosstank_dotnet::text::ordinal;
 use mosstank_expr::value::signed_object_id;
@@ -1554,10 +1555,10 @@ pub(crate) fn call(
         "wobjectgetstringprop" => call.object_property(name, args, PropertyRead2::String),
         "wobjectgetspellids" => call
             .object_read(args, 0, "wobjectgetspellids[WorldObject]")
-            .map(|object| number_list(context, &object.spell_ids)),
+            .map(|object| number_list(context, &item_spells(&object).own)),
         "wobjectgetactivespellids" => call
             .object_read(args, 0, "wobjectgetactivespellids[WorldObject]")
-            .map(|object| number_list(context, &object.active_spell_ids)),
+            .map(|object| number_list(context, &item_spells(&object).active)),
         "wobjectfindall" => {
             let objects = call.set_objects(ObjectSet::All);
             Ok(call.object_list(context, objects))
@@ -2404,4 +2405,9 @@ fn spell_data(
 #[must_use]
 pub fn host_function_names() -> Vec<&'static str> {
     HOST_FUNCTIONS.iter().map(|(name, ..)| *name).collect()
+}
+
+/// An object's spells, its own and the ones active on it.
+fn item_spells(object: &WorldObject) -> ItemSpells {
+    ItemSpells::of_object(&object.spell_ids, &object.active_spell_ids)
 }

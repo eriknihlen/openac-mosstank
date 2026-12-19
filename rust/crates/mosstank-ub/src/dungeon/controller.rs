@@ -622,13 +622,21 @@ impl DungeonMapController {
         ui.invalidate_canvas(canvas);
     }
 
-    /// The session ended: the icons are let go (the host frees a plugin's
-    /// images only when it unloads) and asked for again on the next paint.
+    /// The session ended: hidden, and the icons are let go (the host frees a
+    /// plugin's images only when it unloads) and asked for again on the next
+    /// paint.
     pub fn reset(&mut self, ui: &mut dyn MapUi) {
         self.release_icons(ui);
         self.tracker.clear();
         self.camera_signature = None;
+        self.drag_from = None;
         self.dirty = true;
+        if let Some(canvas) = self.canvas
+            && self.canvas_visible
+        {
+            self.canvas_visible = false;
+            ui.set_canvas_visible(canvas, false);
+        }
     }
 
     /// Lets go of the icons and the canvas.

@@ -302,7 +302,13 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         "CopyRouteProfile" => cx.compose_profile_command("/vt nav save "),
         "CopyRouteProfileToAf" => cx.compose_profile_command("/vt navaf save "),
         "ClearRouteProfile" => {
-            cx.core.embedded_route_label = None;
+            if let Some(label) = cx.core.embedded_route_label.clone() {
+                // The route shown is the meta's, not the selected file's.
+                cx.discard_embedded_route();
+                cx.core.route_notice = format!("Cleared {label}; its meta keeps it.");
+                return true;
+            }
+            cx.core.route_now_from_file();
             let core = &mut *cx.core;
             core.route_profiles
                 .clear_current(cx.client.stores(), &mut core.settings.navigation);
@@ -315,6 +321,11 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.core.route_notice = format!("Cleared {selected}.");
         }
         "DeleteRouteProfile" => {
+            if let Some(label) = &cx.core.embedded_route_label {
+                cx.core.route_notice =
+                    format!("{label} is the meta's own route; pick a route profile to delete it.");
+                return true;
+            }
             let deleted = report!(cx.client, cx.core.route_profiles.delete(cx.client.stores()));
             let Some((done, notice)) = deleted else {
                 return true;
@@ -458,6 +469,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.with_engine(|engine, host, services| {
                 engine.replace_profile(host, services, profile)
             });
+            cx.after_meta_load();
             cx.core.panel.meta.selected = 0;
             let selected = report!(
                 cx.client,

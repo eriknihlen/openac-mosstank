@@ -55,6 +55,9 @@ struct PendingAppraisal {
     waited: f64,
 }
 
+/// What the page says before anything was done on it.
+const OPENING_NOTICE: &str = "Select an item in your inventory, then add it here.";
+
 /// The page and the manager behind it.
 #[derive(Debug, Clone)]
 pub struct TinkerPage {
@@ -105,7 +108,7 @@ impl TinkerPage {
             manager: TinkerJobManager::new(),
             item_id: 0,
             item_label: "[None]".to_owned(),
-            notice: "Select an item in your inventory, then add it here.".to_owned(),
+            notice: OPENING_NOTICE.to_owned(),
             salvage_names: salvage,
             salvage_choice,
             minimum_percent_draft: None,
@@ -381,6 +384,18 @@ impl TinkerPage {
         self.appraisal = None;
         self.manager.stop();
         "Stopped.".clone_into(&mut self.notice);
+    }
+
+    /// The session ended or began: the run and its plan are dropped, with
+    /// the item they were for; the salvage choices stay.
+    pub fn reset(&mut self) {
+        self.appraisal = None;
+        self.manager.stop();
+        self.item_id = 0;
+        "[None]".clone_into(&mut self.item_label);
+        OPENING_NOTICE.clone_into(&mut self.notice);
+        self.tinker_row_index = -1;
+        self.imbue_row_index = -1;
     }
 
     /// Which attempt each Tinker row is.

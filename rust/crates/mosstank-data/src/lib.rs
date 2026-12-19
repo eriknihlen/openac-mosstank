@@ -3,6 +3,8 @@
 //! - [`spell_id`]: spell ids by name, generated from the C# spell table.
 //! - [`damage`]: damage types, VTank's element numbers and the game
 //!   database's element lists.
+//! - [`item_spells`]: an appraisal's spell list, split into the item's own
+//!   and the active ones.
 //! - [`material`]: materials by id and name.
 //! - [`tinker`]: the tinkering arithmetic and the rend table.
 //! - [`experience`]: experience targets, cost tables and the spend planner.
@@ -12,6 +14,7 @@
 pub mod attack_spells;
 pub mod damage;
 pub mod experience;
+pub mod item_spells;
 pub mod material;
 #[rustfmt::skip]
 pub mod spell_id;

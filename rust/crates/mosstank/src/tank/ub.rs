@@ -847,7 +847,10 @@ impl Core {
         name: &str,
     ) -> (bool, Option<bool>) {
         let mut meta_enabled = None;
-        if self.embedded_route_label.is_some() || !self.route_profiles.follow_route_selected() {
+        if self.embedded_route_label.is_some()
+            || self.route_in_no_file
+            || !self.route_profiles.follow_route_selected()
+        {
             if let Err(error) = self.route_profiles.select_follow_route(client.stores()) {
                 client
                     .rules()

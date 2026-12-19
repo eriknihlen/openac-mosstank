@@ -2208,6 +2208,7 @@ name = "mosstank-mag"
 version = "0.8.14"
 dependencies = [
  "ac-plugin-abi",
+ "mosstank-data",
  "mosstank-dotnet",
  "mosstank-formats",
  "mosstank-loot",
@@ -2224,6 +2225,7 @@ name = "mosstank-meta"
 version = "0.8.14"
 dependencies = [
  "ac-plugin-abi",
+ "mosstank-data",
  "mosstank-dotnet",
  "mosstank-expr",
  "mosstank-formats",

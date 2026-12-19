@@ -391,8 +391,9 @@ impl LandscapeMapController {
         ui.invalidate_canvas(canvas);
     }
 
-    /// The session ended: the images are let go (the host frees a plugin's
-    /// images only when it unloads) and asked for again on the next paint.
+    /// The session ended: hidden, and the images are let go (the host frees a
+    /// plugin's images only when it unloads) and asked for again on the next
+    /// paint.
     pub fn reset(&mut self, ui: &mut dyn MapUi) {
         for surface in self.image_order.drain(..) {
             if let Some(image) = self.images.remove(&surface) {
@@ -403,7 +404,15 @@ impl LandscapeMapController {
         self.last_player_x = i32::MIN;
         self.last_player_y = i32::MIN;
         self.last_heading = f32::NAN;
+        self.drag_from = None;
+        self.pointer = None;
         self.dirty = true;
+        if let Some(canvas) = self.canvas
+            && self.canvas_visible
+        {
+            self.canvas_visible = false;
+            ui.set_canvas_visible(canvas, false);
+        }
     }
 
     /// Lets go of the images and the canvas.

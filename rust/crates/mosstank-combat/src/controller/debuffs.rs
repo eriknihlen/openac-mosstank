@@ -142,13 +142,6 @@ impl CombatController {
             }
         };
 
-        if uses_blacklisted_component(
-            cx.automation.spells(),
-            &choice.spell,
-            &cx.settings.blacklisted_spell_components,
-        ) {
-            return DebuffPassResult::Idle;
-        }
         if !self.ready_for_breakable_turn(cx, &choice.spell, target.object_id) {
             return DebuffPassResult::Claimed;
         }
@@ -643,13 +636,18 @@ impl CombatController {
             self.log_line(MacroLogChannel::DebuffChoice, &line);
         }
         // A learned debuff is the strongest tier the character can cast now:
-        // the pack pays for it and the skill clears the hunt margin.
+        // the profile allows its components, the pack pays for it and the
+        // skill clears the hunt margin.
         let hunt_excess = cx.settings.hunt_skill_excess_over_difficulty;
         let sources: Vec<CombatDebuffSource> = sources
             .into_iter()
             .filter(|source| {
                 source.kind != CombatDebuffSourceKind::LearnedSpell
-                    || (self.has_casting_components(cx.automation, source.spell.spell_id)
+                    || (!uses_blacklisted_component(
+                        cx.automation.spells(),
+                        &source.spell,
+                        &cx.settings.blacklisted_spell_components,
+                    ) && self.has_casting_components(cx.automation, source.spell.spell_id)
                         && can_cast_hunt_spell(cx.automation, &source.spell, hunt_excess))
             })
             .collect();

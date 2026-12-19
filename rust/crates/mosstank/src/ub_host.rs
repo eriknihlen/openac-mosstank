@@ -180,7 +180,7 @@ impl UbHost for HostAutomation<'_, '_> {
     }
 
     fn appraisal(&mut self) -> AppraisalState {
-        self.host.loot_state().appraisal
+        self.reader().loot_state().appraisal
     }
 
     fn forget_stale_item(&mut self, object_id: u32) -> ItemResult {

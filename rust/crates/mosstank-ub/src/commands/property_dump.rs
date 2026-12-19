@@ -17,6 +17,7 @@ use std::cmp::Ordering;
 
 use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::world::WorldObject;
+use mosstank_data::item_spells::ItemSpells;
 use openac_plugin_compat::text::collation;
 
 use super::{UbCall, formatted, invariant, selected_object, spell_name};
@@ -106,9 +107,10 @@ pub(super) fn dump_selected_properties(call: &mut UbCall<'_>) {
         invariant(*value)
     });
 
-    if !item.spell_ids.is_empty() {
-        lines.push(format!("Spells ({}):", item.spell_ids.len()));
-        for &spell_id in &item.spell_ids {
+    let spells = item_spells(&item).own;
+    if !spells.is_empty() {
+        lines.push(format!("Spells ({}):", spells.len()));
+        for spell_id in spells {
             let name = spell_name(call, spell_id);
             lines.push(format!("  {name} ({})", spell_id.cast_signed()));
         }
@@ -150,6 +152,10 @@ fn item_public_flags(call: &mut UbCall<'_>, item: &WorldObject) -> u32 {
         .unwrap_or(0)
 }
 
+fn item_spells(item: &WorldObject) -> ItemSpells {
+    ItemSpells::of_object(&item.spell_ids, &item.active_spell_ids)
+}
+
 /// The lines before the properties: who the object is and what it is.
 fn description_lines(item: &WorldObject) -> Vec<String> {
     let id = item.object_id;
@@ -163,7 +169,7 @@ fn description_lines(item: &WorldObject) -> Vec<String> {
         format!("Id = {} (0x{id:08X})", id.cast_signed()),
         format!("Type = {} (0x{class_id:08X})", class_id.cast_signed()),
         format!("Name = {}", item.name),
-        format!("ActiveSpellCount = {}", item.active_spell_ids.len()),
+        format!("ActiveSpellCount = {}", item_spells(item).active.len()),
         format!("Category = {}", item.item_type.cast_signed()),
         format!("Coordinates = {}", coordinates(item)),
         format!("GameDataFlags1 = {}", flags.cast_signed()),

@@ -599,6 +599,7 @@ impl ItemManaRechargeController {
         self.used_charges.clear();
         self.worn_appraised_until.clear();
         self.worn_appraisal_asked.clear();
+        self.worn_appraisal_overtaken.clear();
         self.last_worn_appraisal_asked = 0;
         self.reported_low_items.clear();
         self.posted_warnings.clear();

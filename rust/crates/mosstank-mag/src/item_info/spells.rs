@@ -1,38 +1,12 @@
 //! The spell list segment (`ItemInfo.cs:145-252`): the item's spells by
 //! id, highest first, a loot-generated item's lesser ones left out.
 
-use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::magic::SpellInfo;
+use mosstank_data::item_spells::ItemSpells;
 
 use std::fmt::Write as _;
 
 use super::{Values, key, put};
-
-/// The appraisal's mark on a spell active on the item.
-const ACTIVE_ON_ITEM: u32 = 0x8000_0000;
-
-/// The item's spells as Decal split the appraisal's list: `spells` (the
-/// entries without the active mark, `wo.Spell(i)`) and `active` (those
-/// with it, unmarked, `wo.ActiveSpell(i)`), each in the appraisal's order.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct SpellLists {
-    pub(crate) spells: Vec<u32>,
-    pub(crate) active: Vec<u32>,
-}
-
-impl SpellLists {
-    pub(crate) fn of(item: &InventoryItem) -> Self {
-        let mut lists = Self::default();
-        for &id in &item.appraised_spell_ids {
-            if id & ACTIVE_ON_ITEM != 0 {
-                lists.active.push(id & !ACTIVE_ON_ITEM);
-            } else {
-                lists.spells.push(id);
-            }
-        }
-        lists
-    }
-}
 
 /// The spell shows in the line (the filter of `ItemInfo.cs:161-246`).
 fn shown(v: &Values<'_>, spell: &SpellInfo) -> bool {
@@ -86,10 +60,10 @@ fn shown(v: &Values<'_>, spell: &SpellInfo) -> bool {
 pub(crate) fn append(
     sb: &mut String,
     v: &Values<'_>,
-    lists: &SpellLists,
+    lists: &ItemSpells,
     lookup: &mut dyn FnMut(u32) -> Option<SpellInfo>,
 ) {
-    let mut ids = lists.spells.clone();
+    let mut ids = lists.own.clone();
     ids.sort_unstable();
     ids.reverse();
     for id in ids {

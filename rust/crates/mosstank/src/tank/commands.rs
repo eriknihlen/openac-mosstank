@@ -403,7 +403,12 @@ fn route_profile_command(cx: &mut TankCx<'_>, arguments: &str, af: bool) {
             &cx.core.settings.navigation,
         );
         match created {
-            Ok((_, notice)) => Core::write_vtank(cx.client, &notice),
+            Ok((made, notice)) => {
+                if made {
+                    cx.core.route_now_from_file();
+                }
+                Core::write_vtank(cx.client, &notice);
+            }
             Err(error) => command_failed(cx.client, &error),
         }
         return;
@@ -444,6 +449,7 @@ pub(crate) fn load_route_profile(
         if !read {
             return Err(CommandError::Notice(notice));
         }
+        cx.core.route_now_from_file();
         let core = &mut *cx.core;
         let mut turn = route_turn!(cx.client, core);
         core.navigation.reset(&mut turn);
@@ -527,6 +533,8 @@ pub(crate) fn load_loot_profile(
     let core = &mut *cx.core;
     let lent = super::rules::lent_loot!(core);
     lent.loot.reset(cx.client.looter());
+    drop(lent);
+    cx.refresh_loot_editor(false);
     Ok(Some(notice))
 }
 

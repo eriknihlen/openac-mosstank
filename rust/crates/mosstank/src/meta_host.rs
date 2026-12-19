@@ -198,7 +198,7 @@ impl MetaHost for HostAutomation<'_, '_> {
     }
 
     fn known_spells(&mut self, list: SpellList) -> Vec<SpellInfo> {
-        self.host.known_spells(list)
+        self.known_list(list)
     }
 
     fn is_spell_known(&mut self, spell_id: u32) -> bool {

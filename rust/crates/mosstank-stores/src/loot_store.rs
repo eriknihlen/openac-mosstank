@@ -12,10 +12,12 @@ use mosstank_formats::utl::{
 use mosstank_settings::model::LootSettings;
 use openac_plugin_compat::json;
 
-use crate::directory::{self, LOOT_FOLDER, VtankCharacterBinding};
+use crate::directory::{self, LOOT_FOLDER};
+use crate::identity::CharacterIdentity;
 use crate::layout;
+use crate::legacy_json;
 use crate::profile_store::{ProfileLoad, StoreError};
-use crate::recovery::{self, sha256_hex};
+use crate::recovery;
 use crate::sidecar::LootRuleDocument;
 use crate::stj::{self, JsonError, Object};
 use crate::storage::{Root, StoreHost};
@@ -56,12 +58,7 @@ fn without_utl(name: &str) -> &str {
 }
 
 fn profile_key(value: &str, by_character: bool) -> String {
-    let identity = format!(
-        "{}{}",
-        if by_character { "char:" } else { "named:" },
-        casing::to_upper_invariant(value.trim())
-    );
-    format!("profiles/loot/{}.json", sha256_hex(&identity))
+    legacy_json::hashed_key("loot", value, by_character)
 }
 
 /// The int keys VTank fills from the server that the client does not hand
@@ -203,14 +200,13 @@ pub enum LootLoadStart {
 #[derive(Debug, Clone)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct LootProfileStore {
-    character_name: String,
+    identity: CharacterIdentity,
     selected: String,
     pending_selection: Option<String>,
     pending_selection_should_persist: bool,
     has_active_profile: bool,
     active_profile_is_partial: bool,
     roster_swept: bool,
-    server: String,
     recovery_notice: Option<String>,
     load_failure_notice: Option<String>,
     load_notice: Option<String>,
@@ -270,14 +266,13 @@ impl LootProfileStore {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            character_name: String::new(),
+            identity: CharacterIdentity::default(),
             selected: NO_ACTIVE_PROFILE.to_owned(),
             pending_selection: None,
             pending_selection_should_persist: false,
             has_active_profile: false,
             active_profile_is_partial: false,
             roster_swept: false,
-            server: String::new(),
             recovery_notice: None,
             load_failure_notice: None,
             load_notice: None,
@@ -330,10 +325,6 @@ impl LootProfileStore {
         self.last_load_key.as_deref()
     }
 
-    fn can_bind_files(&self) -> bool {
-        !self.character_name.is_empty() && !self.server.is_empty()
-    }
-
     /// The picker's names: the inactive marker while nothing is active,
     /// `By char`, then the loot files.
     ///
@@ -358,32 +349,19 @@ impl LootProfileStore {
     /// or `By char`, is loaded next. Whether it changed.
     ///
     /// # Errors
-    /// The binding file exists but cannot be read.
+    /// The binding file exists but cannot be read: the store is then bound to
+    /// nobody and saves nothing until a later call binds it.
     pub fn bind_character(
         &mut self,
         host: &mut dyn StoreHost,
         character_name: Option<&str>,
     ) -> Result<bool, StoreError> {
-        let normalized = directory::canonical_character_key(character_name);
-        let server = host.world_name();
-        if normalized.is_empty() || (server.is_empty() && !self.server.is_empty()) {
-            return Ok(false);
-        }
-        if ordinal::equals_ignore_case(&normalized, &self.character_name)
-            && ordinal::equals_ignore_case(&server, &self.server)
-        {
-            return Ok(false);
-        }
-        self.character_name = normalized;
-        self.server = server;
-        let binding = if self.can_bind_files() {
-            directory::try_read_character_binding(
-                host.storage(Root::Profiles),
-                &self.character_name,
-                &self.server,
-            )?
-        } else {
-            None
+        // Bound to nobody after an error: the gone character's profile goes
+        // as well.
+        let (binding, result) = match self.identity.rebind(host, character_name) {
+            Ok(None) => return Ok(false),
+            Ok(Some(binding)) => (binding, Ok(true)),
+            Err(error) => (None, Err(error)),
         };
         self.selected = NO_ACTIVE_PROFILE.to_owned();
         self.has_active_profile = false;
@@ -395,7 +373,7 @@ impl LootProfileStore {
         self.pending_selection_should_persist = false;
         self.load_failure_notice = None;
         self.load_notice = None;
-        Ok(true)
+        result
     }
 
     fn profiles_have(host: &mut dyn StoreHost, key: &str) -> Result<bool, StoreError> {
@@ -520,7 +498,9 @@ impl LootProfileStore {
             salvage_combine: salvage,
             ..VtankLootProfile::default()
         };
-        Self::write_utl(host, &file_name, &mut profile);
+        if let Err(notice) = Self::write_utl(host, &file_name, &mut profile) {
+            return Ok((false, notice));
+        }
         self.selected = file_name;
         self.has_active_profile = true;
         self.active_profile_is_partial = false;
@@ -583,6 +563,14 @@ impl LootProfileStore {
             self.load_failure_notice = Some("No loot profile is active.".to_owned());
             self.deactivate_if_needed(target, settings);
             return Ok(LootLoadStart::Done(ProfileLoad::Failed));
+        }
+        if self.is_by_character(&file_name) && !self.migrate_by_character_if_needed(host)? {
+            return Ok(LootLoadStart::Done(self.reject_load(
+                &file_name,
+                "The old loot profile could not be written in its new form, and was kept.",
+                target,
+                settings,
+            )));
         }
         let text = {
             let storage = host.storage(Root::Profiles);
@@ -769,7 +757,7 @@ impl LootProfileStore {
     /// The character's own file of a character nobody has named yet does
     /// not exist.
     fn files_under_nobody(&self) -> bool {
-        self.character_name.is_empty() && self.is_by_character(&self.selected)
+        self.identity.character.is_empty() && self.is_by_character(&self.selected)
     }
 
     /// Saves the rules and salvage settings into the active profile,
@@ -1020,24 +1008,15 @@ impl LootProfileStore {
         mut settings: Option<&mut LootSettings>,
     ) -> Result<(bool, String), StoreError> {
         let normalized = without_utl(name.map(str::trim).unwrap_or_default()).to_owned();
-        let plugin = host.storage(Root::Plugin);
-        if !plugin.is_available() || normalized.is_empty() {
+        if !host.storage(Root::Plugin).is_available() || normalized.is_empty() {
             return Ok((
                 false,
                 "Legacy loot-profile storage is unavailable.".to_owned(),
             ));
         }
-        let mut candidates = plugin.list("imports")?;
-        candidates.extend(plugin.list("exports")?);
-        let key = candidates.into_iter().find(|candidate| {
-            let file = candidate
-                .rfind(['/', '\\'])
-                .map_or(candidate.as_str(), |at| &candidate[at + 1..]);
-            ordinal::ends_with_ignore_case(candidate, ".utl")
-                && ordinal::equals_ignore_case(file_stem(file), &normalized)
-        });
+        let key = legacy_json::find_import(host, &normalized, ".utl")?;
         let source = match &key {
-            Some(key) => plugin.read_text(key)?,
+            Some(key) => host.storage(Root::Plugin).read_text(key)?,
             None => None,
         };
         let Some(source) = source.filter(|text| !casing::is_white_space_only(text)) else {
@@ -1050,14 +1029,14 @@ impl LootProfileStore {
         let mut imported = match utl::try_read(Some(&source)) {
             Ok(profile) => profile,
             Err(error) => {
-                let file = key
-                    .rfind(['/', '\\'])
-                    .map_or(key.as_str(), |at| &key[at + 1..]);
+                let file = legacy_json::file_part(&key);
                 return Ok((false, format!("Could not import {file}: {error}")));
             }
         };
         let file_name = to_file_name(&normalized);
-        Self::write_utl(host, &file_name, &mut imported);
+        if let Err(notice) = Self::write_utl(host, &file_name, &mut imported) {
+            return Ok((false, notice));
+        }
         self.selected = file_name;
         self.has_active_profile = true;
         self.active_profile_is_partial = false;
@@ -1088,23 +1067,12 @@ impl LootProfileStore {
         if !host.storage(Root::Plugin).is_available() {
             return Ok(());
         }
-        let by_character_file_name = self.by_character_key();
-        if host
-            .storage(Root::Profiles)
-            .read_text(&by_character_file_name)?
-            .is_none()
-        {
-            let key = profile_key(&self.character_name, true);
-            if let Some(document) = self.read_legacy(host, &key, read_loot_profile_document) {
-                let mut profile = document;
-                Self::write_utl(host, &by_character_file_name, &mut profile);
-                host.storage(Root::Plugin).delete(&key)?;
-            }
-        }
+        self.migrate_by_character_if_needed(host)?;
         let roster = self.read_legacy(host, LEGACY_ROSTER_KEY, read_roster_names);
         let Some(names) = roster.flatten().filter(|names| !names.is_empty()) else {
             return Ok(());
         };
+        let mut remaining = Vec::new();
         let mut migrated = 0;
         for raw in names {
             let name = raw.as_deref().unwrap_or_default().trim().to_owned();
@@ -1121,8 +1089,10 @@ impl LootProfileStore {
                 .storage(Root::Profiles)
                 .read_text(&file_name)?
                 .is_none()
+                && Self::write_utl(host, &file_name, &mut legacy).is_err()
             {
-                Self::write_utl(host, &file_name, &mut legacy);
+                remaining.push(name);
+                continue;
             }
             host.storage(Root::Plugin).delete(&legacy_key)?;
             migrated += 1;
@@ -1130,12 +1100,36 @@ impl LootProfileStore {
         if migrated == 0 {
             return Ok(());
         }
-        // No row is ever kept back, so the roster goes.
-        host.storage(Root::Plugin).delete(LEGACY_ROSTER_KEY)?;
+        legacy_json::finish_roster(host, LEGACY_ROSTER_KEY, remaining)?;
         host.log().warn(&format!(
             "Migrated {migrated} legacy MossTank named loot profile(s) from the old roster."
         ));
         Ok(())
+    }
+
+    /// The character's old JSON profile becomes its `By char` file, when
+    /// there is none; false when there was one to write and it could not be.
+    fn migrate_by_character_if_needed(
+        &mut self,
+        host: &mut dyn StoreHost,
+    ) -> Result<bool, StoreError> {
+        let file_name = self.by_character_key();
+        if host
+            .storage(Root::Profiles)
+            .read_text(&file_name)?
+            .is_some()
+        {
+            return Ok(true);
+        }
+        let key = profile_key(&self.identity.character, true);
+        let Some(mut profile) = self.read_legacy(host, &key, read_loot_profile_document) else {
+            return Ok(true);
+        };
+        if Self::write_utl(host, &file_name, &mut profile).is_err() {
+            return Ok(false);
+        }
+        host.storage(Root::Plugin).delete(&key)?;
+        Ok(true)
     }
 
     fn read_legacy<T>(
@@ -1144,24 +1138,7 @@ impl LootProfileStore {
         key: &str,
         parse: fn(&str) -> Result<Option<T>, JsonError>,
     ) -> Option<T> {
-        let storage = host.storage(Root::Plugin);
-        if !storage.is_available() {
-            return None;
-        }
-        let failed = match storage.read_text(key) {
-            Ok(text) => {
-                let text = text.filter(|text| !casing::is_white_space_only(text))?;
-                match parse(&text) {
-                    Ok(document) => return document,
-                    Err(error) => (Some(text), error),
-                }
-            }
-            Err(error) => (None, error),
-        };
-        let notice = recovery::preserve(host, "loot", key, failed.0.as_deref(), &failed.1);
-        host.log().warn(&notice);
-        self.recovery_notice = Some(notice);
-        None
+        legacy_json::read(host, &mut self.recovery_notice, "loot", key, parse)
     }
 
     // ---- File naming and storage -------------------------------------------
@@ -1196,8 +1173,8 @@ impl LootProfileStore {
 
     fn by_character_key(&self) -> String {
         to_file_name(&directory::auto_character_file_name(
-            &self.character_name,
-            &self.server,
+            &self.identity.character,
+            &self.identity.server,
             "utl",
         ))
     }
@@ -1272,47 +1249,30 @@ impl LootProfileStore {
     }
 
     fn write_binding(&self, host: &mut dyn StoreHost) -> Result<(), StoreError> {
-        let storage = host.storage(Root::Profiles);
-        if !self.can_bind_files() || !storage.is_available() {
-            return Ok(());
-        }
         let current = self.current_file_name();
-        let existing =
-            directory::try_read_character_binding(storage, &self.character_name, &self.server)?
-                .unwrap_or(VtankCharacterBinding {
-                    settings_file_name: String::new(),
-                    loot_file_name: current.clone(),
-                    nav_file_name: String::new(),
-                    meta_file_name: None,
-                });
-        directory::write_character_binding(
-            storage,
-            &self.character_name,
-            &self.server,
-            &VtankCharacterBinding {
-                loot_file_name: current,
-                ..existing
-            },
-        )
+        self.identity
+            .write_binding(host, |binding| binding.loot_file_name = current)
     }
 
-    fn write_utl(host: &mut dyn StoreHost, file_name: &str, profile: &mut VtankLootProfile) {
+    /// Writes a whole profile; the error says why nothing was written.
+    fn write_utl(
+        host: &mut dyn StoreHost,
+        file_name: &str,
+        profile: &mut VtankLootProfile,
+    ) -> Result<(), String> {
         if !host.storage(Root::Profiles).is_available() {
-            return;
+            return Err("Loot profile storage is unavailable.".to_owned());
         }
         utl::attach_mosstank_expressions(profile);
         let text = utl::write(profile);
-        if let Err(error) = host.storage(Root::Profiles).write_text(file_name, &text) {
-            host.log().warn(&format!(
-                "MossTank loot profile could not be saved: {error}"
-            ));
-        }
+        host.storage(Root::Profiles)
+            .write_text(file_name, &text)
+            .map_err(|error| {
+                let notice = format!("MossTank loot profile could not be saved: {error}");
+                host.log().warn(&notice);
+                notice
+            })
     }
-}
-
-/// `Path.GetFileNameWithoutExtension` for a bare file name.
-fn file_stem(file: &str) -> &str {
-    file.rfind('.').map_or(file, |dot| &file[..dot])
 }
 
 /// The old roster's names (`LegacyRosterDocument.Names`); `Some(None)` for

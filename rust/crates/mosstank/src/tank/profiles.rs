@@ -30,6 +30,9 @@ const SIDE_CAR_BYTES_PER_CALL: usize = 128 * 1024;
 /// The calls a due save waits for one that ran no macro pass, at most.
 const SETTINGS_SAVE_WAITS: u8 = 8;
 
+/// How long after a binding the storage failed it is tried again.
+const BIND_RETRY_SECONDS: f64 = 5.0;
+
 /// The spells the client knows, read once for a profile load
 /// (`IPluginSpells` as a route or meta reads its recall names): the shared
 /// lists, named only when a reader asks.
@@ -253,10 +256,17 @@ impl Core {
         saved
     }
 
-    /// `SaveRouteProfile`: a route a meta carries is never written over the
-    /// selected file.
+    /// The route in memory is the selected file's: a load, an import, a new
+    /// file or a clear of the file made it so. Its edits are saved there.
+    pub(crate) fn route_now_from_file(&mut self) {
+        self.embedded_route_label = None;
+        self.route_in_no_file = false;
+    }
+
+    /// `SaveRouteProfile`: a route a meta carries, or nothing where one was,
+    /// is never written over the selected file.
     pub(crate) fn save_route_profile(&mut self, client: &mut dyn TankClient) -> bool {
-        if self.embedded_route_label.is_some() {
+        if self.embedded_route_label.is_some() || self.route_in_no_file {
             return true;
         }
         self.route_profiles
@@ -407,7 +417,7 @@ impl Core {
             ));
             return false;
         }
-        self.embedded_route_label = None;
+        self.route_now_from_file();
         true
     }
 
@@ -646,6 +656,10 @@ impl TankCx<'_> {
             return;
         }
         self.core.flush_saves(self.client);
+        // A binding the storage failed is not tried again on every frame.
+        if self.core.bind_retry_remaining > 0.0 {
+            return;
+        }
         {
             let core = &mut *self.core;
             self.ub.bind(self.client, &character.world, &name);
@@ -656,30 +670,33 @@ impl TankCx<'_> {
             );
         }
         let core = &mut *self.core;
-        let macro_changed = report!(
+        let macro_bound = report!(
             self.client,
             core.profiles
                 .bind_character(self.client.stores(), Some(&name))
-        )
-        .unwrap_or(false);
-        let loot_changed = report!(
+        );
+        let loot_bound = report!(
             self.client,
             core.loot_profiles
                 .bind_character(self.client.stores(), Some(&name)),
-        )
-        .unwrap_or(false);
-        let route_changed = report!(
+        );
+        let route_bound = report!(
             self.client,
             core.route_profiles
                 .bind_character(self.client.stores(), Some(&name)),
-        )
-        .unwrap_or(false);
-        let meta_changed = report!(
+        );
+        let meta_bound = report!(
             self.client,
             core.meta_profiles
                 .bind_character(self.client.stores(), Some(&name)),
-        )
-        .unwrap_or(false);
+        );
+        if [macro_bound, loot_bound, route_bound, meta_bound].contains(&None) {
+            core.bind_retry_remaining = BIND_RETRY_SECONDS;
+        }
+        let macro_changed = macro_bound.unwrap_or(false);
+        let loot_changed = loot_bound.unwrap_or(false);
+        let route_changed = route_bound.unwrap_or(false);
+        let meta_changed = meta_bound.unwrap_or(false);
         if !macro_changed && !loot_changed && !route_changed && !meta_changed {
             self.carry_network_ui_over();
             return;
@@ -792,7 +809,10 @@ impl TankCx<'_> {
             self.core.profile_lifecycle_notice = format!("Profile '{name}' is unavailable.");
             return;
         }
-        if self.load_selected_profile() == Some(ProfileLoad::Failed) {
+        if matches!(
+            self.load_selected_profile(),
+            None | Some(ProfileLoad::Failed)
+        ) {
             return;
         }
         let selected = self.core.profiles.selected();
@@ -1026,6 +1046,7 @@ impl Core {
         }
         mosstank_formats::nav::apply(&mut self.settings.navigation, NavigationSettings::default());
         self.embedded_route_label = None;
+        self.route_in_no_file = true;
     }
 }
 

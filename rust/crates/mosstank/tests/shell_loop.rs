@@ -675,3 +675,49 @@ fn turning_navigation_off_and_on_again_keeps_the_round() {
 
     assert_eq!(index(&plugin), 1);
 }
+
+const SWITCHES: [&str; 4] = [
+    "EnableNav",
+    "EnableLooting",
+    "EnableBuffing",
+    "EnableCombat",
+];
+
+#[test]
+fn a_death_restore_with_no_death_changes_nothing() {
+    let (mut world, mut plugin) = standing_world();
+    for name in SWITCHES {
+        set_option(&mut world, &mut plugin, name, true);
+    }
+    world.vt(&mut plugin, "deathrestore");
+    for name in SWITCHES {
+        assert!(option(&plugin, name), "{name}");
+    }
+    assert!(
+        world
+            .chat()
+            .iter()
+            .any(|line| line.contains("nothing to restore"))
+    );
+}
+
+#[test]
+fn a_second_death_keeps_what_the_first_one_saved() {
+    let (mut world, mut plugin) = standing_world();
+    set_option(&mut world, &mut plugin, "StopMacroOnDeath", true);
+    for name in SWITCHES {
+        set_option(&mut world, &mut plugin, name, true);
+    }
+    world.vt(&mut plugin, "start");
+    world.tick(&mut plugin);
+    world.vt(&mut plugin, "fakedeath");
+    world.vt(&mut plugin, "fakedeath");
+    world.vt(&mut plugin, "deathrestore");
+    for name in SWITCHES {
+        assert!(option(&plugin, name), "{name}");
+    }
+    // Restored once: a later call leaves the player's own changes.
+    set_option(&mut world, &mut plugin, "EnableNav", false);
+    world.vt(&mut plugin, "deathrestore");
+    assert!(!option(&plugin, "EnableNav"));
+}
