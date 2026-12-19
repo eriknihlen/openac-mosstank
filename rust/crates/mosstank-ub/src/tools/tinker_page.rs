@@ -314,7 +314,7 @@ impl TinkerPage {
     /// Appraises the item, unless an appraisal of it is already in, and
     /// then takes the step (the reference's `Assessor.Job` with one item).
     fn appraise_then(&mut self, call: &mut UbCall<'_>, object_id: u32, then: AfterAppraisal) {
-        let needed = !has_appraisal_data(call, object_id);
+        let needed = !super::has_appraisal_data(call, object_id);
         call.write_ub(&format!(
             "new Assessor.Job initialized with {} items...",
             usize::from(needed)
@@ -348,7 +348,7 @@ impl TinkerPage {
             return;
         };
         let object_id = pending.object_id;
-        if has_appraisal_data(call, object_id) {
+        if super::has_appraisal_data(call, object_id) {
             let then = pending.then;
             self.appraisal = None;
             self.after_appraisal(call, object_id, then);
@@ -712,11 +712,4 @@ fn row_color(row: &TinkerListRow) -> u32 {
         Some(false) => TINKER_FAILURE_COLOR,
         None => TINKER_ROW_COLOR,
     }
-}
-
-/// An appraisal of the object has arrived.
-fn has_appraisal_data(call: &mut UbCall<'_>, object_id: u32) -> bool {
-    call.host
-        .object(object_id)
-        .is_some_and(|known| known.has_appraisal_data)
 }

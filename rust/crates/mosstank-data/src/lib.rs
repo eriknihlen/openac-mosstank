@@ -14,6 +14,7 @@
 pub mod attack_spells;
 pub mod damage;
 pub mod experience;
+pub mod item_names;
 pub mod item_spells;
 pub mod material;
 #[rustfmt::skip]

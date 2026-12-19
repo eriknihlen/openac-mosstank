@@ -18,8 +18,6 @@
 //! [`DungeonMapSettingsSource`]: the plugin answers them with the SDK's
 //! canvas and painter and the settings catalogue.
 
-use std::collections::HashMap;
-
 use ac_plugin_abi::navigation::NavigationSnapshot;
 use ac_plugin_abi::ui::{Color, PointerEvent};
 
@@ -28,6 +26,7 @@ use crate::canvas::{
     POINTER_WHEEL,
 };
 pub use crate::canvas::{MapCanvasSpec, MapImage, MapPainter, MapUi};
+use crate::image_cache::ImageCache;
 use ac_plugin_abi::world::Floorplan;
 use mosstank_meta::host::LogLevel;
 
@@ -239,8 +238,7 @@ pub struct DungeonMapController {
     camera: DungeonMapCamera,
     tracker: DungeonObjectTracker,
     visited: DungeonVisitedCells,
-    icons: HashMap<u32, MapImage>,
-    icon_order: Vec<u32>,
+    icons: ImageCache,
     canvas: Option<u32>,
     canvas_visible: bool,
     settings: DungeonMapSettings,
@@ -273,8 +271,7 @@ impl DungeonMapController {
             camera,
             tracker: DungeonObjectTracker::new(),
             visited: DungeonVisitedCells::new(),
-            icons: HashMap::new(),
-            icon_order: Vec::new(),
+            icons: ImageCache::default(),
             canvas: None,
             canvas_visible: false,
             applied_map_zoom: settings.map_zoom,
@@ -703,12 +700,7 @@ impl DungeonMapController {
     }
 
     fn release_icons(&mut self, ui: &mut dyn MapUi) {
-        for id in self.icon_order.drain(..) {
-            if let Some(icon) = self.icons.remove(&id) {
-                ui.release_image(icon);
-            }
-        }
-        self.icons.clear();
+        self.icons.release_all(ui);
     }
 
     fn shade_signature(&self) -> ShadeSignature {
@@ -1004,16 +996,8 @@ impl DungeonMapController {
     }
 
     fn icon(&mut self, ui: &mut dyn MapUi, object_id: u32) -> MapImage {
-        if let Some(held) = self.icons.get(&object_id)
-            && held.is_valid()
-        {
-            return *held;
-        }
-        let icon = ui.object_icon(object_id);
-        if icon.is_valid() && self.icons.insert(object_id, icon).is_none() {
-            self.icon_order.push(object_id);
-        }
-        icon
+        self.icons
+            .get_or_ask(object_id, || ui.object_icon(object_id))
     }
 }
 

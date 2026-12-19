@@ -26,6 +26,7 @@ pub mod font;
 pub mod help;
 pub mod host;
 pub mod hud;
+pub mod image_cache;
 pub mod landscape;
 pub mod live;
 pub mod main_page;

@@ -1049,7 +1049,7 @@ fn register_dictionaries(registry: &mut FunctionRegistry) {
             let dictionary = ExpressionDictionary::new(context.state.changes());
             for pair in args.chunks(2) {
                 let key = pair[0].as_str("dictcreate key")?;
-                if !dictionary.with_items(|items| items.try_add(key, pair[1].clone())) {
+                if !dictionary.with_items(|items| items.try_add(key.to_owned(), pair[1].clone())) {
                     return Err(ExpressionError::evaluation(format!(
                         "dictcreate received duplicate key '{key}'"
                     ))
@@ -1085,7 +1085,7 @@ fn register_dictionaries(registry: &mut FunctionRegistry) {
             guard_no_cycle(&args[0], &args[2], "dictadditem")?;
             let replaced = dictionary.with_items(|items| {
                 let replaced = items.contains_key(key);
-                items.insert(key, args[2].clone());
+                items.set(key, args[2].clone());
                 replaced
             });
             dictionary.mark_changed();
@@ -1114,7 +1114,7 @@ fn register_dictionaries(registry: &mut FunctionRegistry) {
         |_, args| {
             let dictionary = args[0].as_dictionary("dictremovekey")?;
             let key = args[1].as_str("dictremovekey key")?;
-            let removed = dictionary.with_items(|items| items.remove(key));
+            let removed = dictionary.with_items(|items| items.remove(key).is_some());
             if removed {
                 dictionary.mark_changed();
             }
@@ -1183,7 +1183,7 @@ fn register_dictionaries(registry: &mut FunctionRegistry) {
             // dictionary sees no removal and is not changed.
             let dictionary = args[0].as_dictionary("dictclear")?;
             if !dictionary.is_empty() {
-                dictionary.with_items(crate::dictionary::DotNetDictionary::clear);
+                dictionary.with_items(mosstank_dotnet::collections::OrdinalStringMap::clear);
                 dictionary.mark_changed();
             }
             Ok(args[0].clone())
@@ -1198,7 +1198,7 @@ fn register_dictionaries(registry: &mut FunctionRegistry) {
         |context, args| {
             let result = ExpressionDictionary::new(context.state.changes());
             for (key, value) in args[0].as_dictionary("dictcopy")?.entries() {
-                result.with_items(|items| items.insert(&key, value));
+                result.with_items(|items| items.set(&key, value));
             }
             Ok(ExpressionValue::Dictionary(result))
         },

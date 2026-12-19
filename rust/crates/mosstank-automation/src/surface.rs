@@ -511,6 +511,13 @@ pub trait Automation {
     fn log_warn(&mut self, text: &str);
 }
 
+/// The client's appraisal stamp of an object (0 when it has none).
+pub fn assessment_version(automation: &mut dyn Automation, object_id: u32) -> i32 {
+    automation
+        .object(object_id)
+        .map_or(0, |object| object.last_id_time)
+}
+
 /// Whether the client has finished identifying an object
 /// (`ConfiguredSupplyReadiness.IsAssessed`): a zero property means "none"
 /// only after that; without an object table nothing is.

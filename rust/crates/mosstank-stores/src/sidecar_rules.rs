@@ -35,22 +35,7 @@ fn line(out: &mut String, depth: usize) {
 
 /// `value` in decimal, as the writer writes a number.
 fn push_int(out: &mut String, value: i32) {
-    let value = i64::from(value);
-    if value < 0 {
-        out.push('-');
-    }
-    let mut digits = [0u8; 20];
-    let mut rest = value.unsigned_abs();
-    let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + u8::try_from(rest % 10).unwrap_or(0);
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    out.push_str(std::str::from_utf8(&digits[start..]).unwrap_or_default());
+    mosstank_dotnet::push_integer(out, i64::from(value));
 }
 
 /// [`plain`] for every byte.

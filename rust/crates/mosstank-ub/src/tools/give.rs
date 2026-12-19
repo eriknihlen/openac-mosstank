@@ -18,6 +18,7 @@ use openac_plugin_compat::number::{self, NumberStyles};
 use openac_plugin_compat::regex::{DotNetRegex, RegexOptions};
 
 use crate::chat::{self, tools};
+use crate::commands::lines::is_stop_word;
 use crate::commands::{
     GiveNameMatch, LoadedRules, UbCall, split_at_first, split_head, strip_extension,
 };
@@ -90,9 +91,6 @@ enum Excuse {
     /// It is busy with something else.
     Busy,
 }
-
-/// The words that call a run off.
-const STOP_WORDS: [&str; 4] = ["stop", "cancel", "quit", "abort"];
 
 /// The row that turns the end line into a think.
 const THINK_SETTING: &str = "ItemGiver.Think";
@@ -1282,12 +1280,6 @@ impl ProfileGiveController {
 /// An error from the UB page's item giver row.
 fn page_error(call: &mut UbCall<'_>, text: &str) {
     call.write_ub_error(&format!("ItemGiver: {text}"));
-}
-
-fn is_stop_word(text: &str) -> bool {
-    STOP_WORDS
-        .iter()
-        .any(|word| ordinal::equals_ignore_case(text, word))
 }
 
 /// `{value:format}` in the invariant culture.

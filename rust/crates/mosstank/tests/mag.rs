@@ -740,7 +740,7 @@ fn the_set_characters_and_ratings_tabs_narrow_the_rows_and_reset_one_tab() {
     assert_eq!(sets[..2], ["Any set", "Soldier's Set"]);
     assert_eq!(
         sets.len(),
-        1 + mosstank_mag::item_info::names::ATTRIBUTE_SET_INFO.len()
+        1 + mosstank_mag::item_info::names::ATTRIBUTE_SETS.len()
     );
     let counts = world.ui_list(&mut plugin, "MagFilterSetCounts");
     assert_eq!(counts[..3], ["", "2", "0"]);

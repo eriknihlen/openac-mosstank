@@ -345,7 +345,10 @@ impl ItemManaRechargeController {
         self.observe_refill_announcement(turn.automation);
         for item in turn.automation.owned_items_shared().iter() {
             if item.effects & 1 == 0 && self.used_charges.contains_key(&item.object_id) {
-                let version = assessment_version(turn.automation, item.object_id);
+                let version = mosstank_automation::surface::assessment_version(
+                    turn.automation,
+                    item.object_id,
+                );
                 if let Some(used) = self.used_charges.get_mut(&item.object_id) {
                     used.observed_empty = true;
                     used.assessment_version = version;
@@ -417,7 +420,10 @@ impl ItemManaRechargeController {
             "Waiting for player identity".clone_into(&mut self.status);
             return false;
         }
-        let source_version = assessment_version(turn.automation, next.charge_object_id);
+        let source_version = mosstank_automation::surface::assessment_version(
+            turn.automation,
+            next.charge_object_id,
+        );
         let result = turn.automation.apply_item(next.charge_object_id, recipient);
         let line = format!(
             "Worn mana refill request: source={} (0x{:08X}), recipient=player (0x{:08X}), thresholdItem={} (0x{:08X}), threshold={}%, mana={}/{}, result={:?}",
@@ -509,7 +515,7 @@ impl ItemManaRechargeController {
                 self.worn_appraisal_overtaken.remove(&object_id);
                 continue;
             }
-            let current = assessment_version(automation, object_id);
+            let current = mosstank_automation::surface::assessment_version(automation, object_id);
             if current != 0 && current != version {
                 if self.worn_appraisal_overtaken.remove(&object_id) {
                     // The answer to a question a refill overtook says
@@ -551,11 +557,12 @@ impl ItemManaRechargeController {
             if !is_worn_target(item) {
                 continue;
             }
-            let is_due = assessment_version(automation, item.object_id) == 0
-                || self
-                    .worn_appraised_until
-                    .get(&item.object_id)
-                    .is_none_or(|&until| until <= self.worn_clock);
+            let is_due =
+                mosstank_automation::surface::assessment_version(automation, item.object_id) == 0
+                    || self
+                        .worn_appraised_until
+                        .get(&item.object_id)
+                        .is_none_or(|&until| until <= self.worn_clock);
             if is_due {
                 due.push(item.object_id);
             }
@@ -573,7 +580,7 @@ impl ItemManaRechargeController {
         if !automation.identify(next).accepted() {
             return;
         }
-        let version = assessment_version(automation, next);
+        let version = mosstank_automation::surface::assessment_version(automation, next);
         self.worn_appraisal_asked
             .push((next, version, self.worn_clock));
         self.last_worn_appraisal_asked = next;
@@ -657,7 +664,7 @@ impl ItemManaRechargeController {
             completion.target_id,
             pending.target_name,
             pending.target_object_id,
-            if success { "True" } else { "False" },
+            mosstank_dotnet::bool_text(success),
             completion.weenie_error
         ));
         if success {
@@ -689,13 +696,6 @@ fn is_still_worn(owned: &[InventoryItem], object_id: u32) -> bool {
         .is_some_and(is_worn_target)
 }
 
-/// The client's appraisal stamp of an object (0 when it has none).
-fn assessment_version(automation: &mut dyn Automation, object_id: u32) -> i32 {
-    automation
-        .object(object_id)
-        .map_or(0, |object| object.last_id_time)
-}
-
 fn int_property(properties: &ac_plugin_abi::world::ItemProperties, key: u32) -> Option<i32> {
     properties
         .ints
@@ -725,7 +725,7 @@ impl ManaPlanHooks for Hooks<'_> {
         else {
             return false;
         };
-        let version = assessment_version(self.automation, object_id);
+        let version = mosstank_automation::surface::assessment_version(self.automation, object_id);
         if version == 0
             || version == used.assessment_version
             || (!used.observed_empty && current_mana == used.current_mana)

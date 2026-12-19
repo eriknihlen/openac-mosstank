@@ -7,6 +7,7 @@
 use ac_plugin_abi::items::InventoryItem;
 use mosstank_dotnet::collections::{DotNetDictionary, Ordinal};
 use mosstank_dotnet::text::casing;
+use mosstank_dotnet::trim;
 use mosstank_stores::stj::{self, Object};
 use openac_plugin_compat::json::{self, JsonValue, system_text_json};
 use sha2::{Digest, Sha256};
@@ -304,10 +305,6 @@ impl ManaDonorJournal {
         self.failed = true;
         store.error(&format!("{message} {error}"));
     }
-}
-
-fn trim(text: &str) -> &str {
-    text.trim_matches(casing::is_white_space)
 }
 
 /// The file as `JsonSerializer.Serialize(Entry[])` writes it: compact,

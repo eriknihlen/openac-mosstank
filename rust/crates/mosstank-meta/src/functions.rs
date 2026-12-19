@@ -20,7 +20,6 @@ use mosstank_expr::{
 use crate::held_motions::{self, HeldMotion};
 use crate::host::{Character, SpellExtras};
 use crate::login_roster;
-use crate::materials;
 use crate::runtime::Call;
 use crate::services::PeerNeed;
 use crate::view_manager::MetaViewLabelResult;
@@ -605,7 +604,7 @@ fn new_dictionary(
     let dictionary = ExpressionDictionary::new(context.state.changes());
     dictionary.with_items(|items| {
         for (key, value) in entries {
-            items.insert(key, value);
+            items.set(key, value);
         }
     });
     ExpressionValue::Dictionary(dictionary)
@@ -823,7 +822,7 @@ impl Call<'_> {
         match self
             .host
             .int_property(object.object_id, MATERIAL_TYPE_PROPERTY)
-            .and_then(materials::material_name)
+            .and_then(mosstank_data::material::material_name)
         {
             Some(prefix) if ordinal::index_of(&object.name, prefix).is_none() => {
                 format!("{prefix} {}", object.name.trim())

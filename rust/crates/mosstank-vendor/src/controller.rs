@@ -21,6 +21,7 @@ use ac_plugin_abi::world::{ItemProperties, ObjectClass};
 use mosstank_automation::locks::{ActionLockKind, SharedActionLocks};
 use mosstank_automation::{Automation, refusal_reason};
 use mosstank_dotnet::text::{casing, ordinal};
+use mosstank_dotnet::trim;
 use mosstank_formats::utl::{self, LootAction, LootRule};
 use mosstank_loot::rules::{self, LootDecision};
 use mosstank_stores::storage::StorageError;
@@ -249,10 +250,6 @@ impl Default for VendorTradeController {
 
 fn empty_properties() -> ItemProperties {
     ItemProperties::default()
-}
-
-fn trim(text: &str) -> &str {
-    text.trim_matches(casing::is_white_space)
 }
 
 fn n0(value: i64) -> String {

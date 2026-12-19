@@ -35,8 +35,6 @@
 //! The selected tag narrows the network's characters; a fellow is shown
 //! whatever its client's labels.
 
-use std::collections::HashMap;
-
 use ac_plugin_abi::ui::{Color, PointerEvent};
 use ac_plugin_abi::world::{METRES_PER_MAP_UNIT, Position};
 use mosstank_dotnet::text::ordinal;
@@ -44,12 +42,15 @@ use openac_plugin_compat::number;
 
 use mosstank_settings::ub::UbSettingValue;
 
+use crate::canvas::rgba;
+use crate::canvas::whole_pixels;
 use crate::canvas::{
     BUTTON_LEFT, MODIFIER_SHIFT, MapCanvasSpec, MapImage, MapPainter, MapUi, POINTER_CANCELLED,
     POINTER_DOWN, POINTER_UP,
 };
 use crate::catalog::UbCatalog;
 use crate::host::UbHost;
+use crate::image_cache::ImageCache;
 use mosstank_automation::team;
 
 /// The canvas's id.
@@ -89,10 +90,6 @@ const WINDOW_X: &str = "NetworkUI.WindowPositionX";
 const WINDOW_Y: &str = "NetworkUI.WindowPositionY";
 
 const ALL_TAG: &str = "All";
-
-const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
-    Color { r, g, b, a }
-}
 
 const HEALTH_BACK: Color = rgba(60, 0, 0, 180);
 const HEALTH_FILL: Color = rgba(255, 0, 0, 180);
@@ -255,8 +252,7 @@ pub struct NetworkHudRow {
 /// The readout.
 #[derive(Debug)]
 pub struct NetworkHudController {
-    icons: HashMap<u32, MapImage>,
-    icon_order: Vec<u32>,
+    icons: ImageCache,
     canvas: Option<u32>,
     canvas_visible: bool,
     settings: NetworkHudSettings,
@@ -276,8 +272,7 @@ impl NetworkHudController {
     #[must_use]
     pub fn new(settings: &dyn NetworkHudSettingsSource) -> Self {
         Self {
-            icons: HashMap::new(),
-            icon_order: Vec::new(),
+            icons: ImageCache::default(),
             canvas: None,
             canvas_visible: false,
             settings: settings.read(),
@@ -429,12 +424,7 @@ impl NetworkHudController {
     /// plugin's images only when it unloads) and asked for again on the next
     /// paint.
     pub fn reset(&mut self, ui: &mut dyn MapUi) {
-        for id in self.icon_order.drain(..) {
-            if let Some(icon) = self.icons.remove(&id) {
-                ui.release_image(icon);
-            }
-        }
-        self.icons.clear();
+        self.icons.release_all(ui);
         self.rows.clear();
         self.grab = None;
         self.dirty = true;
@@ -448,12 +438,7 @@ impl NetworkHudController {
 
     /// Lets go of the icons and the canvas.
     pub fn dispose(&mut self, ui: &mut dyn MapUi) {
-        for id in self.icon_order.drain(..) {
-            if let Some(icon) = self.icons.remove(&id) {
-                ui.release_image(icon);
-            }
-        }
-        self.icons.clear();
+        self.icons.release_all(ui);
         if let Some(canvas) = self.canvas.take() {
             ui.remove_canvas(canvas);
         }
@@ -649,16 +634,8 @@ impl NetworkHudController {
     }
 
     fn icon(&mut self, ui: &mut dyn MapUi, object_id: u32) -> MapImage {
-        if let Some(held) = self.icons.get(&object_id)
-            && held.is_valid()
-        {
-            return *held;
-        }
-        let icon = ui.object_icon(object_id);
-        if icon.is_valid() && self.icons.insert(object_id, icon).is_none() {
-            self.icon_order.push(object_id);
-        }
-        icon
+        self.icons
+            .get_or_ask(object_id, || ui.object_icon(object_id))
     }
 
     /// Paints every row: bars, edge, name and percentages, arrow, distance,
@@ -882,14 +859,6 @@ pub fn format_number(value: f64) -> String {
 /// reproduces.
 fn n(value: f64, format: &str) -> String {
     number::format_f64(value, format).expect("a number format the kit reproduces")
-}
-
-/// A drag's distance as whole pixels, the way a window position is kept.
-#[allow(clippy::cast_possible_truncation)]
-fn whole_pixels(value: f64) -> i32 {
-    value
-        .round()
-        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 fn fraction(current: u32, max: u32) -> f64 {

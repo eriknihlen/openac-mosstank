@@ -491,7 +491,7 @@ impl EquipProfileController {
         self.since_identify_request += step;
         if self.awaiting_identify != 0 {
             self.awaiting_identify_seconds += step;
-            if has_appraisal_data(call, self.awaiting_identify) {
+            if super::has_appraisal_data(call, self.awaiting_identify) {
                 self.awaiting_identify = 0;
                 self.awaiting_identify_seconds = 0.0;
                 self.since_progress = 0.0;
@@ -521,7 +521,7 @@ impl EquipProfileController {
             let remaining = candidates
                 .iter()
                 .filter(|item| {
-                    !has_appraisal_data(call, item.object_id)
+                    !super::has_appraisal_data(call, item.object_id)
                         && self.attempts(item.object_id) < MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM
                         && self.needs_identify(call, item)
                 })
@@ -549,7 +549,7 @@ impl EquipProfileController {
         self.candidates
             .iter()
             .find(|item| {
-                !has_appraisal_data(call, item.object_id)
+                !super::has_appraisal_data(call, item.object_id)
                     && self.attempts(item.object_id) < MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM
                     && self.needs_identify(call, item)
             })
@@ -978,12 +978,6 @@ fn find_owned(call: &mut UbCall<'_>, object_id: u32) -> Option<InventoryItem> {
 
 fn is_equipped(call: &mut UbCall<'_>, object_id: u32) -> bool {
     find_owned(call, object_id).is_some_and(|item| item.equipped_location != 0)
-}
-
-fn has_appraisal_data(call: &mut UbCall<'_>, object_id: u32) -> bool {
-    call.host
-        .object(object_id)
-        .is_some_and(|known| known.has_appraisal_data)
 }
 
 fn properties_of(call: &mut UbCall<'_>, object_id: u32) -> ItemProperties {

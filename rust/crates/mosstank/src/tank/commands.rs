@@ -123,11 +123,11 @@ pub(crate) fn execute_vtank(cx: &mut TankCx<'_>, input: &str) {
         "setattackbar" => set_attack_bar(cx, &arguments),
         "reverseroute" => {
             cx.core.navigation.toggle_reverse();
-            let reversing = pascal(cx.core.navigation.reversing());
+            let reversing = mosstank_dotnet::bool_text(cx.core.navigation.reversing());
             Core::write_vtank(cx.client, &format!("Setting nav backwards to: {reversing}"));
         }
         "reverseroutequery" => {
-            let reversing = pascal(cx.core.navigation.reversing());
+            let reversing = mosstank_dotnet::bool_text(cx.core.navigation.reversing());
             Core::write_vtank(cx.client, &format!("Nav backwards is: {reversing}"));
         }
         "deletemonster" => delete_selected_monster(cx.client),
@@ -164,9 +164,9 @@ pub(crate) fn execute_vtank(cx: &mut TankCx<'_>, input: &str) {
             let automation = cx.client.rules();
             let line = format!(
                 "Action busy: magic={}, items={}, equipment={}",
-                pascal(automation.is_casting()),
-                pascal(automation.items_busy()),
-                pascal(automation.equipment_busy())
+                mosstank_dotnet::bool_text(automation.is_casting()),
+                mosstank_dotnet::bool_text(automation.items_busy()),
+                mosstank_dotnet::bool_text(automation.equipment_busy())
             );
             Core::write_vtank(cx.client, &line);
         }
@@ -272,11 +272,6 @@ impl Core {
             self.set_macro_running(client, false);
         }
     }
-}
-
-/// .NET's `bool.ToString()`.
-fn pascal(value: bool) -> &'static str {
-    if value { "True" } else { "False" }
 }
 
 /// `HandleVtankHelpCommand`.

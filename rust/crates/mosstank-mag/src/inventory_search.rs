@@ -1400,7 +1400,7 @@ impl InventorySearch {
         }
         // Every set of the set table, at 0 when nobody searched holds it,
         // and any other set held.
-        for (id, _) in names::ATTRIBUTE_SET_INFO {
+        for (id, _) in names::ATTRIBUTE_SETS {
             sets.entry(*id).or_default();
         }
         let mut set_counts: Vec<SetCount> = sets

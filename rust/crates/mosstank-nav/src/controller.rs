@@ -801,7 +801,7 @@ impl NavigationController {
         self.kept_chat = None;
         self.voice.status = format!(
             "Nav backwards is {}.",
-            if self.reverse { "True" } else { "False" }
+            mosstank_dotnet::bool_text(self.reverse)
         );
     }
 

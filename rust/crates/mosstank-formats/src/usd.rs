@@ -88,7 +88,7 @@ impl VtankCell {
     /// A `b` cell.
     #[must_use]
     pub fn bool(value: bool) -> Self {
-        Self::scalar("b", if value { "True" } else { "False" }.to_owned())
+        Self::scalar("b", mosstank_dotnet::bool_text(value).to_owned())
     }
 
     /// A `TABLE` cell.

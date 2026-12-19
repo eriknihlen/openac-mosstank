@@ -140,17 +140,6 @@ pub fn vital_name(vital: VitalKind) -> &'static str {
     }
 }
 
-/// The vital a handler row's number names (1 health, 2 stamina, 3 mana).
-#[must_use]
-pub fn to_vital_kind(vital: i32) -> Option<VitalKind> {
-    match vital {
-        1 => Some(VitalKind::Health),
-        2 => Some(VitalKind::Stamina),
-        3 => Some(VitalKind::Mana),
-        _ => None,
-    }
-}
-
 /// A handler row's number for a vital.
 #[must_use]
 pub fn from_vital_kind(vital: VitalKind) -> i32 {
@@ -166,7 +155,7 @@ fn vitals_of(automation: &mut dyn Automation) -> Vitals {
 }
 
 fn true_false(value: bool) -> &'static str {
-    if value { "True" } else { "False" }
+    mosstank_dotnet::bool_text(value)
 }
 
 /// The ways to try for a vital, in order, and the first that has something

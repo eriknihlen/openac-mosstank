@@ -7,11 +7,7 @@
 
 use ac_plugin_abi::ui::Color;
 
-use crate::canvas::MapPainter;
-
-const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
-    Color { r, g, b, a }
-}
+use crate::canvas::{MapPainter, rgba};
 
 /// Words: names, a tooltip, an empty list's line.
 pub const TEXT: Color = rgba(255, 255, 255, 255);

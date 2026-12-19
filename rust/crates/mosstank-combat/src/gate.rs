@@ -320,13 +320,13 @@ impl CombatModeGate {
                     "Macro busy: count={}, inventory={}, appraisal=0x{:08X}, source=0x{:08X}, \
                      target=0x{:08X}, awaitingUse={}, equipment={}, magic={}",
                     busy.busy_count,
-                    pascal(busy.pending_inventory),
+                    mosstank_dotnet::bool_text(busy.pending_inventory),
                     busy.awaiting_appraisal,
                     busy.use_source,
                     busy.use_target,
-                    pascal(busy.awaiting_use_completion),
-                    pascal(equipment_busy),
-                    pascal(casting),
+                    mosstank_dotnet::bool_text(busy.awaiting_use_completion),
+                    mosstank_dotnet::bool_text(equipment_busy),
+                    mosstank_dotnet::bool_text(casting),
                 ));
             }
             return false;
@@ -721,11 +721,6 @@ impl CombatModeGate {
         }
         self.stop_requests.push(NO_WAND_NOTICE.to_owned());
     }
-}
-
-/// .NET's `bool.ToString()`.
-fn pascal(value: bool) -> &'static str {
-    if value { "True" } else { "False" }
 }
 
 fn kind_for(item: &EquipmentItem) -> WeaponKind {

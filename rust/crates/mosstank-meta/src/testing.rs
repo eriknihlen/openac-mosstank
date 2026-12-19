@@ -784,3 +784,385 @@ impl MetaHost for FakeHost {
         &mut self.storage
     }
 }
+
+/// The [`MetaHost`] calls a fake built around a [`FakeHost`] passes on to it
+/// as they are: the field it is kept in, then the calls by name. What the
+/// fake answers or counts itself it writes out beside this.
+///
+/// [`MetaHost`]: crate::host::MetaHost
+#[macro_export]
+macro_rules! delegate_meta_host {
+    ($field:ident: $($call:ident),* $(,)?) => {
+        $($crate::delegate_meta_call!($field, $call);)*
+    };
+}
+
+/// One call of [`delegate_meta_host!`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! delegate_meta_call {
+    ($field:ident, log) => {
+        fn log(&mut self, level: ac_plugin_abi::LogLevel, message: &str) {
+            self.$field.log(level, message)
+        }
+    };
+    ($field:ident, chat_post) => {
+        fn chat_post(&mut self, text: &str, log_text_type: u32) {
+            self.$field.chat_post(text, log_text_type)
+        }
+    };
+    ($field:ident, chat_submit) => {
+        fn chat_submit(&mut self, line: &str) -> bool {
+            self.$field.chat_submit(line)
+        }
+    };
+    ($field:ident, chat_compose) => {
+        fn chat_compose(&mut self, text: &str) -> bool {
+            self.$field.chat_compose(text)
+        }
+    };
+    ($field:ident, chat_captured) => {
+        fn chat_captured(&mut self, after_sequence: u64) -> Vec<ac_plugin_abi::ChatLine> {
+            self.$field.chat_captured(after_sequence)
+        }
+    };
+    ($field:ident, chat_add_filter) => {
+        fn chat_add_filter(&mut self) -> u32 {
+            self.$field.chat_add_filter()
+        }
+    };
+    ($field:ident, chat_remove_filter) => {
+        fn chat_remove_filter(&mut self, handle: u32) -> bool {
+            self.$field.chat_remove_filter(handle)
+        }
+    };
+    ($field:ident, ub_display) => {
+        fn ub_display(&mut self, kind: $crate::host::UbLineKind) -> $crate::host::UbDisplay {
+            self.$field.ub_display(kind)
+        }
+    };
+    ($field:ident, character) => {
+        fn character(&mut self) -> Option<ac_plugin_abi::CharacterInfo> {
+            self.$field.character()
+        }
+    };
+    ($field:ident, skill) => {
+        fn skill(&mut self, skill_id: u32) -> Option<ac_plugin_abi::character::Skill> {
+            self.$field.skill(skill_id)
+        }
+    };
+    ($field:ident, attributes) => {
+        fn attributes(&mut self) -> Vec<ac_plugin_abi::character::Attribute> {
+            self.$field.attributes()
+        }
+    };
+    ($field:ident, enchantments) => {
+        fn enchantments(&mut self) -> Vec<ac_plugin_abi::character::ActiveEnchantment> {
+            self.$field.enchantments()
+        }
+    };
+    ($field:ident, objects) => {
+        fn objects(&mut self) -> Vec<ac_plugin_abi::world::WorldObject> {
+            self.$field.objects()
+        }
+    };
+    ($field:ident, object) => {
+        fn object(&mut self, object_id: u32) -> Option<ac_plugin_abi::world::WorldObject> {
+            self.$field.object(object_id)
+        }
+    };
+    ($field:ident, properties) => {
+        fn properties(&mut self, object_id: u32) -> Option<ac_plugin_abi::world::ItemProperties> {
+            self.$field.properties(object_id)
+        }
+    };
+    ($field:ident, int_property) => {
+        fn int_property(&mut self, object_id: u32, property: u32) -> Option<i32> {
+            self.$field.int_property(object_id, property)
+        }
+    };
+    ($field:ident, open_container) => {
+        fn open_container(&mut self) -> u32 {
+            self.$field.open_container()
+        }
+    };
+    ($field:ident, world_time) => {
+        fn world_time(&mut self) -> ac_plugin_abi::world::WorldTime {
+            self.$field.world_time()
+        }
+    };
+    ($field:ident, navigation) => {
+        fn navigation(&mut self) -> ac_plugin_abi::navigation::NavigationSnapshot {
+            self.$field.navigation()
+        }
+    };
+    ($field:ident, set_movement_intent) => {
+        fn set_movement_intent(
+            &mut self,
+            intent: ac_plugin_abi::navigation::MovementIntent,
+        ) -> ac_plugin_abi::navigation::NavigationStatus {
+            self.$field.set_movement_intent(intent)
+        }
+    };
+    ($field:ident, clear_movement_intent) => {
+        fn clear_movement_intent(&mut self) -> ac_plugin_abi::navigation::NavigationStatus {
+            self.$field.clear_movement_intent()
+        }
+    };
+    ($field:ident, selection) => {
+        fn selection(&mut self) -> ac_plugin_abi::social::SelectionState {
+            self.$field.selection()
+        }
+    };
+    ($field:ident, select) => {
+        fn select(&mut self, object_id: u32) -> bool {
+            self.$field.select(object_id)
+        }
+    };
+    ($field:ident, item_state) => {
+        fn item_state(&mut self) -> ac_plugin_abi::items::ItemState {
+            self.$field.item_state()
+        }
+    };
+    ($field:ident, use_item) => {
+        fn use_item(&mut self, object_id: u32) -> ac_plugin_abi::items::ItemResult {
+            self.$field.use_item(object_id)
+        }
+    };
+    ($field:ident, apply_item) => {
+        fn apply_item(
+            &mut self,
+            object_id: u32,
+            target_id: u32,
+        ) -> ac_plugin_abi::items::ItemResult {
+            self.$field.apply_item(object_id, target_id)
+        }
+    };
+    ($field:ident, give_item) => {
+        fn give_item(
+            &mut self,
+            object_id: u32,
+            target_id: u32,
+            amount: u32,
+        ) -> ac_plugin_abi::items::ItemResult {
+            self.$field.give_item(object_id, target_id, amount)
+        }
+    };
+    ($field:ident, drop_item) => {
+        fn drop_item(&mut self, object_id: u32, amount: u32) -> ac_plugin_abi::items::ItemResult {
+            self.$field.drop_item(object_id, amount)
+        }
+    };
+    ($field:ident, move_item) => {
+        fn move_item(
+            &mut self,
+            object_id: u32,
+            container_id: u32,
+            amount: u32,
+            placement: i32,
+            join_stack: bool,
+        ) -> ac_plugin_abi::items::ItemResult {
+            self.$field
+                .move_item(object_id, container_id, amount, placement, join_stack)
+        }
+    };
+    ($field:ident, salvage) => {
+        fn salvage(
+            &mut self,
+            tool_id: u32,
+            item_ids: Vec<u32>,
+        ) -> ac_plugin_abi::items::ItemResult {
+            self.$field.salvage(tool_id, item_ids)
+        }
+    };
+    ($field:ident, corpses) => {
+        fn corpses(&mut self, maximum_metres: f32) -> Vec<ac_plugin_abi::items::LootContainer> {
+            self.$field.corpses(maximum_metres)
+        }
+    };
+    ($field:ident, owned_equipment) => {
+        fn owned_equipment(&mut self) -> Vec<ac_plugin_abi::items::EquipmentItem> {
+            self.$field.owned_equipment()
+        }
+    };
+    ($field:ident, equip) => {
+        fn equip(
+            &mut self,
+            object_id: u32,
+            location: u32,
+        ) -> ac_plugin_abi::items::EquipmentResult {
+            self.$field.equip(object_id, location)
+        }
+    };
+    ($field:ident, equipment_busy) => {
+        fn equipment_busy(&mut self) -> bool {
+            self.$field.equipment_busy()
+        }
+    };
+    ($field:ident, known_spells) => {
+        fn known_spells(
+            &mut self,
+            list: ac_plugin_abi::magic::SpellList,
+        ) -> Vec<ac_plugin_abi::magic::SpellInfo> {
+            self.$field.known_spells(list)
+        }
+    };
+    ($field:ident, is_spell_known) => {
+        fn is_spell_known(&mut self, spell_id: u32) -> bool {
+            self.$field.is_spell_known(spell_id)
+        }
+    };
+    ($field:ident, spell_component) => {
+        fn spell_component(
+            &mut self,
+            component_id: u32,
+        ) -> Option<ac_plugin_abi::magic::ComponentInfo> {
+            self.$field.spell_component(component_id)
+        }
+    };
+    ($field:ident, cooldown_remaining) => {
+        fn cooldown_remaining(&mut self, cooldown_id: u32) -> f64 {
+            self.$field.cooldown_remaining(cooldown_id)
+        }
+    };
+    ($field:ident, is_casting) => {
+        fn is_casting(&mut self) -> bool {
+            self.$field.is_casting()
+        }
+    };
+    ($field:ident, has_components) => {
+        fn has_components(&mut self, spell_id: u32) -> bool {
+            self.$field.has_components(spell_id)
+        }
+    };
+    ($field:ident, cast) => {
+        fn cast(&mut self, spell_id: u32, target_id: u32) -> ac_plugin_abi::magic::CastResult {
+            self.$field.cast(spell_id, target_id)
+        }
+    };
+    ($field:ident, spell_extras) => {
+        fn spell_extras(&mut self, spell_id: u32) -> $crate::host::SpellExtras {
+            self.$field.spell_extras(spell_id)
+        }
+    };
+    ($field:ident, combat) => {
+        fn combat(&mut self) -> ac_plugin_abi::combat::CombatSnapshot {
+            self.$field.combat()
+        }
+    };
+    ($field:ident, hostile_targets) => {
+        fn hostile_targets(
+            &mut self,
+            maximum_metres: f32,
+        ) -> Vec<ac_plugin_abi::combat::CombatTarget> {
+            self.$field.hostile_targets(maximum_metres)
+        }
+    };
+    ($field:ident, enter_combat_mode) => {
+        fn enter_combat_mode(
+            &mut self,
+            mode: ac_plugin_abi::combat::CombatMode,
+        ) -> ac_plugin_abi::combat::CombatResult {
+            self.$field.enter_combat_mode(mode)
+        }
+    };
+    ($field:ident, fellowship) => {
+        fn fellowship(&mut self) -> ac_plugin_abi::social::FellowshipState {
+            self.$field.fellowship()
+        }
+    };
+    ($field:ident, fellowship_roster) => {
+        fn fellowship_roster(&mut self) -> Vec<ac_plugin_abi::social::FellowMember> {
+            self.$field.fellowship_roster()
+        }
+    };
+    ($field:ident, login) => {
+        fn login(&mut self) -> ac_plugin_abi::social::LoginState {
+            self.$field.login()
+        }
+    };
+    ($field:ident, login_set_next) => {
+        fn login_set_next(&mut self, character_id: u32) -> bool {
+            self.$field.login_set_next(character_id)
+        }
+    };
+    ($field:ident, login_clear_next) => {
+        fn login_clear_next(&mut self) -> bool {
+            self.$field.login_clear_next()
+        }
+    };
+    ($field:ident, logout) => {
+        fn logout(&mut self) -> bool {
+            self.$field.logout()
+        }
+    };
+    ($field:ident, peer_clients) => {
+        fn peer_clients(&mut self) -> Vec<ac_plugin_abi::peers::NetworkClient> {
+            self.$field.peer_clients()
+        }
+    };
+    ($field:ident, peer_casts) => {
+        fn peer_casts(&mut self, after_sequence: i64) -> Vec<ac_plugin_abi::peers::PeerCast> {
+            self.$field.peer_casts(after_sequence)
+        }
+    };
+    ($field:ident, has_ui) => {
+        fn has_ui(&mut self) -> bool {
+            self.$field.has_ui()
+        }
+    };
+    ($field:ident, register_panel) => {
+        fn register_panel(
+            &mut self,
+            descriptor: &$crate::host::PanelDescriptor,
+            markup: &str,
+        ) -> Option<u32> {
+            self.$field.register_panel(descriptor, markup)
+        }
+    };
+    ($field:ident, unregister_panel) => {
+        fn unregister_panel(&mut self, handle: u32) {
+            self.$field.unregister_panel(handle)
+        }
+    };
+    ($field:ident, ui_view_exists) => {
+        fn ui_view_exists(&mut self, view: &str) -> bool {
+            self.$field.ui_view_exists(view)
+        }
+    };
+    ($field:ident, ui_view_visible) => {
+        fn ui_view_visible(&mut self, view: &str) -> bool {
+            self.$field.ui_view_visible(view)
+        }
+    };
+    ($field:ident, ui_control_exists) => {
+        fn ui_control_exists(&mut self, view: &str, control: &str) -> bool {
+            self.$field.ui_control_exists(view, control)
+        }
+    };
+    ($field:ident, ui_set_control_label) => {
+        fn ui_set_control_label(&mut self, view: &str, control: &str, label: &str) -> bool {
+            self.$field.ui_set_control_label(view, control, label)
+        }
+    };
+    ($field:ident, ui_set_control_visible) => {
+        fn ui_set_control_visible(&mut self, view: &str, control: &str, visible: bool) -> bool {
+            self.$field.ui_set_control_visible(view, control, visible)
+        }
+    };
+    ($field:ident, owned_items) => {
+        fn owned_items(&mut self) -> Vec<ac_plugin_abi::items::InventoryItem> {
+            self.$field.owned_items()
+        }
+    };
+    ($field:ident, spell) => {
+        fn spell(&mut self, spell_id: u32) -> Option<ac_plugin_abi::magic::SpellInfo> {
+            self.$field.spell(spell_id)
+        }
+    };
+    ($field:ident, storage) => {
+        fn storage(&mut self) -> &mut dyn mosstank_stores::storage::PluginStorage {
+            self.$field.storage()
+        }
+    };
+}

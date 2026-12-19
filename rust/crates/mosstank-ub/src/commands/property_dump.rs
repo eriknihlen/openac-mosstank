@@ -101,7 +101,7 @@ pub(super) fn dump_selected_properties(call: &mut UbCall<'_>) {
     section(&mut lines, Kind::Int, &ints, i32::to_string);
 
     section(&mut lines, Kind::Bool, &properties.bools, |value| {
-        if *value { "True" } else { "False" }.to_owned()
+        mosstank_dotnet::bool_text(*value).to_owned()
     });
     section(&mut lines, Kind::Float, &properties.floats, |value| {
         invariant(*value)

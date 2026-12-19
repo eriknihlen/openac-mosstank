@@ -67,42 +67,23 @@ pub(crate) fn loot_action_names() -> Vec<String> {
 fn loot_rule_row(number: usize, rule: &LootRule) -> String {
     let action = loot_action_name(rule.action);
     let mut row = String::with_capacity(32 + action.len() + rule.expression().len());
-    push_integer(&mut row, i64::try_from(number).unwrap_or(i64::MAX));
+    mosstank_dotnet::push_integer(&mut row, i64::try_from(number).unwrap_or(i64::MAX));
     row.push_str(". ");
     row.push_str(action);
     row.push_str("   P");
-    push_integer(&mut row, i64::from(rule.priority));
+    mosstank_dotnet::push_integer(&mut row, i64::from(rule.priority));
     row.push_str("   ");
     if rule.vtank_requirements.is_empty() {
         row.push_str(rule.expression());
     } else {
         row.push_str("[VTClassic: ");
-        push_integer(
+        mosstank_dotnet::push_integer(
             &mut row,
             i64::try_from(rule.vtank_requirements.len()).unwrap_or(i64::MAX),
         );
         row.push_str(" requirements]");
     }
     row
-}
-
-/// `value` in decimal, as `{value}` writes it.
-fn push_integer(out: &mut String, value: i64) {
-    if value < 0 {
-        out.push('-');
-    }
-    let mut digits = [0u8; 20];
-    let mut rest = value.unsigned_abs();
-    let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + u8::try_from(rest % 10).unwrap_or(0);
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    out.push_str(std::str::from_utf8(&digits[start..]).unwrap_or_default());
 }
 
 /// The name a classifier shows by (`FormatClassifier`).
@@ -908,7 +889,7 @@ mod tests {
         );
         for value in [i64::MIN, -1, 0, 9, 10, 99_999, i64::MAX] {
             let mut text = String::new();
-            push_integer(&mut text, value);
+            mosstank_dotnet::push_integer(&mut text, value);
             assert_eq!(text, value.to_string());
         }
     }

@@ -773,10 +773,11 @@ fn the_name_tables_are_complete() {
     // Source: Dictionaries.cs:11-325 (51 skills, 11 masteries, 138 sets,
     // 72 materials, with their gaps)
     use mosstank_mag::item_info::names;
-    assert_eq!(names::SKILL_INFO.len(), 51);
-    assert_eq!(names::MASTERY_INFO.len(), 11);
-    assert_eq!(names::ATTRIBUTE_SET_INFO.len(), 138);
-    assert_eq!(names::MATERIAL_INFO.len(), 72);
+    assert_eq!((0..100).filter_map(names::skill).count(), 51);
+    assert_eq!((0..100).filter_map(names::mastery).count(), 11);
+    assert_eq!((0..200).filter_map(names::attribute_set).count(), 138);
+    assert_eq!(names::attribute_set(138), Some("UNKNOWN_138"));
+    assert_eq!((0..100).filter_map(names::material).count(), 72);
     assert_eq!(names::skill(0x11), None);
     assert_eq!(names::material(72), None);
     assert_eq!(names::attribute_set(23), Some("Hardenend Set"));
