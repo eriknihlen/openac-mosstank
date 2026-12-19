@@ -7,6 +7,7 @@ use ac_plugin_abi::combat::CombatMode;
 use ac_plugin_abi::magic::SpellList;
 use ac_plugin_abi::navigation::NavigationStatus;
 use ac_plugin_abi::world::{ObjectClass, Position, WorldObject};
+use mosstank_data::item_spells::ItemSpells;
 use mosstank_dotnet::compat::regex::{DotNetRegex, RegexOptions};
 use mosstank_dotnet::text::ordinal;
 use mosstank_expr::value::signed_object_id;
@@ -19,7 +20,6 @@ use mosstank_expr::{
 use crate::held_motions::{self, HeldMotion};
 use crate::host::{Character, SpellExtras};
 use crate::login_roster;
-use crate::materials;
 use crate::runtime::Call;
 use crate::services::PeerNeed;
 use crate::view_manager::MetaViewLabelResult;
@@ -604,7 +604,7 @@ fn new_dictionary(
     let dictionary = ExpressionDictionary::new(context.state.changes());
     dictionary.with_items(|items| {
         for (key, value) in entries {
-            items.insert(key, value);
+            items.set(key, value);
         }
     });
     ExpressionValue::Dictionary(dictionary)
@@ -822,7 +822,7 @@ impl Call<'_> {
         match self
             .host
             .int_property(object.object_id, MATERIAL_TYPE_PROPERTY)
-            .and_then(materials::material_name)
+            .and_then(mosstank_data::material::material_name)
         {
             Some(prefix) if ordinal::index_of(&object.name, prefix).is_none() => {
                 format!("{prefix} {}", object.name.trim())
@@ -1554,10 +1554,10 @@ pub(crate) fn call(
         "wobjectgetstringprop" => call.object_property(name, args, PropertyRead2::String),
         "wobjectgetspellids" => call
             .object_read(args, 0, "wobjectgetspellids[WorldObject]")
-            .map(|object| number_list(context, &object.spell_ids)),
+            .map(|object| number_list(context, &item_spells(&object).own)),
         "wobjectgetactivespellids" => call
             .object_read(args, 0, "wobjectgetactivespellids[WorldObject]")
-            .map(|object| number_list(context, &object.active_spell_ids)),
+            .map(|object| number_list(context, &item_spells(&object).active)),
         "wobjectfindall" => {
             let objects = call.set_objects(ObjectSet::All);
             Ok(call.object_list(context, objects))
@@ -2404,4 +2404,9 @@ fn spell_data(
 #[must_use]
 pub fn host_function_names() -> Vec<&'static str> {
     HOST_FUNCTIONS.iter().map(|(name, ..)| *name).collect()
+}
+
+/// An object's spells, its own and the ones active on it.
+fn item_spells(object: &WorldObject) -> ItemSpells {
+    ItemSpells::of_object(&object.spell_ids, &object.active_spell_ids)
 }

@@ -332,6 +332,7 @@ impl TankCx<'_> {
                         // The storage failed: the rest of
                         // `LoadSelectedProfile` does not run.
                         load.steps.pop_front();
+                        load.settings_failed = true;
                         load.steps.retain(|step| {
                             !matches!(step, Step::SelectedLoot | Step::SelectedRoute)
                         });
@@ -672,7 +673,10 @@ impl TankCx<'_> {
             &mut core.settings,
             &mut core.no_buff_item_names,
         );
-        let start = report!(self.client, begun)?;
+        let Some(start) = report!(self.client, begun) else {
+            core.note_settings_storage_failure();
+            return None;
+        };
         Some((start, retained))
     }
 
@@ -687,13 +691,18 @@ impl TankCx<'_> {
             &mut core.no_buff_item_names,
             &mut core.command_log_types,
         );
-        report!(self.client, finished)
+        let finished = report!(self.client, finished);
+        if finished.is_none() {
+            core.note_settings_storage_failure();
+        }
+        finished
     }
 
     /// A staged settings load's end: what follows the load, or the rest of
     /// `LoadSelectedProfile` given up.
     fn end_selected_settings(&mut self, load: &mut StagedLoad, outcome: Option<ProfileLoad>) {
         let Some(outcome) = outcome else {
+            load.settings_failed = true;
             load.steps
                 .retain(|step| !matches!(step, Step::SelectedLoot | Step::SelectedRoute));
             return;
@@ -767,5 +776,18 @@ impl TankCx<'_> {
         self.load_route_profile();
         self.apply_persisted_option_overrides();
         self.reset_profile_consumers();
+    }
+}
+
+impl Core {
+    /// The storage failed a settings load: the Profiles page and the command
+    /// say so instead of "Loaded".
+    fn note_settings_storage_failure(&mut self) {
+        let failed = self
+            .profiles
+            .last_load_name()
+            .unwrap_or_else(|| self.profiles.selected());
+        self.profile_lifecycle_notice =
+            format!("Settings profile {failed} was not loaded: its storage could not be read.");
     }
 }

@@ -1000,7 +1000,7 @@ fn the_sets_are_counted_over_the_characters_searched() {
     };
     // Every set of the set table, the ones held first (the most first),
     // then the others by name, at 0.
-    let table = mosstank_mag::item_info::names::ATTRIBUTE_SET_INFO;
+    let table = mosstank_mag::item_info::names::ATTRIBUTE_SETS;
     let counts = rig.search.set_counts();
     assert_eq!(counts.len(), table.len());
     assert_eq!(

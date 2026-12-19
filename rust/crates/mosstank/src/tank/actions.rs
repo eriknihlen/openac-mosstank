@@ -72,7 +72,7 @@ impl Core {
             let mut turn = super::rules::route_turn!(client, self);
             self.navigation.reset(&mut turn);
         }
-        self.save_route_profile(client);
+        self.save_edited_route(client);
     }
 }
 

@@ -66,6 +66,7 @@ use ac_plugin_abi::LogLevel;
 use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::magic::SpellInfo;
 use ac_plugin_abi::world::{ItemProperties, ObjectChange, ObjectClass};
+use mosstank_data::item_spells::ACTIVE_ON_ITEM;
 use mosstank_dotnet::text::ordinal;
 use mosstank_formats::utl::LootRule;
 use mosstank_loot::od::OdRules;
@@ -134,9 +135,6 @@ pub const FILTER_DELAY_MS: f64 = 400.0;
 
 /// The file name every inventory log ends with.
 const LOG_SUFFIX: &str = ".inventory.json";
-
-/// The appraisal's mark on a spell active on the item.
-const ACTIVE_ON_ITEM: u32 = 0x8000_0000;
 
 /// One equipment set and how many items of the characters searched are
 /// of it.
@@ -1402,7 +1400,7 @@ impl InventorySearch {
         }
         // Every set of the set table, at 0 when nobody searched holds it,
         // and any other set held.
-        for (id, _) in names::ATTRIBUTE_SET_INFO {
+        for (id, _) in names::ATTRIBUTE_SETS {
             sets.entry(*id).or_default();
         }
         let mut set_counts: Vec<SetCount> = sets

@@ -23,13 +23,14 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ac_plugin_abi::items::{InventoryItem, ItemStatus};
+use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::world::ItemProperties;
-use mosstank_dotnet::text::ordinal;
 use mosstank_formats::utl::{LootAction, LootRule};
 use mosstank_loot::requirements;
 
+use super::appraisals::{self, AppraisalRequests, Asked};
 use crate::commands::call::shown_profile_path;
+use crate::commands::lines::is_stop_word;
 use crate::commands::{LoadedRules, UbCall, strip_extension};
 
 /// Public weenie flag of a focus: never packed, and never packed into.
@@ -45,19 +46,12 @@ pub const GIVE_UP_SECONDS: f64 = 10.0;
 /// How long a move's receipt is waited for before the packs are looked at
 /// again without it.
 pub const RECEIPT_WAIT_SECONDS: f64 = 3.0;
-/// One appraisal request every 499 ms, the corpse identifier's cadence.
-const IDENTIFY_REQUEST_INTERVAL_SECONDS: f64 = 0.499;
-/// How long one request waits before it counts as unanswered.
-const IDENTIFY_TIMEOUT_SECONDS: f64 = 10.0;
-/// Failed requests one item gets before it is decided from what the client
-/// already holds.
-const MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM: i32 = 3;
 /// How long the next item to appraise may wait for the shared appraisal
 /// slot while somebody else holds it (the looter, the counter, a question
 /// the client asked itself), counting only time in which the run could
 /// act, before it is packed by what the client already holds: as long as
 /// one request of ours is given to be answered.
-pub const APPRAISAL_SLOT_WAIT_SECONDS: f64 = IDENTIFY_TIMEOUT_SECONDS;
+pub const APPRAISAL_SLOT_WAIT_SECONDS: f64 = appraisals::TIMEOUT_SECONDS;
 /// How many items one look judges against the rules at most. Judging one
 /// is dear in the plugin (a match per rule, a large profile has hundreds),
 /// so a full inventory is judged over a few looks, and after that only
@@ -68,9 +62,6 @@ pub const JUDGEMENTS_PER_LOOK: usize = 10;
 const PATTERNS_PER_LOOK: usize = 4;
 /// The reference tries a rule's first ten packs.
 const MAXIMUM_PACK_CHOICES: usize = 10;
-
-/// The words that call a run off.
-const STOP_WORDS: [&str; 4] = ["stop", "cancel", "quit", "abort"];
 
 /// Something loose in a pack: not worn, not wielded.
 fn is_carried(item: &InventoryItem) -> bool {
@@ -227,10 +218,7 @@ pub struct InventoryPacker {
     in_flight: Option<(u32, i64)>,
     in_flight_seconds: f64,
     since_think: f64,
-    identify_attempts: HashMap<u32, i32>,
-    awaiting_object_id: u32,
-    awaiting_seconds: f64,
-    since_request: f64,
+    appraisals: AppraisalRequests,
     /// The next item to appraise while somebody else holds the slot, and
     /// how long it has waited for it.
     slot_wait_object_id: u32,
@@ -281,10 +269,7 @@ impl InventoryPacker {
     /// quit, abort).
     pub fn command(&mut self, call: &mut UbCall<'_>, arguments: &str) {
         let text = arguments.trim();
-        if STOP_WORDS
-            .iter()
-            .any(|word| ordinal::equals_ignore_case(text, word))
-        {
+        if is_stop_word(text) {
             if self.is_running {
                 self.finish(call, "Auto Pack - Stopped.");
             } else {
@@ -329,7 +314,7 @@ impl InventoryPacker {
             is_running: true,
             // Armed, so the first look and the first request need no wait.
             since_think: THINK_INTERVAL_SECONDS,
-            since_request: IDENTIFY_REQUEST_INTERVAL_SECONDS,
+            appraisals: AppraisalRequests::armed(),
             ..Self::default()
         };
         call.write_ub("Auto Pack - Started.");
@@ -348,8 +333,7 @@ impl InventoryPacker {
         }
         let elapsed = elapsed_seconds.max(0.0);
         self.since_think += elapsed;
-        self.since_request += elapsed;
-        self.observe_appraisal(call, elapsed);
+        self.appraisals.advance(call, elapsed);
 
         let state = call.host.item_state();
         // Only time in which the run could act counts against the item
@@ -439,8 +423,7 @@ impl InventoryPacker {
                 container_id: item.container_id,
                 stack_size: item.stack_size,
                 has_appraisal_data: known.has_appraisal_data,
-                out_of_attempts: self.attempts_spent(item.object_id)
-                    >= MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM,
+                out_of_attempts: self.appraisals.is_out_of_attempts(item.object_id),
             };
             let kept = self
                 .judged
@@ -614,7 +597,7 @@ impl InventoryPacker {
         has_appraisal_data: bool,
     ) -> bool {
         !has_appraisal_data
-            && self.attempts_spent(item.object_id) < MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM
+            && !self.appraisals.is_out_of_attempts(item.object_id)
             && self.appraisal_could_change_packing(call, item, properties)
     }
 
@@ -650,40 +633,6 @@ impl InventoryPacker {
         open.iter().any(Option::is_some)
     }
 
-    fn attempts_spent(&self, object_id: u32) -> i32 {
-        self.identify_attempts
-            .get(&object_id)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    fn spend_attempt(&mut self, object_id: u32) {
-        *self.identify_attempts.entry(object_id).or_default() += 1;
-    }
-
-    /// Watches the request in flight: an answer frees the slot; silence past
-    /// the timeout, or a question the client has given up on, spends one of
-    /// the item's attempts.
-    fn observe_appraisal(&mut self, call: &mut UbCall<'_>, elapsed: f64) {
-        if self.awaiting_object_id == 0 {
-            return;
-        }
-        self.awaiting_seconds += elapsed;
-        let answered = call
-            .host
-            .object(self.awaiting_object_id)
-            .is_some_and(|known| known.has_appraisal_data);
-        if !answered {
-            let abandoned = call.host.appraisal().last_abandoned_id == self.awaiting_object_id;
-            if !abandoned && self.awaiting_seconds < IDENTIFY_TIMEOUT_SECONDS {
-                return;
-            }
-            self.spend_attempt(self.awaiting_object_id);
-        }
-        self.awaiting_object_id = 0;
-        self.awaiting_seconds = 0.0;
-    }
-
     /// Asks about the next unidentified item when the appraisal slot is
     /// free to ask with: the looter, the counter and this run share it. An
     /// item that waits for the slot longer than
@@ -701,32 +650,15 @@ impl InventoryPacker {
         };
         // Our own request in flight, or our own pause between requests:
         // the slot is ours, nobody keeps the item waiting.
-        if self.awaiting_object_id != 0 || self.since_request < IDENTIFY_REQUEST_INTERVAL_SECONDS {
+        if self.appraisals.is_awaiting() || self.appraisals.is_pausing() {
             self.slot_wait_seconds = 0.0;
             return;
         }
-        let mut held =
-            call.services.corpse_identifier_busy() || call.host.appraisal().awaiting_id != 0;
-        if !held {
-            for &object_id in unidentified {
-                let result = call.host.identify(object_id);
-                if result.accepted() {
-                    self.awaiting_object_id = object_id;
-                    self.awaiting_seconds = 0.0;
-                    self.since_request = 0.0;
-                    self.slot_wait_seconds = 0.0;
-                    return;
-                }
-                // Busy is the client's own backpressure and says nothing
-                // about this item; anything else is a refusal of this item
-                // and costs it one attempt.
-                if result.status == ItemStatus::Busy {
-                    held = true;
-                    break;
-                }
-                self.spend_attempt(object_id);
-            }
-        }
+        let held = appraisals::slot_is_taken(call)
+            || match self.appraisals.ask(call, unidentified) {
+                Asked::Sent | Asked::Refused => false,
+                Asked::Busy => true,
+            };
         if !held {
             self.slot_wait_seconds = 0.0;
             return;
@@ -740,8 +672,7 @@ impl InventoryPacker {
             return;
         }
         // Out of attempts: the next look decides it from what is known.
-        self.identify_attempts
-            .insert(next, MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM);
+        self.appraisals.give_up_on(next);
         self.slot_wait_object_id = 0;
         self.slot_wait_seconds = 0.0;
         let name = owned

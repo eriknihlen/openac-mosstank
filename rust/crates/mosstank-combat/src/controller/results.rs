@@ -365,7 +365,7 @@ impl CombatController {
         automation.log_info(&format!(
             "Target marked dead: 0x{object_id:08X}, name={}, healthKnown={}, health={}, healthRevision={}, incarnation={}",
             observed.name,
-            if observed.is_health_known { "True" } else { "False" },
+            mosstank_dotnet::bool_text(observed.is_health_known),
             openac_plugin_compat::number::to_string_f32(observed.health_fraction),
             observed.health_revision,
             observed.incarnation

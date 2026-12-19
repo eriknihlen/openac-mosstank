@@ -5,7 +5,6 @@
 
 use mosstank_dotnet::text::{casing, ordinal};
 use mosstank_formats::af;
-use mosstank_formats::line_endings;
 use mosstank_formats::met;
 use mosstank_formats::meta::{
     MetaAction, MetaActionKind, MetaCondition, MetaConditionKind, MetaProfile, MetaRule,
@@ -16,64 +15,34 @@ use mosstank_formats::route::{
 };
 use openac_plugin_compat::json::{self, JsonValue};
 
-use crate::directory::{self, META_FOLDER, VtankCharacterBinding};
+use crate::af_store::{self, AfFamily, AfSelection};
+use crate::directory::{self, META_FOLDER};
 use crate::global_variables::hash as short_hash;
+use crate::legacy_json;
 use crate::profile_store::StoreError;
 use crate::recovery;
 use crate::stj::{JsonError, Object};
 use crate::storage::{Root, StoreHost};
 
 /// The built-in character meta's name in the picker.
-pub const BY_CHARACTER: &str = "By char";
+pub const BY_CHARACTER: &str = af_store::BY_CHARACTER;
+
+static FAMILY: AfFamily = AfFamily {
+    folder: META_FOLDER,
+    dropped_extension: ".met",
+    name_may_carry_folder: true,
+    legacy_key: legacy_named_key,
+    list: directory::list_meta_profiles,
+    read_binding: |binding| binding.meta_file_name,
+    name_in_binding: |binding, file_name| binding.meta_file_name = Some(file_name),
+};
 
 const LEGACY_ROSTER_KEY: &str = "profiles/meta/index.json";
-
-fn folder_prefix() -> String {
-    format!("{META_FOLDER}/")
-}
-
-/// A meta named in MossTank's own form unless the name carries `.af` or
-/// `.met`.
-fn to_file_name(name: &str) -> String {
-    let mut bare = directory::strip_folder(name, META_FOLDER).to_owned();
-    if !ordinal::ends_with_ignore_case(&bare, ".af")
-        && !ordinal::ends_with_ignore_case(&bare, ".met")
-    {
-        bare.push_str(".af");
-    }
-    format!("{META_FOLDER}/{bare}")
-}
 
 /// A meta's name without the extension it may carry.
 #[must_use]
 pub fn bare_name(name: &str) -> &str {
-    for extension in [".met", ".af"] {
-        if name.len() > extension.len() && ordinal::ends_with_ignore_case(name, extension) {
-            return &name[..name.len() - extension.len()];
-        }
-    }
-    name
-}
-
-fn new_file_name(name: &str) -> String {
-    if bare_name(name) == name {
-        to_file_name(&format!("{name}.met"))
-    } else {
-        to_file_name(name)
-    }
-}
-
-fn is_dropped_foreign_format(key: &str) -> bool {
-    ordinal::ends_with_ignore_case(key, ".met")
-}
-
-/// Where a meta dropped in as the older `.met` form sits.
-fn dropped_file_name(bare_name: &str) -> String {
-    format!("{META_FOLDER}/{bare_name}.met")
-}
-
-fn normalize(name: Option<&str>) -> String {
-    name.map(str::trim).unwrap_or_default().to_owned()
+    FAMILY.bare_name(name)
 }
 
 fn legacy_named_key(name: &str) -> String {
@@ -81,27 +50,6 @@ fn legacy_named_key(name: &str) -> String {
         "profiles/meta/named/{}.json",
         short_hash(&casing::to_lower_invariant(name))
     )
-}
-
-fn name_of(file_name: &str, dropped_exists: &mut dyn FnMut(&str) -> bool) -> String {
-    if ordinal::equals_ignore_case(file_name, BY_CHARACTER) {
-        return file_name.to_owned();
-    }
-    let value = file_name
-        .strip_prefix(&folder_prefix())
-        .unwrap_or(file_name);
-    if ordinal::ends_with_ignore_case(value, ".met") {
-        return value[..value.len() - 4].to_owned();
-    }
-    if !ordinal::ends_with_ignore_case(value, ".af") {
-        return value.to_owned();
-    }
-    let bare = &value[..value.len() - 3];
-    if dropped_exists(bare) {
-        value.to_owned()
-    } else {
-        bare.to_owned()
-    }
 }
 
 /// A meta as the C#'s JSON round trip copies it: everything but an
@@ -175,11 +123,8 @@ impl MetaLoad {
 /// The meta store (`MossTankMetaProfileStore`).
 #[derive(Debug, Clone)]
 pub struct MetaProfileStore {
-    character: String,
-    selected: String,
-    pending_legacy_bare_name: Option<String>,
+    files: AfSelection,
     roster_swept: bool,
-    server: String,
     recovery_notice: Option<String>,
     last_load_key: Option<String>,
     last_load_succeeded: bool,
@@ -198,11 +143,8 @@ impl MetaProfileStore {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            character: String::new(),
-            selected: BY_CHARACTER.to_owned(),
-            pending_legacy_bare_name: None,
+            files: AfSelection::new(&FAMILY),
             roster_swept: false,
-            server: String::new(),
             recovery_notice: None,
             last_load_key: None,
             last_load_succeeded: false,
@@ -216,13 +158,13 @@ impl MetaProfileStore {
     /// # Errors
     /// A storage failure.
     pub fn selected(&self, host: &mut dyn StoreHost) -> Result<String, StoreError> {
-        self.name_of_key(host, &self.selected)
+        FAMILY.shown_name(host, &self.files.selected)
     }
 
     /// The selected file's key, as kept (what [`Self::selected`] names).
     #[must_use]
     pub fn selected_key(&self) -> &str {
-        &self.selected
+        &self.files.selected
     }
 
     /// What was said when a meta had to be preserved.
@@ -255,94 +197,27 @@ impl MetaProfileStore {
         self.save_notice.as_deref()
     }
 
-    fn can_bind_files(&self) -> bool {
-        !self.character.is_empty() && !self.server.is_empty()
-    }
-
-    fn name_of_key(&self, host: &mut dyn StoreHost, file_name: &str) -> Result<String, StoreError> {
-        let mut failure = None;
-        let name = name_of(file_name, &mut |bare| {
-            let storage = host.storage(Root::Profiles);
-            if !storage.is_available() {
-                return false;
-            }
-            match storage.read_text(&dropped_file_name(bare)) {
-                Ok(text) => text.is_some(),
-                Err(error) => {
-                    failure = Some(error);
-                    false
-                }
-            }
-        });
-        match failure {
-            Some(error) => Err(error),
-            None => Ok(name),
-        }
-    }
-
     /// The picker's names: `By char`, then every meta by the name that
     /// loads it.
     ///
     /// # Errors
     /// The metas folder cannot be listed.
     pub fn available_names(&self, host: &mut dyn StoreHost) -> Result<Vec<String>, StoreError> {
-        let entries = directory::list_meta_profiles(host.storage(Root::Profiles))?;
-        let listed: Vec<String> = entries
-            .iter()
-            .map(|entry| entry.file_name.clone())
-            .collect();
-        let mut names = vec![BY_CHARACTER.to_owned()];
-        for entry in &entries {
-            if entry.file_name.is_empty() {
-                continue;
-            }
-            names.push(name_of(&entry.file_name, &mut |bare| {
-                let dropped = dropped_file_name(bare);
-                listed
-                    .iter()
-                    .any(|known| ordinal::equals_ignore_case(known, &dropped))
-            }));
-        }
-        Ok(names)
+        FAMILY.available_names(host)
     }
 
     /// Binds the store to a character on the current world (a partial
     /// identity never replaces an established one). Whether it changed.
     ///
     /// # Errors
-    /// The binding file exists but cannot be read.
+    /// The binding file exists but cannot be read: the store is then bound to
+    /// nobody and saves nothing until a later call binds it.
     pub fn bind_character(
         &mut self,
         host: &mut dyn StoreHost,
         character_name: Option<&str>,
     ) -> Result<bool, StoreError> {
-        let normalized = directory::canonical_character_key(character_name);
-        let server = host.world_name();
-        if normalized.is_empty() || (server.is_empty() && !self.server.is_empty()) {
-            return Ok(false);
-        }
-        if ordinal::equals_ignore_case(&normalized, &self.character)
-            && ordinal::equals_ignore_case(&server, &self.server)
-        {
-            return Ok(false);
-        }
-        self.character = normalized;
-        self.server = server;
-        self.pending_legacy_bare_name = None;
-        let binding = if self.can_bind_files() {
-            directory::try_read_character_binding(
-                host.storage(Root::Profiles),
-                &self.character,
-                &self.server,
-            )?
-        } else {
-            None
-        };
-        self.selected = match binding.and_then(|bound| bound.meta_file_name) {
-            Some(meta) if !meta.is_empty() => meta,
-            _ => BY_CHARACTER.to_owned(),
-        };
-        Ok(true)
+        self.files.bind_character(host, character_name)
     }
 
     /// Loads the selected meta in its file's own form (migrating an old JSON
@@ -368,6 +243,17 @@ impl MetaProfileStore {
     /// # Errors
     /// A storage failure.
     pub fn begin_load(&mut self, host: &mut dyn StoreHost) -> Result<MetaLoadStart, StoreError> {
+        self.files.begin_load();
+        let begun = self.begin_selected(host);
+        if begun.is_err() {
+            // The file may only be held by another program for a moment: a
+            // save leaves it alone.
+            self.files.load_failed(false);
+        }
+        begun
+    }
+
+    fn begin_selected(&mut self, host: &mut dyn StoreHost) -> Result<MetaLoadStart, StoreError> {
         self.sweep_legacy_roster_if_needed(host)?;
         self.migrate_legacy_if_needed(host)?;
         let file_name = self.current_file_name();
@@ -385,7 +271,7 @@ impl MetaProfileStore {
         let Some(text) = text else {
             return Ok(MetaLoadStart::Done(MetaProfile::default()));
         };
-        let read = is_dropped_foreign_format(&file_name).then(met::MetaRead::new);
+        let read = FAMILY.is_dropped(&file_name).then(met::MetaRead::new);
         Ok(MetaLoadStart::Reading(Box::new(MetaLoad {
             file_name,
             text,
@@ -416,27 +302,35 @@ impl MetaProfileStore {
                 profile
             }
             Err(error) => {
-                let notice = recovery::preserve(host, "meta", &file_name, Some(&text), &error);
-                host.log().warn(&notice);
-                self.recovery_notice = Some(notice);
+                let preserved =
+                    recovery::preserve_reporting(host, "meta", &file_name, Some(&text), &error);
+                host.log().warn(&preserved.notice);
+                self.recovery_notice = Some(preserved.notice);
+                self.files.load_failed(preserved.kept);
                 self.last_load_error = Some(error);
                 MetaProfile::default()
             }
         }
     }
 
-    fn files_under_nobody(&self) -> bool {
-        self.character.is_empty() && ordinal::equals_ignore_case(&self.selected, BY_CHARACTER)
-    }
-
     /// Writes the meta back to the file it was loaded from, in that file's
     /// own form; false, with [`Self::save_notice`] saying why, when nothing
     /// was written.
     pub fn save_current(&mut self, host: &mut dyn StoreHost, profile: &MetaProfile) -> bool {
-        if self.files_under_nobody() {
+        self.save_notice = None;
+        if self.files.files_under_nobody() {
             return false;
         }
         let file_name = self.current_file_name();
+        if self.files.is_unreadable() {
+            let shown = FAMILY
+                .shown_name(host, &file_name)
+                .unwrap_or_else(|_| file_name.clone());
+            self.save_notice = Some(format!(
+                "Meta profile {shown} was NOT saved: the file could not be read and was left as it is."
+            ));
+            return false;
+        }
         self.save_to(host, &file_name, profile).is_ok()
     }
 
@@ -452,31 +346,7 @@ impl MetaProfileStore {
         name: Option<&str>,
         exact_only: bool,
     ) -> Result<bool, StoreError> {
-        let normalized = normalize(name);
-        if normalized.is_empty() {
-            return Ok(false);
-        }
-        if ordinal::equals_ignore_case(&normalized, BY_CHARACTER) {
-            self.selected = BY_CHARACTER.to_owned();
-            self.pending_legacy_bare_name = None;
-            self.write_binding(host)?;
-            return Ok(true);
-        }
-        if let Some(found) = self.resolve_existing(host, &normalized, exact_only)? {
-            self.selected = found;
-            self.pending_legacy_bare_name = None;
-            self.write_binding(host)?;
-            return Ok(true);
-        }
-        let bare = bare_name(&normalized).to_owned();
-        let plugin = host.storage(Root::Plugin);
-        if plugin.is_available() && plugin.read_text(&legacy_named_key(&bare))?.is_some() {
-            self.selected = to_file_name(&bare);
-            self.pending_legacy_bare_name = Some(bare);
-            self.write_binding(host)?;
-            return Ok(true);
-        }
-        Ok(false)
+        self.files.select(host, name, exact_only)
     }
 
     /// Whether a meta of that name exists (or an old JSON meta).
@@ -484,21 +354,7 @@ impl MetaProfileStore {
     /// # Errors
     /// A storage failure.
     pub fn exists(&self, host: &mut dyn StoreHost, name: Option<&str>) -> Result<bool, StoreError> {
-        let normalized = normalize(name);
-        if normalized.is_empty() {
-            return Ok(false);
-        }
-        if ordinal::equals_ignore_case(&normalized, BY_CHARACTER) {
-            return Ok(true);
-        }
-        if self.resolve_existing(host, &normalized, false)?.is_some() {
-            return Ok(true);
-        }
-        let plugin = host.storage(Root::Plugin);
-        Ok(plugin.is_available()
-            && plugin
-                .read_text(&legacy_named_key(bare_name(&normalized)))?
-                .is_some())
+        FAMILY.exists(host, name)
     }
 
     /// Writes a meta under a new name (a bare name as a `.met`) and selects
@@ -513,7 +369,7 @@ impl MetaProfileStore {
         copy_current: bool,
         current: &MetaProfile,
     ) -> Result<(bool, String), StoreError> {
-        let normalized = normalize(name);
+        let normalized = af_store::normalize(name);
         let length = openac_plugin_compat::text::utf16::len(&normalized);
         if !(1..=64).contains(&length) || ordinal::equals_ignore_case(&normalized, BY_CHARACTER) {
             return Ok((
@@ -521,7 +377,7 @@ impl MetaProfileStore {
                 "Enter a unique Meta profile name (1-64 characters).".to_owned(),
             ));
         }
-        let file_name = new_file_name(&normalized);
+        let file_name = FAMILY.new_file_name(&normalized);
         let document = if copy_current {
             json_clone(current)
         } else {
@@ -530,10 +386,8 @@ impl MetaProfileStore {
         if let Err(notice) = self.save_to(host, &file_name, &document) {
             return Ok((false, notice));
         }
-        self.selected = file_name.clone();
-        self.pending_legacy_bare_name = None;
-        self.write_binding(host)?;
-        let shown = self.name_of_key(host, &file_name)?;
+        self.files.select_file(host, file_name.clone())?;
+        let shown = FAMILY.shown_name(host, &file_name)?;
         Ok((
             true,
             if copy_current {
@@ -542,23 +396,6 @@ impl MetaProfileStore {
                 format!("Created Meta profile {shown}.")
             },
         ))
-    }
-
-    fn find_legacy_import(
-        host: &mut dyn StoreHost,
-        normalized: &str,
-    ) -> Result<Option<String>, StoreError> {
-        let plugin = host.storage(Root::Plugin);
-        let mut candidates = plugin.list("imports")?;
-        candidates.extend(plugin.list("exports")?);
-        Ok(candidates.into_iter().find(|candidate| {
-            let file = candidate
-                .rfind(['/', '\\'])
-                .map_or(candidate.as_str(), |at| &candidate[at + 1..]);
-            let stem = file.rfind('.').map_or(file, |dot| &file[..dot]);
-            ordinal::ends_with_ignore_case(candidate, ".met")
-                && ordinal::equals_ignore_case(stem, normalized)
-        }))
     }
 
     /// Whether a VTank `.met` of this name waits in imports or exports.
@@ -570,10 +407,10 @@ impl MetaProfileStore {
         host: &mut dyn StoreHost,
         name: Option<&str>,
     ) -> Result<bool, StoreError> {
-        let normalized = normalize(name);
+        let normalized = af_store::normalize(name);
         Ok(host.storage(Root::Plugin).is_available()
             && !normalized.is_empty()
-            && Self::find_legacy_import(host, &normalized)?.is_some())
+            && legacy_json::find_import(host, &normalized, ".met")?.is_some())
     }
 
     /// Imports a VTank `.met` from the plugin's `imports` (or `exports`)
@@ -588,7 +425,7 @@ impl MetaProfileStore {
         name: Option<&str>,
         spells: Option<&dyn SpellLookup>,
     ) -> Result<(bool, MetaProfile, String), StoreError> {
-        let normalized = normalize(name);
+        let normalized = af_store::normalize(name);
         if !host.storage(Root::Plugin).is_available() || normalized.is_empty() {
             return Ok((
                 false,
@@ -596,7 +433,7 @@ impl MetaProfileStore {
                 "Legacy Meta storage is unavailable.".to_owned(),
             ));
         }
-        let key = Self::find_legacy_import(host, &normalized)?;
+        let key = legacy_json::find_import(host, &normalized, ".met")?;
         let source = match &key {
             Some(key) => host.storage(Root::Plugin).read_text(key)?,
             None => None,
@@ -612,9 +449,7 @@ impl MetaProfileStore {
             Ok(profile) => profile,
             Err(error) => {
                 let key = key.unwrap_or_default();
-                let file = key
-                    .rfind(['/', '\\'])
-                    .map_or(key.as_str(), |at| &key[at + 1..]);
+                let file = legacy_json::file_part(&key);
                 return Ok((
                     false,
                     MetaProfile::default(),
@@ -622,14 +457,12 @@ impl MetaProfileStore {
                 ));
             }
         };
-        let file_name = to_file_name(&normalized);
+        let file_name = FAMILY.file_name(&normalized);
         if let Err(notice) = self.save_to(host, &file_name, &profile) {
             return Ok((false, profile, notice));
         }
-        self.selected = file_name.clone();
-        self.pending_legacy_bare_name = None;
-        self.write_binding(host)?;
-        let shown = self.name_of_key(host, &file_name)?;
+        self.files.select_file(host, file_name.clone())?;
+        let shown = FAMILY.shown_name(host, &file_name)?;
         Ok((
             true,
             profile,
@@ -642,27 +475,19 @@ impl MetaProfileStore {
     /// # Errors
     /// A storage failure.
     pub fn delete(&mut self, host: &mut dyn StoreHost) -> Result<(bool, String), StoreError> {
-        if ordinal::equals_ignore_case(&self.selected, BY_CHARACTER) {
-            return Ok((
+        Ok(match self.files.delete(host)? {
+            Some(shown) => (true, format!("Deleted Meta profile {shown}.")),
+            None => (
                 false,
                 "'By char' is the built-in Meta profile and cannot be deleted.".to_owned(),
-            ));
-        }
-        let file_name = self.selected.clone();
-        let storage = host.storage(Root::Profiles);
-        if storage.is_available() {
-            storage.delete(&file_name)?;
-        }
-        self.selected = BY_CHARACTER.to_owned();
-        self.pending_legacy_bare_name = None;
-        self.write_binding(host)?;
-        let shown = self.name_of_key(host, &file_name)?;
-        Ok((true, format!("Deleted Meta profile {shown}.")))
+            ),
+        })
     }
 
     /// Saves an empty meta over the selected one, and returns it.
     pub fn clear_current(&mut self, host: &mut dyn StoreHost) -> MetaProfile {
         let empty = MetaProfile::default();
+        self.files.allow_clearing();
         self.save_current(host, &empty);
         empty
     }
@@ -702,12 +527,11 @@ impl MetaProfileStore {
             };
             let file_name = format!("{META_FOLDER}/{bare}");
             let storage = host.storage(Root::Profiles);
-            if storage.is_available()
-                && storage.read_text(&file_name)?.is_none()
+            if (!storage.is_available() || storage.read_text(&file_name)?.is_none())
                 && let Err(notice) = self.save_to(host, &file_name, &legacy)
             {
-                // A switched-off rule cannot go into the file: the row is
-                // kept so this can be tried again once it is resolved.
+                // A switched-off rule cannot go into the file, or it cannot be
+                // written: the row is kept so this can be tried again.
                 host.log().warn(&format!(
                     "MossTank could not sweep legacy Meta profile '{name}': {notice}"
                 ));
@@ -720,16 +544,7 @@ impl MetaProfileStore {
         if migrated == 0 {
             return Ok(());
         }
-        if remaining.is_empty() {
-            host.storage(Root::Plugin).delete(LEGACY_ROSTER_KEY)?;
-        } else {
-            let document = JsonValue::object([(
-                "Names",
-                JsonValue::Array(remaining.into_iter().map(JsonValue::String).collect()),
-            )]);
-            host.storage(Root::Plugin)
-                .write_text(LEGACY_ROSTER_KEY, &crate::stj::write(&document))?;
-        }
+        legacy_json::finish_roster(host, LEGACY_ROSTER_KEY, remaining)?;
         host.log().warn(&format!(
             "Migrated {migrated} legacy MossTank named Meta profile(s) from the old roster."
         ));
@@ -737,44 +552,31 @@ impl MetaProfileStore {
     }
 
     fn read_roster_names(&mut self, host: &mut dyn StoreHost) -> Option<Vec<Option<String>>> {
-        let failed = match host.storage(Root::Plugin).read_text(LEGACY_ROSTER_KEY) {
-            Ok(text) => {
-                let text = text.filter(|text| !casing::is_white_space_only(text))?;
-                match read_roster(&text) {
-                    Ok(names) => return names,
-                    Err(error) => (Some(text), error),
-                }
-            }
-            Err(error) => (None, error),
-        };
-        let notice = recovery::preserve(
+        legacy_json::read(
             host,
+            &mut self.recovery_notice,
             "meta",
             LEGACY_ROSTER_KEY,
-            failed.0.as_deref(),
-            &failed.1,
-        );
-        host.log().warn(&notice);
-        self.recovery_notice = Some(notice);
-        None
+            read_roster,
+        )
     }
 
     fn migrate_legacy_if_needed(&mut self, host: &mut dyn StoreHost) -> Result<(), StoreError> {
         let file_name = self.current_file_name();
         let storage = host.storage(Root::Profiles);
         if !storage.is_available() || storage.read_text(&file_name)?.is_some() {
-            self.pending_legacy_bare_name = None;
+            self.files.pending_legacy_bare_name = None;
             return Ok(());
         }
-        let legacy_key = match &self.pending_legacy_bare_name {
+        let legacy_key = match &self.files.pending_legacy_bare_name {
             Some(bare) if !bare.is_empty() => legacy_named_key(bare),
             _ => format!(
                 "profiles/meta/by-character/{}.json",
-                short_hash(&casing::to_lower_invariant(&self.character))
+                short_hash(&casing::to_lower_invariant(&self.files.identity.character))
             ),
         };
         let Some(legacy) = self.read_legacy_json(host, &legacy_key) else {
-            self.pending_legacy_bare_name = None;
+            self.files.pending_legacy_bare_name = None;
             return Ok(());
         };
         if let Err(notice) = self.save_to(host, &file_name, &legacy) {
@@ -783,14 +585,14 @@ impl MetaProfileStore {
             host.log().warn(&format!(
                 "MossTank could not migrate legacy Meta profile: {notice}"
             ));
-            self.pending_legacy_bare_name = None;
+            self.files.pending_legacy_bare_name = None;
             return Ok(());
         }
         let plugin = host.storage(Root::Plugin);
         if plugin.is_available() {
             plugin.delete(&legacy_key)?;
         }
-        self.pending_legacy_bare_name = None;
+        self.files.pending_legacy_bare_name = None;
         host.log().warn(&format!(
             "Migrated legacy MossTank Meta profile '{legacy_key}' to '{file_name}'."
         ));
@@ -826,7 +628,7 @@ impl MetaProfileStore {
         file_name: &str,
         profile: &MetaProfile,
     ) -> Result<(), String> {
-        let text = if is_dropped_foreign_format(file_name) {
+        let text = if FAMILY.is_dropped(file_name) {
             met::save(profile)
         } else {
             af::save_meta(profile, false)
@@ -841,21 +643,17 @@ impl MetaProfileStore {
             }
         };
         if !host.storage(Root::Profiles).is_available() {
-            return Err("VTank Meta storage is unavailable.".to_owned());
+            let notice = "VTank Meta storage is unavailable.".to_owned();
+            self.save_notice = Some(notice.clone());
+            return Err(notice);
         }
-        let written = host
-            .storage(Root::Profiles)
-            .read_text(file_name)
-            .and_then(|existing| {
-                let text = line_endings::match_existing(&text, existing.as_deref());
-                host.storage(Root::Profiles).write_text(file_name, &text)
-            });
-        if let Err(error) = written {
+        if let Err(error) = af_store::write_keeping_line_breaks(host, file_name, &text) {
             let notice = format!("Meta profile '{file_name}' could not be saved: {error}");
             host.log().warn(&notice);
             self.save_notice = Some(notice.clone());
             return Err(notice);
         }
+        self.files.written(file_name);
         self.save_notice = None;
         Ok(())
     }
@@ -865,67 +663,7 @@ impl MetaProfileStore {
     /// The selected meta's key (`By char` names the character's own `.af`).
     #[must_use]
     pub fn current_file_name(&self) -> String {
-        if ordinal::equals_ignore_case(&self.selected, BY_CHARACTER) {
-            format!(
-                "{META_FOLDER}/{}",
-                directory::auto_character_file_name(&self.character, &self.server, "af")
-            )
-        } else {
-            self.selected.clone()
-        }
-    }
-
-    fn resolve_existing(
-        &self,
-        host: &mut dyn StoreHost,
-        name: &str,
-        exact_only: bool,
-    ) -> Result<Option<String>, StoreError> {
-        let storage = host.storage(Root::Profiles);
-        if !storage.is_available() {
-            return Ok(None);
-        }
-        let bare = bare_name(name);
-        if bare != name {
-            let exact = to_file_name(name);
-            if storage.read_text(&exact)?.is_some() {
-                return Ok(Some(exact));
-            }
-            if exact_only {
-                return Ok(None);
-            }
-        }
-        let dropped = dropped_file_name(bare);
-        if storage.read_text(&dropped)?.is_some() {
-            return Ok(Some(dropped));
-        }
-        let own = to_file_name(bare);
-        Ok(storage.read_text(&own)?.is_some().then_some(own))
-    }
-
-    fn write_binding(&self, host: &mut dyn StoreHost) -> Result<(), StoreError> {
-        let storage = host.storage(Root::Profiles);
-        if !self.can_bind_files() || !storage.is_available() {
-            return Ok(());
-        }
-        let current = self.current_file_name();
-        let existing =
-            directory::try_read_character_binding(storage, &self.character, &self.server)?
-                .unwrap_or(VtankCharacterBinding {
-                    settings_file_name: String::new(),
-                    loot_file_name: String::new(),
-                    nav_file_name: String::new(),
-                    meta_file_name: Some(current.clone()),
-                });
-        directory::write_character_binding(
-            storage,
-            &self.character,
-            &self.server,
-            &VtankCharacterBinding {
-                meta_file_name: Some(current),
-                ..existing
-            },
-        )
+        self.files.current_file_name()
     }
 }
 

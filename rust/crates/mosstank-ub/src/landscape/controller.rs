@@ -13,8 +13,6 @@
 //! held or the wheel turns, so the readout is the position under the cursor
 //! while a button is held and the middle otherwise.
 
-use std::collections::HashMap;
-
 use ac_plugin_abi::ui::{Color, PointerEvent};
 use ac_plugin_abi::world::Position;
 use mosstank_meta::host::MetaHost;
@@ -23,11 +21,13 @@ use mosstank_stores::storage::{PluginStorage, StorageError};
 use super::markers::{self, LandscapeMarkerCatalog};
 use super::placer::{MapLabelPlacer, Rect};
 use super::view::{self, LandscapeMapView};
+use crate::canvas::rgba;
 use crate::canvas::{
     BUTTON_LEFT, MapCanvasSpec, MapImage, MapPainter, MapUi, POINTER_CANCELLED, POINTER_DOWN,
     POINTER_MOVE, POINTER_UP, POINTER_WHEEL,
 };
 use crate::catalog::UbCatalog;
+use crate::image_cache::ImageCache;
 
 /// The canvas's id.
 pub const CANVAS_ID: &str = "ub-map";
@@ -58,10 +58,6 @@ const GRID_LINE: Color = rgba(70, 80, 110, 255);
 const PLAYER_COLOR: Color = rgba(255, 0, 255, 255);
 const LABEL_COLOR: Color = rgba(255, 255, 255, 255);
 const WHITE: Color = rgba(255, 255, 255, 255);
-
-const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
-    Color { r, g, b, a }
-}
 
 /// The two rows on the UB page the map reads (`LandscapeMapSettings`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,8 +124,7 @@ pub fn self_position(host: &mut dyn MetaHost) -> Option<Position> {
 pub struct LandscapeMapController {
     view: LandscapeMapView,
     markers: LandscapeMarkerCatalog,
-    images: HashMap<u32, MapImage>,
-    image_order: Vec<u32>,
+    images: ImageCache,
     placer: MapLabelPlacer,
     canvas: Option<u32>,
     canvas_visible: bool,
@@ -160,8 +155,7 @@ impl LandscapeMapController {
                 FALLBACK_IMAGE_SIZE,
             ),
             markers: LandscapeMarkerCatalog::new(),
-            images: HashMap::new(),
-            image_order: Vec::new(),
+            images: ImageCache::default(),
             placer: MapLabelPlacer::new(),
             canvas: None,
             canvas_visible: false,
@@ -391,29 +385,28 @@ impl LandscapeMapController {
         ui.invalidate_canvas(canvas);
     }
 
-    /// The session ended: the images are let go (the host frees a plugin's
-    /// images only when it unloads) and asked for again on the next paint.
+    /// The session ended: hidden, and the images are let go (the host frees a
+    /// plugin's images only when it unloads) and asked for again on the next
+    /// paint.
     pub fn reset(&mut self, ui: &mut dyn MapUi) {
-        for surface in self.image_order.drain(..) {
-            if let Some(image) = self.images.remove(&surface) {
-                ui.release_image(image);
-            }
-        }
-        self.images.clear();
+        self.images.release_all(ui);
         self.last_player_x = i32::MIN;
         self.last_player_y = i32::MIN;
         self.last_heading = f32::NAN;
+        self.drag_from = None;
+        self.pointer = None;
         self.dirty = true;
+        if let Some(canvas) = self.canvas
+            && self.canvas_visible
+        {
+            self.canvas_visible = false;
+            ui.set_canvas_visible(canvas, false);
+        }
     }
 
     /// Lets go of the images and the canvas.
     pub fn dispose(&mut self, ui: &mut dyn MapUi) {
-        for surface in self.image_order.drain(..) {
-            if let Some(image) = self.images.remove(&surface) {
-                ui.release_image(image);
-            }
-        }
-        self.images.clear();
+        self.images.release_all(ui);
         self.drag_from = None;
         self.pointer = None;
         if let Some(canvas) = self.canvas.take() {
@@ -536,16 +529,8 @@ impl LandscapeMapController {
     }
 
     fn image(&mut self, ui: &mut dyn MapUi, surface_id: u32) -> MapImage {
-        if let Some(held) = self.images.get(&surface_id)
-            && held.is_valid()
-        {
-            return *held;
-        }
-        let image = ui.client_art(surface_id);
-        if image.is_valid() && self.images.insert(surface_id, image).is_none() {
-            self.image_order.push(surface_id);
-        }
-        image
+        self.images
+            .get_or_ask(surface_id, || ui.client_art(surface_id))
     }
 
     /// The grid drawn in place of the map art, on the rulers' steps.

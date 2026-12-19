@@ -48,11 +48,14 @@ pub use carried::{CarriedItem, CarriedKind, count_owned};
 pub use layout::{HudButton, HudGeometry, HudLayout, HudRect};
 pub use tip::Tip;
 
+pub use crate::canvas::MAX_PLACE;
 use crate::canvas::{
     BUTTON_LEFT, MapCanvasSpec, MapImage, MapPainter, MapUi, POINTER_CANCELLED, POINTER_DOWN,
     POINTER_HOVER, POINTER_LEAVE, POINTER_MOVE, POINTER_UP,
 };
+use crate::canvas::{dragged_place, kept_place};
 use crate::host::UbHost;
+use crate::image_cache::ImageCache;
 use document::Document;
 use editor::Editor;
 use paint::ItemPaint;
@@ -76,9 +79,6 @@ pub const RECOVERY_FAMILY: &str = "comps-hud";
 /// The characters a count is drawn with: the ten digits and the minus
 /// sign (a count below zero, or an empty list's dash).
 const COUNT_CHARACTERS: [char; 11] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '-'];
-/// The farthest from the screen's top-left a kept place may stand: a far
-/// larger one (a damaged file) comes back where it can be seen.
-pub const MAX_PLACE: i32 = 16_384;
 
 /// One item the HUD counts: the name it is counted by, the icon it is shown
 /// with, and the count below which it warns.
@@ -120,11 +120,10 @@ enum Press {
 #[derive(Debug)]
 pub struct ComponentHudController {
     /// The bare icons (by icon id), for items the character carries none of.
-    icons: HashMap<u32, MapImage>,
-    icon_order: Vec<u32>,
+    icons: ImageCache,
     /// The composed icons (by object id) of the objects drawn for the
     /// listed items.
-    object_icons: HashMap<u32, MapImage>,
+    object_icons: ImageCache,
     /// For each listed name the character carries, the object its icon is
     /// drawn from: the first the recount finds, kept while it stays.
     drawn_objects: HashMap<String, u32>,
@@ -175,9 +174,8 @@ impl ComponentHudController {
                 .flatten()
                 .is_some_and(|text| ordinal::equals_ignore_case(text.trim(), "true"));
         Self {
-            icons: HashMap::new(),
-            icon_order: Vec::new(),
-            object_icons: HashMap::new(),
+            icons: ImageCache::default(),
+            object_icons: ImageCache::default(),
             drawn_objects: HashMap::new(),
             character_widths: None,
             entries: Vec::new(),
@@ -604,15 +602,8 @@ impl ComponentHudController {
     /// The session ended: the icons are let go, the Edit items window
     /// closes, and the next login binds its own list.
     pub fn reset(&mut self, ui: &mut dyn MapUi) {
-        for id in self.icon_order.drain(..) {
-            if let Some(icon) = self.icons.remove(&id) {
-                ui.release_image(icon);
-            }
-        }
-        self.icons.clear();
-        for (_, icon) in self.object_icons.drain() {
-            ui.release_image(icon);
-        }
+        self.icons.release_all(ui);
+        self.object_icons.release_all(ui);
         self.drawn_objects.clear();
         self.character_widths = None;
         self.press = None;
@@ -634,15 +625,8 @@ impl ComponentHudController {
 
     /// Lets go of the icons and the canvases.
     pub fn dispose(&mut self, ui: &mut dyn MapUi) {
-        for id in self.icon_order.drain(..) {
-            if let Some(icon) = self.icons.remove(&id) {
-                ui.release_image(icon);
-            }
-        }
-        self.icons.clear();
-        for (_, icon) in self.object_icons.drain() {
-            ui.release_image(icon);
-        }
+        self.icons.release_all(ui);
+        self.object_icons.release_all(ui);
         self.drawn_objects.clear();
         if let Some(canvas) = self.canvas.take() {
             ui.remove_canvas(canvas);
@@ -796,12 +780,9 @@ impl ComponentHudController {
     /// Moves the strip so the grabbed point is under the pointer at `at`
     /// (canvas pixels from where the canvas was last put); nothing is saved.
     fn follow(&mut self, grab: (f64, f64), at: (f64, f64)) {
-        let dx = whole_pixels(at.0 - grab.0);
-        let dy = whole_pixels(at.1 - grab.1);
-        if (dx == 0 && dy == 0) || self.canvas.is_none() {
-            return;
+        if self.canvas.is_some() {
+            (self.x, self.y) = dragged_place((self.x, self.y), grab, at);
         }
-        self.place(self.x.saturating_add(dx), self.y.saturating_add(dy));
     }
 
     /// The drag ended: its place is kept, once, when the strip moved.
@@ -815,8 +796,7 @@ impl ComponentHudController {
     /// edge, nor farther off than [`MAX_PLACE`] (a plugin cannot learn the
     /// screen's size, so not exactly its right or bottom one).
     fn place(&mut self, x: i32, y: i32) {
-        self.x = x.clamp(0, MAX_PLACE);
-        self.y = y.clamp(0, MAX_PLACE);
+        (self.x, self.y) = kept_place(x, y);
     }
 
     fn offset(&self) -> (f64, f64) {
@@ -1058,49 +1038,28 @@ impl ComponentHudController {
         let Some(object) = self.drawn_objects.get(&entry.name).copied() else {
             return self.icon(ui, icon_id);
         };
-        if let Some(held) = self.object_icons.get(&object)
-            && held.is_valid()
-        {
-            return *held;
+        let icon = self
+            .object_icons
+            .get_or_ask(object, || ui.object_icon(object));
+        if icon.is_valid() {
+            icon
+        } else {
+            self.icon(ui, icon_id)
         }
-        let icon = ui.object_icon(object);
-        if !icon.is_valid() {
-            return self.icon(ui, icon_id);
-        }
-        self.object_icons.insert(object, icon);
-        icon
     }
 
     /// Lets go of the composed icons of objects no longer drawn.
     fn release_stale_object_icons(&mut self, ui: &mut dyn MapUi) {
-        let drawn: Vec<u32> = self.drawn_objects.values().copied().collect();
-        let stale: Vec<u32> = self
-            .object_icons
-            .keys()
-            .copied()
-            .filter(|object| !drawn.contains(object))
-            .collect();
-        for object in stale {
-            if let Some(icon) = self.object_icons.remove(&object) {
-                ui.release_image(icon);
-            }
-        }
+        let drawn = &self.drawn_objects;
+        self.object_icons
+            .release_unless(ui, |object| drawn.values().any(|shown| *shown == object));
     }
 
     fn icon(&mut self, ui: &mut dyn MapUi, icon_id: u32) -> MapImage {
         if icon_id == 0 {
             return MapImage::default();
         }
-        if let Some(held) = self.icons.get(&icon_id)
-            && held.is_valid()
-        {
-            return *held;
-        }
-        let icon = ui.client_art(icon_id);
-        if icon.is_valid() && self.icons.insert(icon_id, icon).is_none() {
-            self.icon_order.push(icon_id);
-        }
-        icon
+        self.icons.get_or_ask(icon_id, || ui.client_art(icon_id))
     }
 
     /// The strip on the game: each item's icon and count, and the buttons
@@ -1178,14 +1137,6 @@ impl StoreLog for HudStores<'_> {
 
 fn clamp(row: usize, count: usize) -> usize {
     row.min(count.saturating_sub(1))
-}
-
-/// A drag's distance as whole pixels, halves away from zero.
-#[allow(clippy::cast_possible_truncation)]
-fn whole_pixels(value: f64) -> i32 {
-    value
-        .round()
-        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 fn scope_of(world: &str, character: &str) -> String {

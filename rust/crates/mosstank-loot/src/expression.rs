@@ -11,6 +11,7 @@ use std::cmp::Ordering;
 use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::world::ItemProperties;
 use mosstank_dotnet::text::{casing, ordinal};
+use mosstank_dotnet::trim;
 use mosstank_dotnet::{parse_bool, try_parse_double, try_parse_uint};
 
 /// Why an expression or a clause did not read (the C#'s `FormatException`).
@@ -37,11 +38,6 @@ enum Value {
 }
 
 const OPERATIONS: [&str; 7] = [">=", "<=", "!=", "==", "~=", ">", "<"];
-
-/// `string.Trim()`.
-fn trim(text: &str) -> &str {
-    text.trim_matches(casing::is_white_space)
-}
 
 /// Whether the expression is the catch-all: `*` or `DEFAULT` in any case.
 #[must_use]

@@ -3,7 +3,6 @@
 //! expression has. Pure: the host's functions are registered by the caller.
 
 pub mod core;
-pub mod dictionary;
 pub mod engine;
 pub mod error;
 pub mod json;

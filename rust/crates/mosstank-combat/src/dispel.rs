@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 
+use crate::controller::is_profiled;
 use ac_plugin_abi::character::Training;
 use ac_plugin_abi::combat::CombatMode;
 use ac_plugin_abi::items::{InventoryItem, ItemStatus};
@@ -441,7 +442,7 @@ fn select_awakener(
         .iter()
         .find(|item| {
             matches!(item.name.as_str(), "Awakener" | "Attenuated Awakener")
-                && combat.combat_item_names.contains(&item.name)
+                && is_profiled(combat, item.object_id, &item.name)
                 && (item.container_id == character || item.wielder_id == character)
         })
         .cloned()?;

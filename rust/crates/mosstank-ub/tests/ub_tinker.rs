@@ -1185,3 +1185,16 @@ fn an_appraisal_that_never_comes_drops_the_step() {
     page_tick(&mut rig, 0.1);
     assert_eq!("[None]", the_tinker_page(&mut rig).item_name());
 }
+
+/// The plan is for the gone character's items: the next session starts
+/// without it.
+#[test]
+fn a_session_reset_drops_the_tinker_plan() {
+    let mut rig = tinker_rig(0);
+    items(&mut rig, vec![panel_weapon(0x100)]);
+    sword_on_the_page(&mut rig);
+    assert_eq!("Iron Long Sword", the_tinker_page(&mut rig).item_name());
+    rig.with_call(|call, commands| commands.tools_mut().reset_session(call));
+    assert_eq!("[None]", the_tinker_page(&mut rig).item_name());
+    assert!(!the_tinker_page(&mut rig).manager().is_running());
+}

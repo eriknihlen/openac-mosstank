@@ -49,6 +49,7 @@ use mosstank_settings::ub::UbSettingValue;
 
 use crate::chat::{self, tools};
 use crate::commands::UbCall;
+use crate::commands::lines::is_stop_word;
 use crate::host::UbHost;
 use crate::tools::give::friendly_time;
 
@@ -110,9 +111,6 @@ pub const SALVAGE_TOOL_NAME: &str = "Ust";
 pub const ATTUNED_PROPERTY: u32 = 114;
 /// The text property an item's inscription is kept under.
 pub const INSCRIPTION_PROPERTY: u32 = 7;
-
-/// The words that call a key-loot run off.
-const STOP_WORDS: [&str; 4] = ["stop", "cancel", "quit", "abort"];
 
 /// The macro's slots held while the own corpse is looted, and whether the
 /// melee switch is what holds it (`LockVtankSettings`).
@@ -562,10 +560,7 @@ impl ChestLooter {
             call.write_ub_bad_syntax("keyloot");
             return;
         }
-        if STOP_WORDS
-            .iter()
-            .any(|word| ordinal::equals_ignore_case(text, word))
-        {
+        if is_stop_word(text) {
             if self.is_key_looting() {
                 call.write_ub("Looter stopped");
                 self.stop(call);

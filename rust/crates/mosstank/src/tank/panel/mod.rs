@@ -246,6 +246,13 @@ impl TankCx<'_> {
 
     /// One handler; false for a name no page answers.
     pub(crate) fn ui_act(&mut self, name: &str, arg: &Arg) -> bool {
+        let before = self.persisted_option_values();
+        let handled = self.ui_act_on_page(name, arg);
+        self.keep_persisted_options_in_step(&before);
+        handled
+    }
+
+    fn ui_act_on_page(&mut self, name: &str, arg: &Arg) -> bool {
         chrome::act(self, name, arg)
             || profiles_tab::act(self, name, arg)
             || monsters::act(self, name, arg)

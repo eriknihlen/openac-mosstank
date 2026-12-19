@@ -43,6 +43,9 @@ const MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM: i32 = 3;
 const IDENTIFY_NOTICE_SECONDS: f64 = 15.0;
 /// How often one piece is asked to go on before it is skipped.
 const MAXIMUM_EQUIP_ATTEMPTS_PER_ITEM: i32 = 15;
+/// How long after a request the piece is looked for in its slot before it
+/// is asked for again.
+const EQUIP_RETRY_SECONDS: f64 = 0.5;
 /// How long a create keeps its "say it again to overwrite" offer.
 const OVERWRITE_CONFIRMATION_SECONDS: f64 = 30.0;
 
@@ -109,6 +112,7 @@ pub struct EquipProfileController {
     dequipping: u32,
     equipping: u32,
     equip_attempts: i32,
+    equip_sent_at: f64,
     refusal: String,
     refusal_is_debug_only: bool,
     pending_overwrite_key: String,
@@ -149,6 +153,7 @@ impl EquipProfileController {
             dequipping: 0,
             equipping: 0,
             equip_attempts: 0,
+            equip_sent_at: f64::NEG_INFINITY,
             refusal: String::new(),
             refusal_is_debug_only: false,
             pending_overwrite_key: String::new(),
@@ -365,6 +370,7 @@ impl EquipProfileController {
         self.dequipping = 0;
         self.equipping = 0;
         self.equip_attempts = 0;
+        self.equip_sent_at = f64::NEG_INFINITY;
         self.since_progress = 0.0;
         self.run_seconds = 0.0;
         self.phase = Phase::Identifying;
@@ -397,7 +403,9 @@ impl EquipProfileController {
                 .arm(ActionLockKind::Navigation, LOCK_SECONDS);
         }
         self.drain_observations();
-        if self.since_progress > BAIL_SECONDS {
+        // An appraisal in flight has its own timeout, as long as this one,
+        // and its own retries.
+        if self.since_progress > BAIL_SECONDS && self.awaiting_identify == 0 {
             call.write_ub(&chat::tool(
                 tools::EQUIPMENT_MANAGER,
                 "bail, timeout expired",
@@ -483,7 +491,7 @@ impl EquipProfileController {
         self.since_identify_request += step;
         if self.awaiting_identify != 0 {
             self.awaiting_identify_seconds += step;
-            if has_appraisal_data(call, self.awaiting_identify) {
+            if super::has_appraisal_data(call, self.awaiting_identify) {
                 self.awaiting_identify = 0;
                 self.awaiting_identify_seconds = 0.0;
                 self.since_progress = 0.0;
@@ -498,6 +506,7 @@ impl EquipProfileController {
                 .or_default() += 1;
             self.awaiting_identify = 0;
             self.awaiting_identify_seconds = 0.0;
+            self.since_progress = 0.0;
         }
         if self.since_identify_request < IDENTIFY_INTERVAL_SECONDS {
             return;
@@ -512,7 +521,7 @@ impl EquipProfileController {
             let remaining = candidates
                 .iter()
                 .filter(|item| {
-                    !has_appraisal_data(call, item.object_id)
+                    !super::has_appraisal_data(call, item.object_id)
                         && self.attempts(item.object_id) < MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM
                         && self.needs_identify(call, item)
                 })
@@ -528,7 +537,8 @@ impl EquipProfileController {
         if asked.status == ItemStatus::Started {
             self.awaiting_identify = next;
             self.awaiting_identify_seconds = 0.0;
-        } else {
+        } else if asked.status != ItemStatus::Busy {
+            // Busy: the client never looked at it, so it is asked again.
             *self.identify_attempts.entry(next).or_default() += 1;
         }
     }
@@ -539,7 +549,7 @@ impl EquipProfileController {
         self.candidates
             .iter()
             .find(|item| {
-                !has_appraisal_data(call, item.object_id)
+                !super::has_appraisal_data(call, item.object_id)
                     && self.attempts(item.object_id) < MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM
                     && self.needs_identify(call, item)
             })
@@ -630,11 +640,14 @@ impl EquipProfileController {
                 continue;
             }
             if self.equipping == head {
-                // Sent and not yet seen in its slot: wait for the receipt.
-                return;
+                if self.run_seconds - self.equip_sent_at < EQUIP_RETRY_SECONDS {
+                    // Sent and not yet seen in its slot: wait for the receipt.
+                    return;
+                }
+            } else {
+                self.equipping = head;
+                self.equip_attempts = 0;
             }
-            self.equipping = head;
-            self.equip_attempts = 0;
             self.equip_attempts += 1;
             if self.equip_attempts > MAXIMUM_EQUIP_ATTEMPTS_PER_ITEM {
                 call.write_ub_tool_debug(
@@ -651,7 +664,16 @@ impl EquipProfileController {
             // one rather than being refused.
             let sent = call.host.equip(head, 0);
             match sent.status {
-                EquipmentStatus::Started | EquipmentStatus::Busy => return,
+                EquipmentStatus::Started => {
+                    self.equip_sent_at = self.run_seconds;
+                    return;
+                }
+                EquipmentStatus::Busy => {
+                    // Not sent: asked again next frame, and not an attempt.
+                    self.equip_attempts -= 1;
+                    self.equip_sent_at = f64::NEG_INFINITY;
+                    return;
+                }
                 EquipmentStatus::AlreadyEquipped => {
                     self.to_equip.pop_front();
                     self.equipping = 0;
@@ -724,8 +746,11 @@ impl EquipProfileController {
         self.awaiting_identify = 0;
         self.dequipping = 0;
         self.equipping = 0;
-        locks.release(ActionLockKind::ItemUse);
-        locks.release(ActionLockKind::Navigation);
+        if was_load {
+            // A dry run never held them: they are somebody else's.
+            locks.release(ActionLockKind::ItemUse);
+            locks.release(ActionLockKind::Navigation);
+        }
         was_load
     }
 
@@ -953,12 +978,6 @@ fn find_owned(call: &mut UbCall<'_>, object_id: u32) -> Option<InventoryItem> {
 
 fn is_equipped(call: &mut UbCall<'_>, object_id: u32) -> bool {
     find_owned(call, object_id).is_some_and(|item| item.equipped_location != 0)
-}
-
-fn has_appraisal_data(call: &mut UbCall<'_>, object_id: u32) -> bool {
-    call.host
-        .object(object_id)
-        .is_some_and(|known| known.has_appraisal_data)
 }
 
 fn properties_of(call: &mut UbCall<'_>, object_id: u32) -> ItemProperties {

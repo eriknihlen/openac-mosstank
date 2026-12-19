@@ -11,6 +11,7 @@
 use ac_plugin_abi::social::{FellowMember, FellowshipStatus};
 use ac_plugin_abi::world::{ObjectClass, WorldObject};
 use mosstank_dotnet::text::casing;
+use mosstank_dotnet::trim;
 
 use crate::client::FellowshipAutomation;
 use crate::object_search::{self, SearchView};
@@ -52,10 +53,6 @@ pub enum FellowCommandOutcome {
     /// The line does not parse: the dispatcher says "Bad command syntax"
     /// and the command's help.
     BadSyntax,
-}
-
-fn trim(text: &str) -> &str {
-    text.trim_matches(casing::is_white_space)
 }
 
 /// The reference's grammar:

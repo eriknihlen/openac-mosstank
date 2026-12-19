@@ -661,3 +661,44 @@ fn an_npc_is_described_with_show_npc_info_on() {
     select(&mut rig, 90);
     assert_eq!(rig.single_message(), "[UB] ItemInfo: Town Crier ");
 }
+
+/// The server marks an enchantment active on the item in the one spell list
+/// its appraisal gives: it is taken off the item's own value, not named.
+#[test]
+fn an_active_enchantment_is_taken_off_and_not_named() {
+    let line = |spell_ids: Vec<u32>| {
+        let mut rig = enabled();
+        let object = WorldObject {
+            object_id: 61,
+            name: "Wand".to_owned(),
+            object_class: ObjectClass::WandStaffOrb,
+            is_owned: true,
+            container_id: 1,
+            has_appraisal_data: true,
+            spell_ids: spell_ids.clone(),
+            ..WorldObject::default()
+        };
+        let item = InventoryItem {
+            object_id: 61,
+            name: "Wand".to_owned(),
+            container_id: 1,
+            appraised_spell_ids: spell_ids,
+            ..InventoryItem::default()
+        };
+        let properties = ItemProperties {
+            floats: vec![(29, 1.20)],
+            ..ItemProperties::default()
+        };
+        carry(&mut rig, object, item, properties);
+        rig.host
+            .meta
+            .spells
+            .extend([spell(1605, "Defender VI", 157, 250)]);
+        select(&mut rig, 61);
+        rig.single_message()
+    };
+    let active = line(vec![0x8000_0000 | 1605]);
+    assert!(!active.contains("Defender"), "{active}");
+    assert!(!active.contains("Unknown"), "{active}");
+    assert_ne!(active, line(Vec::new()), "the enchantment counts");
+}

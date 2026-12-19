@@ -488,16 +488,11 @@ impl MacroContext for TankCx<'_> {
         let mut locks = self.core.locks.borrow_mut();
         format!(
             "   I={}, N={}, S={}",
-            pascal(locks.is_locked(ActionLockKind::ItemUse)),
-            pascal(locks.is_locked(ActionLockKind::Navigation)),
-            pascal(locks.is_locked(ActionLockKind::Salvage))
+            mosstank_dotnet::bool_text(locks.is_locked(ActionLockKind::ItemUse)),
+            mosstank_dotnet::bool_text(locks.is_locked(ActionLockKind::Navigation)),
+            mosstank_dotnet::bool_text(locks.is_locked(ActionLockKind::Salvage))
         )
     }
-}
-
-/// .NET's `bool.ToString()`.
-fn pascal(value: bool) -> &'static str {
-    if value { "True" } else { "False" }
 }
 
 impl IdlePeaceContext for TankCx<'_> {

@@ -3,11 +3,11 @@
 
 use std::rc::Rc;
 
-use crate::dictionary::DotNetDictionary;
 use crate::engine::ExpressionProgram;
 use crate::error::{EvaluationError, ExpressionError, Fault};
 use crate::reference_arguments;
 use crate::value::{ChangeCounter, ExpressionValue};
+use mosstank_dotnet::collections::OrdinalStringMap;
 
 /// Which variables: `$` session, `@` persistent (saved with the
 /// character), `&` global (shared by every character on the server).
@@ -65,10 +65,10 @@ pub type Globals<'g> = Option<&'g mut dyn GlobalVariableStore>;
 pub struct ExpressionState {
     // Variable names of every scope are case-sensitive: `R` and `r` are two
     // variables.
-    session: DotNetDictionary<ExpressionValue>,
-    persistent: DotNetDictionary<ExpressionValue>,
-    global: DotNetDictionary<ExpressionValue>,
-    global_reads: Vec<DotNetDictionary<ExpressionValue>>,
+    session: OrdinalStringMap<ExpressionValue>,
+    persistent: OrdinalStringMap<ExpressionValue>,
+    global: OrdinalStringMap<ExpressionValue>,
+    global_reads: Vec<OrdinalStringMap<ExpressionValue>>,
     shares_globals: bool,
     persistent_writes: u64,
     changes: ChangeCounter,
@@ -103,9 +103,9 @@ impl ExpressionState {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            session: DotNetDictionary::new(),
-            persistent: DotNetDictionary::new(),
-            global: DotNetDictionary::new(),
+            session: OrdinalStringMap::new(),
+            persistent: OrdinalStringMap::new(),
+            global: OrdinalStringMap::new(),
             global_reads: Vec::new(),
             shares_globals: false,
             persistent_writes: 0,
@@ -138,7 +138,7 @@ impl ExpressionState {
     /// Opens one top-level evaluation: within it a global variable is read
     /// from the shared store once, and the same value is handed back after.
     pub fn begin_evaluation(&mut self) {
-        self.global_reads.push(DotNetDictionary::new());
+        self.global_reads.push(OrdinalStringMap::new());
     }
 
     /// Closes the evaluation [`Self::begin_evaluation`] opened. When it
@@ -173,7 +173,7 @@ impl ExpressionState {
         Ok(())
     }
 
-    fn table(&self, scope: ExpressionVariableScope) -> &DotNetDictionary<ExpressionValue> {
+    fn table(&self, scope: ExpressionVariableScope) -> &OrdinalStringMap<ExpressionValue> {
         match scope {
             ExpressionVariableScope::Session => &self.session,
             ExpressionVariableScope::Persistent => &self.persistent,
@@ -184,7 +184,7 @@ impl ExpressionState {
     fn table_mut(
         &mut self,
         scope: ExpressionVariableScope,
-    ) -> &mut DotNetDictionary<ExpressionValue> {
+    ) -> &mut OrdinalStringMap<ExpressionValue> {
         match scope {
             ExpressionVariableScope::Session => &mut self.session,
             ExpressionVariableScope::Persistent => &mut self.persistent,
@@ -234,7 +234,7 @@ impl ExpressionState {
             }
             let value = store.try_get(name)?.unwrap_or_default();
             if let Some(reads) = self.global_reads.last_mut() {
-                reads.insert(name, value.clone());
+                reads.set(name, value.clone());
             }
             return Ok(value);
         }
@@ -304,7 +304,7 @@ impl ExpressionState {
         if scope == ExpressionVariableScope::Persistent {
             crate::json::require_savable(&value)?;
         }
-        self.table_mut(scope).insert(name, value.clone());
+        self.table_mut(scope).set(name, value.clone());
         self.written(scope);
         Ok(value)
     }
@@ -335,7 +335,7 @@ impl ExpressionState {
             return store.remove(name);
         }
         self.written(scope);
-        Ok(self.table_mut(scope).remove(name))
+        Ok(self.table_mut(scope).remove(name).is_some())
     }
 
     /// Removes every variable of a scope.
@@ -406,7 +406,7 @@ impl ExpressionState {
         let table = self.table_mut(scope);
         table.clear();
         for (name, value) in values {
-            table.insert(&name, value);
+            table.insert(name, value);
         }
         self.written(scope);
         Ok(())
@@ -467,7 +467,7 @@ impl std::fmt::Debug for ExpressionFunction {
 /// The functions expressions may call.
 #[derive(Debug, Clone, Default)]
 pub struct FunctionRegistry {
-    functions: DotNetDictionary<ExpressionFunction>,
+    functions: OrdinalStringMap<ExpressionFunction>,
 }
 
 impl FunctionRegistry {
@@ -537,7 +537,7 @@ impl FunctionRegistry {
             description: description.to_owned(),
         };
         assert!(
-            self.functions.try_add(name, function),
+            self.functions.try_add(name.to_owned(), function),
             "Expression function '{name}' is already registered."
         );
     }

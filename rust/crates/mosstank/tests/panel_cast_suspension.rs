@@ -652,7 +652,9 @@ fn random_helper_buffs_go_to_a_nearby_fellow_with_the_setting_on() {
     automation.item_entries = vec![common::item(10, "War Wand", 0x0000_8000)];
     automation.equipment = vec![equipment_item(10, "War Wand", 0x0000_8000)];
     automation.skills = vec![skill(33, "Life Magic", 300)];
-    automation.set_known_self_buffs(vec![named_spell(500, 600, "Armor Other I", 33)]);
+    // As OpenAC: the self-buff list has no "Other" spell, the spellbook does.
+    automation.catalog_spells = vec![named_spell(500, 600, "Armor Other I", 33)];
+    automation.known_spell_ids.insert(500);
     automation.combat.mode = CombatMode::Magic;
     automation.world_objects.push(WorldObject {
         object_id: 0x5000_0009,

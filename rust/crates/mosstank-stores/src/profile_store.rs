@@ -13,12 +13,14 @@ use mosstank_settings::items::assist_items;
 use mosstank_settings::model::AllSettings;
 use mosstank_settings::{defaults, options, profile};
 
-use crate::directory::{self, SETTINGS_FOLDER, VtankCharacterBinding};
+use crate::directory::{self, SETTINGS_FOLDER};
+use crate::identity::CharacterIdentity;
 use crate::layout;
 use crate::legacy::{
     LegacyProfileDocument, LegacyRosterDocument, PreferencesDocument, meta_interval,
 };
-use crate::recovery::{self, sha256_hex};
+use crate::legacy_json;
+use crate::recovery;
 use crate::sidecar::{
     DynamicSettingDocument, KeptRules, SideCarDocument, SideCarOutcome, SideCarRead,
 };
@@ -59,7 +61,7 @@ pub enum ProfileLoad {
 #[derive(Debug, Clone)]
 pub struct ProfileStore {
     preferences: PreferencesDocument,
-    character_name: String,
+    identity: CharacterIdentity,
     selected: String,
     pending_legacy_bare_name: Option<String>,
     current_database: Option<VtankDatabase>,
@@ -67,7 +69,6 @@ pub struct ProfileStore {
     active_file_name: Option<String>,
     has_active_profile: bool,
     roster_swept: bool,
-    server: String,
     recovery_notice: Option<String>,
     load_failure_notice: Option<String>,
     save_failure_notice: Option<String>,
@@ -105,12 +106,7 @@ fn normalize_name(name: Option<&str>) -> String {
 
 /// The key an old JSON profile was saved under.
 fn legacy_profile_key(value: &str, by_character: bool) -> String {
-    let identity = format!(
-        "{}{}",
-        if by_character { "char:" } else { "named:" },
-        casing::to_upper_invariant(value.trim())
-    );
-    format!("profiles/macro/{}.json", sha256_hex(&identity))
+    legacy_json::hashed_key("macro", value, by_character)
 }
 
 /// The side-car's key, built from the settings file's own name, never its
@@ -149,29 +145,7 @@ fn read_json<T>(
     key: &str,
     parse: impl Fn(&str) -> Result<Option<T>, String>,
 ) -> Option<T> {
-    let storage = host.storage(Root::Plugin);
-    if !storage.is_available() {
-        return None;
-    }
-    let text = match storage.read_text(key) {
-        Ok(text) => text,
-        Err(error) => {
-            let notice = recovery::preserve(host, "macro", key, None, &error);
-            host.log().warn(&notice);
-            *recovery_notice = Some(notice);
-            return None;
-        }
-    };
-    let text = text.filter(|text| !casing::is_white_space_only(text))?;
-    match parse(&text) {
-        Ok(document) => document,
-        Err(error) => {
-            let notice = recovery::preserve(host, "macro", key, Some(&text), &error);
-            host.log().warn(&notice);
-            *recovery_notice = Some(notice);
-            None
-        }
-    }
+    legacy_json::read(host, recovery_notice, "macro", key, parse)
 }
 
 /// How a settings load begins: over already (the file would not read), or
@@ -263,7 +237,7 @@ impl ProfileStore {
         .unwrap_or_default();
         Self {
             preferences,
-            character_name: String::new(),
+            identity: CharacterIdentity::default(),
             selected: BY_CHARACTER.to_owned(),
             pending_legacy_bare_name: None,
             current_database: None,
@@ -271,7 +245,6 @@ impl ProfileStore {
             active_file_name: None,
             has_active_profile: false,
             roster_swept: false,
-            server: String::new(),
             recovery_notice,
             load_failure_notice: None,
             save_failure_notice: None,
@@ -297,8 +270,8 @@ impl ProfileStore {
     #[must_use]
     pub fn picker_inputs(&self) -> (&str, &str, bool, String) {
         (
-            &self.character_name,
-            &self.server,
+            &self.identity.character,
+            &self.identity.server,
             self.preferences.mine_only,
             self.current_file_name(),
         )
@@ -371,11 +344,7 @@ impl ProfileStore {
     /// to write.
     #[must_use]
     pub fn has_character_name(&self) -> bool {
-        !self.character_name.is_empty()
-    }
-
-    fn can_bind_files(&self) -> bool {
-        !self.character_name.is_empty() && !self.server.is_empty()
+        self.identity.is_named()
     }
 
     /// The picker's names: `By char`, then the settings files.
@@ -387,8 +356,8 @@ impl ProfileStore {
         let mut names = vec![BY_CHARACTER.to_owned()];
         for entry in directory::list_settings_profiles(
             host.storage(Root::Profiles),
-            &self.character_name,
-            &self.server,
+            &self.identity.character,
+            &self.identity.server,
             self.preferences.mine_only,
             Some(&current),
         )? {
@@ -404,43 +373,30 @@ impl ProfileStore {
     /// identity never replaces an established one. Whether it changed.
     ///
     /// # Errors
-    /// The binding file exists but cannot be read.
+    /// The binding file exists but cannot be read: the store is then bound to
+    /// nobody and saves nothing until a later call binds it.
     pub fn bind_character(
         &mut self,
         host: &mut dyn StoreHost,
         character_name: Option<&str>,
     ) -> Result<bool, StoreError> {
-        let normalized = directory::canonical_character_key(character_name);
-        let server = host.world_name();
-        if normalized.is_empty() || (server.is_empty() && !self.server.is_empty()) {
-            return Ok(false);
-        }
-        if ordinal::equals_ignore_case(&normalized, &self.character_name)
-            && ordinal::equals_ignore_case(&server, &self.server)
-        {
-            return Ok(false);
-        }
-        self.character_name = normalized;
-        self.server = server;
+        // Bound to nobody after an error: the gone character's profile goes
+        // as well.
+        let (binding, result) = match self.identity.rebind(host, character_name) {
+            Ok(None) => return Ok(false),
+            Ok(Some(binding)) => (binding, Ok(true)),
+            Err(error) => (None, Err(error)),
+        };
         self.pending_legacy_bare_name = None;
         self.current_database = None;
         self.current_database_file_name = None;
         self.active_file_name = None;
         self.has_active_profile = false;
-        let binding = if self.can_bind_files() {
-            directory::try_read_character_binding(
-                host.storage(Root::Profiles),
-                &self.character_name,
-                &self.server,
-            )?
-        } else {
-            None
-        };
         self.selected = match binding {
             Some(bound) if !bound.settings_file_name.is_empty() => bound.settings_file_name,
             _ => BY_CHARACTER.to_owned(),
         };
-        Ok(true)
+        result
     }
 
     /// Shows only this character's profiles, or every one; a selection the
@@ -485,7 +441,7 @@ impl ProfileStore {
     fn sub_profile_key(&self, normalized: &str) -> String {
         to_key(&format!(
             "{}{normalized}.usd",
-            directory::sub_profile_prefix(&self.character_name, &self.server)
+            directory::sub_profile_prefix(&self.identity.character, &self.identity.server)
         ))
     }
 
@@ -586,8 +542,8 @@ impl ProfileStore {
         let file_name = to_file_name(normalized);
         if directory::is_hidden_from_other_characters(
             &file_name,
-            &self.character_name,
-            &self.server,
+            &self.identity.character,
+            &self.identity.server,
         ) {
             return Ok(None);
         }
@@ -629,6 +585,15 @@ impl ProfileStore {
         if copy_current && let Err(notice) = self.can_replace_existing(host, &file_name)? {
             return Ok((false, notice));
         }
+        // A new profile's defaults go into the live settings, which come back
+        // when it cannot be written.
+        let before = (!copy_current).then(|| {
+            (
+                settings.clone(),
+                no_buff_item_names.clone(),
+                log_channels.clone(),
+            )
+        });
         let (database, sidecar) = if copy_current {
             // The whole document: imported tables and custom cells are
             // profile data.
@@ -657,8 +622,18 @@ impl ProfileStore {
             assist_items::apply(&mut settings.combat);
             (database, sidecar.write())
         };
-        self.write_usd_text(host, &file_name, &database.render());
-        self.write_json(host, &side_car_key(&file_name), sidecar);
+        if !self.write_json(host, &side_car_key(&file_name), sidecar)
+            || !self.write_usd_text(host, &file_name, &database.render())
+        {
+            if let Some(before) = before {
+                (*settings, *no_buff_item_names, *log_channels) = before;
+            }
+            let reason = self.save_failure_notice.clone().unwrap_or_default();
+            return Ok((
+                false,
+                format!("Settings profile {normalized} could not be saved: {reason}"),
+            ));
+        }
         self.current_database = Some(database);
         self.current_database_file_name = Some(file_name.clone());
         self.active_file_name = Some(file_name.clone());
@@ -763,8 +738,18 @@ impl ProfileStore {
         settings: &mut AllSettings,
         no_buff_item_names: &mut OrdinalStringSet,
     ) -> Result<SettingsLoadStart, StoreError> {
-        self.sweep_legacy_roster_if_needed(host)?;
-        self.migrate_legacy_if_needed(host, settings, no_buff_item_names)?;
+        if let Err(error) = self.sweep_legacy_roster_if_needed(host) {
+            self.keep_active_profile();
+            return Err(error);
+        }
+        if !self.migrate_legacy_if_needed(host, settings, no_buff_item_names)? {
+            let file_name = self.current_file_name();
+            self.last_load_key = Some(file_name.clone());
+            self.load_failure_notice = Some(format!(
+                "The old settings profile could not be written as {file_name}, and was kept."
+            ));
+            return Ok(SettingsLoadStart::Done(ProfileLoad::Failed));
+        }
         if !self.has_character_name() && ordinal::equals_ignore_case(&self.selected, BY_CHARACTER) {
             // Nobody is named yet: the shipped defaults stand in, in memory
             // only, until a name arrives.
@@ -773,7 +758,7 @@ impl ProfileStore {
         }
         let file_name = self.current_file_name();
         self.last_load_key = Some(file_name.clone());
-        let Some(text) = self.read_usd_text(host, &file_name)? else {
+        let Some(text) = self.read_selected_text(host, &file_name)? else {
             // VTank seeds a missing file from the shipped defaults.
             let fresh = seed_from_defaults(settings);
             self.current_database = Some(fresh);
@@ -808,11 +793,7 @@ impl ProfileStore {
                 }
                 host.log().error(&format!("MossTank {failure}"));
                 self.load_failure_notice = Some(failure);
-                if self.has_active_profile
-                    && let Some(active) = &self.active_file_name
-                {
-                    self.selected = active.clone();
-                }
+                self.keep_active_profile();
                 return Ok(SettingsLoadStart::Done(ProfileLoad::Failed));
             }
         };
@@ -1187,7 +1168,7 @@ impl ProfileStore {
             let owned = match entry.owner.as_deref() {
                 None => true,
                 Some(owner) if casing::is_white_space_only(owner) => true,
-                Some(owner) => ordinal::equals_ignore_case(owner.trim(), &self.character_name),
+                Some(owner) => ordinal::equals_ignore_case(owner.trim(), &self.identity.character),
             };
             if !owned {
                 remaining.push(Some(entry));
@@ -1219,13 +1200,15 @@ impl ProfileStore {
                     host.log().warn(&warning);
                 }
                 let database = profile::create_new(&mut settings).map_err(|error| error.0)?;
-                self.write_usd_text(host, &file_name, &database.render());
                 let text = SideCarDocument::capture_and_write(
                     &settings,
                     &no_buff_item_names,
                     &IgnoreCaseStringSet::new(),
                 );
-                self.write_json(host, &side_car_key(&file_name), text);
+                if !self.write_migrated(host, &file_name, &database, text) {
+                    remaining.push(Some(entry));
+                    continue;
+                }
             }
             let plugin = host.storage(Root::Plugin);
             if plugin.is_available() {
@@ -1258,21 +1241,22 @@ impl ProfileStore {
     /// When the selected `.usd` does not exist but its old JSON profile
     /// does: the JSON goes into the live settings, the `.usd` and side-car
     /// are written, and the JSON key is removed. Never overwrites a `.usd`.
+    /// False when there was one and it could not be written: it stays.
     fn migrate_legacy_if_needed(
         &mut self,
         host: &mut dyn StoreHost,
         settings: &mut AllSettings,
         no_buff_item_names: &mut OrdinalStringSet,
-    ) -> Result<(), StoreError> {
+    ) -> Result<bool, StoreError> {
         let file_name = self.current_file_name();
-        if self.read_usd_text(host, &file_name)?.is_some() {
+        if self.read_selected_text(host, &file_name)?.is_some() {
             self.pending_legacy_bare_name = None;
-            return Ok(());
+            return Ok(true);
         }
         let by_character = ordinal::equals_ignore_case(&self.selected, BY_CHARACTER);
         let mut legacy_key = match &self.pending_legacy_bare_name {
             Some(bare) if !bare.is_empty() => Some(legacy_profile_key(bare, false)),
-            _ if by_character => Some(legacy_profile_key(&self.character_name, true)),
+            _ if by_character => Some(legacy_profile_key(&self.identity.character, true)),
             _ => None,
         };
         let mut legacy = match &legacy_key {
@@ -1298,7 +1282,7 @@ impl ProfileStore {
         }
         let Some(legacy) = legacy else {
             self.pending_legacy_bare_name = None;
-            return Ok(());
+            return Ok(true);
         };
         let legacy_key = legacy_key.unwrap_or_default();
         let mut warnings = Vec::new();
@@ -1314,13 +1298,14 @@ impl ProfileStore {
             host.log().warn(&warning);
         }
         let database = profile::create_new(settings).map_err(|error| error.0)?;
-        self.write_usd_text(host, &file_name, &database.render());
         let text = SideCarDocument::capture_and_write(
             settings,
             no_buff_item_names,
             &IgnoreCaseStringSet::new(),
         );
-        self.write_json(host, &side_car_key(&file_name), text);
+        if !self.write_migrated(host, &file_name, &database, text) {
+            return Ok(false);
+        }
         self.current_database = Some(database);
         self.current_database_file_name = Some(file_name.clone());
         let plugin = host.storage(Root::Plugin);
@@ -1331,7 +1316,21 @@ impl ProfileStore {
         host.log().warn(&format!(
             "Migrated legacy MossTank settings profile '{legacy_key}' to '{file_name}'."
         ));
-        Ok(())
+        Ok(true)
+    }
+
+    /// Writes what an old JSON profile becomes; whether both files were
+    /// written, so the JSON may go. The `.usd` is last: once it is there,
+    /// the JSON is not read again.
+    fn write_migrated(
+        &mut self,
+        host: &mut dyn StoreHost,
+        file_name: &str,
+        database: &VtankDatabase,
+        side_car: Result<String, String>,
+    ) -> bool {
+        self.write_json(host, &side_car_key(file_name), side_car)
+            && self.write_usd_text(host, file_name, &database.render())
     }
 
     // ---- File naming and storage -------------------------------------------
@@ -1341,8 +1340,8 @@ impl ProfileStore {
     pub fn current_file_name(&self) -> String {
         if ordinal::equals_ignore_case(&self.selected, BY_CHARACTER) {
             to_key(&directory::auto_character_file_name(
-                &self.character_name,
-                &self.server,
+                &self.identity.character,
+                &self.identity.server,
                 "usd",
             ))
         } else {
@@ -1381,28 +1380,9 @@ impl ProfileStore {
     }
 
     fn write_binding(&self, host: &mut dyn StoreHost) -> Result<(), StoreError> {
-        let storage = host.storage(Root::Profiles);
-        if !self.can_bind_files() || !storage.is_available() {
-            return Ok(());
-        }
         let current = self.current_file_name();
-        let existing =
-            directory::try_read_character_binding(storage, &self.character_name, &self.server)?
-                .unwrap_or(VtankCharacterBinding {
-                    settings_file_name: current.clone(),
-                    loot_file_name: String::new(),
-                    nav_file_name: String::new(),
-                    meta_file_name: None,
-                });
-        directory::write_character_binding(
-            storage,
-            &self.character_name,
-            &self.server,
-            &VtankCharacterBinding {
-                settings_file_name: current,
-                ..existing
-            },
-        )
+        self.identity
+            .write_binding(host, |binding| binding.settings_file_name = current)
     }
 
     fn read_usd_text(
@@ -1415,6 +1395,43 @@ impl ProfileStore {
             storage.read_text(file_name)
         } else {
             Ok(None)
+        }
+    }
+
+    /// The file the last load read, or tried to read, by the name it shows
+    /// under.
+    #[must_use]
+    pub fn last_load_name(&self) -> Option<String> {
+        self.last_load_key
+            .as_deref()
+            .filter(|key| !key.is_empty())
+            .map(strip_folder)
+    }
+
+    /// The text of the selected file, for its load. One the storage fails
+    /// does not stay selected: the live settings are the active profile's,
+    /// and the next save would write them over it.
+    fn read_selected_text(
+        &mut self,
+        host: &mut dyn StoreHost,
+        file_name: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let text = self.read_usd_text(host, file_name);
+        if text.is_err() {
+            self.keep_active_profile();
+        }
+        text
+    }
+
+    /// The load of the selected file failed with nothing applied: the
+    /// active profile, if there is one, is the selected one again.
+    fn keep_active_profile(&mut self) {
+        self.last_load_key = Some(self.current_file_name());
+        if self.has_active_profile
+            && let Some(active) = &self.active_file_name
+        {
+            self.selected.clone_from(active);
+            self.pending_legacy_bare_name = None;
         }
     }
 

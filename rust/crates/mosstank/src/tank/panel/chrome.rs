@@ -365,16 +365,16 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         // it was.
         "ToggleNavigation" => {
             cx.core.settings.navigation.enabled = !cx.core.settings.navigation.enabled;
-            cx.core.save_route_profile(cx.client);
+            cx.core.request_profile_save();
         }
         "ToggleNavigationPriority" => {
             cx.core.settings.navigation.priority = !cx.core.settings.navigation.priority;
-            cx.core.save_route_profile(cx.client);
+            cx.core.request_profile_save();
         }
         "ToggleFollowAroundCorners" => {
             let navigation = &mut cx.core.settings.navigation;
             navigation.follow_around_corners = !navigation.follow_around_corners;
-            cx.core.save_route_profile(cx.client);
+            cx.core.request_profile_save();
         }
         "ToggleMeta" => {
             // The checkbox writes the stored setting, not just the engine.
@@ -448,7 +448,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             50.0,
             |cx, distance| {
                 cx.core.settings.navigation.minimum_distance_meters = distance;
-                cx.core.save_route_profile(cx.client);
+                cx.core.request_profile_save();
             },
             false,
         ),

@@ -55,6 +55,9 @@ struct PendingAppraisal {
     waited: f64,
 }
 
+/// What the page says before anything was done on it.
+const OPENING_NOTICE: &str = "Select an item in your inventory, then add it here.";
+
 /// The page and the manager behind it.
 #[derive(Debug, Clone)]
 pub struct TinkerPage {
@@ -105,7 +108,7 @@ impl TinkerPage {
             manager: TinkerJobManager::new(),
             item_id: 0,
             item_label: "[None]".to_owned(),
-            notice: "Select an item in your inventory, then add it here.".to_owned(),
+            notice: OPENING_NOTICE.to_owned(),
             salvage_names: salvage,
             salvage_choice,
             minimum_percent_draft: None,
@@ -311,7 +314,7 @@ impl TinkerPage {
     /// Appraises the item, unless an appraisal of it is already in, and
     /// then takes the step (the reference's `Assessor.Job` with one item).
     fn appraise_then(&mut self, call: &mut UbCall<'_>, object_id: u32, then: AfterAppraisal) {
-        let needed = !has_appraisal_data(call, object_id);
+        let needed = !super::has_appraisal_data(call, object_id);
         call.write_ub(&format!(
             "new Assessor.Job initialized with {} items...",
             usize::from(needed)
@@ -345,7 +348,7 @@ impl TinkerPage {
             return;
         };
         let object_id = pending.object_id;
-        if has_appraisal_data(call, object_id) {
+        if super::has_appraisal_data(call, object_id) {
             let then = pending.then;
             self.appraisal = None;
             self.after_appraisal(call, object_id, then);
@@ -381,6 +384,18 @@ impl TinkerPage {
         self.appraisal = None;
         self.manager.stop();
         "Stopped.".clone_into(&mut self.notice);
+    }
+
+    /// The session ended or began: the run and its plan are dropped, with
+    /// the item they were for; the salvage choices stay.
+    pub fn reset(&mut self) {
+        self.appraisal = None;
+        self.manager.stop();
+        self.item_id = 0;
+        "[None]".clone_into(&mut self.item_label);
+        OPENING_NOTICE.clone_into(&mut self.notice);
+        self.tinker_row_index = -1;
+        self.imbue_row_index = -1;
     }
 
     /// Which attempt each Tinker row is.
@@ -697,11 +712,4 @@ fn row_color(row: &TinkerListRow) -> u32 {
         Some(false) => TINKER_FAILURE_COLOR,
         None => TINKER_ROW_COLOR,
     }
-}
-
-/// An appraisal of the object has arrived.
-fn has_appraisal_data(call: &mut UbCall<'_>, object_id: u32) -> bool {
-    call.host
-        .object(object_id)
-        .is_some_and(|known| known.has_appraisal_data)
 }

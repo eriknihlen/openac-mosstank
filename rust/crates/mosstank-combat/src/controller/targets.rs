@@ -201,8 +201,8 @@ impl CombatController {
                     format_f32(target.relative_angle_degrees, "F1").unwrap_or_default(),
                     rule.rule.expression(),
                     rule.priority(),
-                    if rule.actions().attacks() { "True" } else { "False" },
-                    if rule.actions().uses_streak() { "True" } else { "False" },
+                    mosstank_dotnet::bool_text(rule.actions().attacks()),
+                    mosstank_dotnet::bool_text(rule.actions().uses_streak()),
                 ),
             );
         }

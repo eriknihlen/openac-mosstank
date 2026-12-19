@@ -6,9 +6,9 @@
 //! standing within a distance. Only the profile question takes time, and
 //! only it ever holds the character.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
-use ac_plugin_abi::items::{InventoryItem, ItemStatus};
+use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::world::{ItemProperties, ObjectClass};
 use mosstank_dotnet::text::{casing, ordinal};
 use mosstank_formats::utl::{LootAction, LootRule};
@@ -16,19 +16,13 @@ use mosstank_meta::host::MetaHost;
 use openac_plugin_compat::number::{self, NumberStyles};
 use openac_plugin_compat::regex::{DotNetRegex, RegexOptions};
 
+use super::appraisals::{self, AppraisalRequests};
 use crate::chat::{self, tools};
 use crate::commands::{UbCall, split_head, strip_extension};
 
 const IDLE_STATUS: &str = "Item counter idle.";
 /// How often a waiting count says how much is left.
 const PROGRESS_INTERVAL_SECONDS: f64 = 10.0;
-/// One appraisal request every 499 ms, the corpse identifier's cadence.
-const IDENTIFY_REQUEST_INTERVAL_SECONDS: f64 = 0.499;
-/// How long one request waits before it counts as unanswered.
-const IDENTIFY_TIMEOUT_SECONDS: f64 = 10.0;
-/// Failed requests one item gets before it is decided from what the client
-/// already holds.
-const MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM: i32 = 3;
 /// The outside limit on one count, three minutes.
 const COUNT_DEADLINE_SECONDS: f64 = 180.0;
 
@@ -67,14 +61,11 @@ pub struct InventoryCountController {
     rules: Vec<LootRule>,
     counted: Vec<(u32, CountedItem)>,
     outstanding: HashSet<u32>,
-    identify_attempts: HashMap<u32, i32>,
+    appraisals: AppraisalRequests,
     profile_name: String,
     reported_missing_profile: Option<String>,
     foreground: bool,
     deferred: bool,
-    awaiting_object_id: u32,
-    awaiting_seconds: f64,
-    since_request: f64,
     since_progress: f64,
     since_start: f64,
     is_running: bool,
@@ -96,14 +87,11 @@ impl InventoryCountController {
             rules: Vec::new(),
             counted: Vec::new(),
             outstanding: HashSet::new(),
-            identify_attempts: HashMap::new(),
+            appraisals: AppraisalRequests::default(),
             profile_name: String::new(),
             reported_missing_profile: None,
             foreground: false,
             deferred: false,
-            awaiting_object_id: 0,
-            awaiting_seconds: 0.0,
-            since_request: 0.0,
             since_progress: 0.0,
             since_start: 0.0,
             is_running: false,
@@ -292,11 +280,7 @@ impl InventoryCountController {
 
         self.counted.clear();
         self.outstanding.clear();
-        self.identify_attempts.clear();
-        self.awaiting_object_id = 0;
-        self.awaiting_seconds = 0.0;
-        // Armed, so the first request can go out on the first frame.
-        self.since_request = IDENTIFY_REQUEST_INTERVAL_SECONDS;
+        self.appraisals = AppraisalRequests::armed();
         self.since_progress = 0.0;
         self.since_start = 0.0;
         self.deferred = false;
@@ -353,10 +337,9 @@ impl InventoryCountController {
             return false;
         }
         let elapsed = elapsed_seconds.max(0.0);
-        self.since_request += elapsed;
         self.since_progress += elapsed;
         self.since_start += elapsed;
-        self.observe_appraisal(call, elapsed);
+        self.appraisals.advance(call, elapsed);
         self.scan(call);
         if self.outstanding.is_empty() {
             self.complete(call);
@@ -445,7 +428,7 @@ impl InventoryCountController {
         if !call.host.loot_needs_identify(item, properties, &self.rules) {
             return false;
         }
-        if self.attempts_spent(item.object_id) >= MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM {
+        if self.appraisals.is_out_of_attempts(item.object_id) {
             return false;
         }
         !has_appraisal_data
@@ -474,79 +457,25 @@ impl InventoryCountController {
         None
     }
 
-    /// Watches the request in flight: an answer frees the slot; silence past
-    /// the timeout, or a question the client has given up on, spends one of
-    /// the item's attempts.
-    fn observe_appraisal(&mut self, call: &mut UbCall<'_>, elapsed: f64) {
-        if self.awaiting_object_id == 0 {
-            return;
-        }
-        self.awaiting_seconds += elapsed;
-        if call
-            .host
-            .object(self.awaiting_object_id)
-            .is_some_and(|known| known.has_appraisal_data)
-        {
-            self.awaiting_object_id = 0;
-            self.awaiting_seconds = 0.0;
-            return;
-        }
-        let abandoned = call.host.appraisal().last_abandoned_id == self.awaiting_object_id;
-        if !abandoned && self.awaiting_seconds < IDENTIFY_TIMEOUT_SECONDS {
-            return;
-        }
-        self.spend_attempt(self.awaiting_object_id);
-        self.awaiting_object_id = 0;
-        self.awaiting_seconds = 0.0;
-    }
-
-    fn attempts_spent(&self, object_id: u32) -> i32 {
-        self.identify_attempts
-            .get(&object_id)
-            .copied()
-            .unwrap_or_default()
-    }
-
-    fn spend_attempt(&mut self, object_id: u32) {
-        *self.identify_attempts.entry(object_id).or_default() += 1;
-    }
-
     /// Asks about the next outstanding item when the appraisal slot is free
     /// to ask with: the looter and this count share it, and the answer
     /// belongs to whoever asked last.
     fn request_next_appraisal(&mut self, call: &mut UbCall<'_>) {
-        if self.awaiting_object_id != 0 {
+        if self.appraisals.is_awaiting() {
             return;
         }
-        if call.services.corpse_identifier_busy() || call.host.appraisal().awaiting_id != 0 {
-            self.deferred = true;
+        self.deferred = appraisals::slot_is_taken(call);
+        if self.deferred || self.appraisals.is_pausing() {
             return;
         }
-        self.deferred = false;
-        if self.since_request < IDENTIFY_REQUEST_INTERVAL_SECONDS {
-            return;
-        }
-        let mut order: Vec<u32> = self.outstanding.iter().copied().collect();
+        let mut order: Vec<u32> = self
+            .outstanding
+            .iter()
+            .copied()
+            .filter(|object_id| !self.appraisals.is_out_of_attempts(*object_id))
+            .collect();
         order.sort_unstable();
-        for object_id in order {
-            if self.attempts_spent(object_id) >= MAXIMUM_IDENTIFY_ATTEMPTS_PER_ITEM {
-                continue;
-            }
-            let result = call.host.identify(object_id);
-            if result.accepted() {
-                self.awaiting_object_id = object_id;
-                self.awaiting_seconds = 0.0;
-                self.since_request = 0.0;
-                return;
-            }
-            // Busy is the client's own backpressure and says nothing about
-            // this item; anything else is a refusal of this item and costs
-            // it one attempt.
-            if result.status == ItemStatus::Busy {
-                return;
-            }
-            self.spend_attempt(object_id);
-        }
+        self.appraisals.ask(call, &order);
     }
 
     fn report_progress(&mut self, call: &mut UbCall<'_>) {
@@ -568,8 +497,7 @@ impl InventoryCountController {
     fn complete(&mut self, call: &mut UbCall<'_>) {
         let tally = self.build_tally();
         self.is_running = false;
-        self.awaiting_object_id = 0;
-        self.awaiting_seconds = 0.0;
+        self.appraisals = AppraisalRequests::default();
         self.deferred = false;
         self.status = format!("Counted {}: {}.", self.profile_name, tally.total);
         if self.foreground {
@@ -630,14 +558,11 @@ impl InventoryCountController {
         self.rules.clear();
         self.counted.clear();
         self.outstanding.clear();
-        self.identify_attempts.clear();
+        self.appraisals = AppraisalRequests::default();
         self.profile_name.clear();
         self.reported_missing_profile = None;
         self.foreground = false;
         self.deferred = false;
-        self.awaiting_object_id = 0;
-        self.awaiting_seconds = 0.0;
-        self.since_request = 0.0;
         self.since_progress = 0.0;
         self.since_start = 0.0;
         self.is_running = false;

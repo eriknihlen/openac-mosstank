@@ -18,11 +18,6 @@ use super::rules::combat_turn;
 use super::{Core, TankCx};
 use crate::client::TankClient;
 
-/// .NET's `bool.ToString()`.
-fn pascal(value: bool) -> &'static str {
-    if value { "True" } else { "False" }
-}
-
 /// `EquipItemsFor`: one equipment step towards the named monster's gear.
 pub(super) fn equip_items_for(cx: &mut TankCx<'_>, monster_name: &str) {
     if monster_name.is_empty() {
@@ -45,7 +40,7 @@ pub(super) fn equip_items_for(cx: &mut TankCx<'_>, monster_name: &str) {
         cx.client,
         &format!(
             "Changing items for monster \"{monster_name}\", ready: {}",
-            pascal(ready)
+            mosstank_dotnet::bool_text(ready)
         ),
     );
 }
@@ -121,7 +116,9 @@ pub(super) fn dump_selected_properties(client: &mut dyn TankClient) {
     let ints = with_slots(&item, &properties.ints);
     dump_table(client, "Int", &ints, |v| v.to_string());
     dump_table(client, "Int64", &properties.int64s, |v| v.to_string());
-    dump_table(client, "Bool", &properties.bools, |v| pascal(*v).to_owned());
+    dump_table(client, "Bool", &properties.bools, |v| {
+        mosstank_dotnet::bool_text(*v).to_owned()
+    });
     dump_table(client, "Float", &properties.floats, |v| {
         number::to_string_f64(*v)
     });
@@ -192,7 +189,7 @@ pub(super) fn test_selected_monster(cx: &mut TankCx<'_>) {
             resolved.rule.expression(),
             resolved.priority(),
             resolved.actions().damage_type,
-            pascal(resolved.actions().uses_primary_attack())
+            mosstank_dotnet::bool_text(resolved.actions().uses_primary_attack())
         ),
     );
     if let Some(error) = resolved
@@ -227,7 +224,10 @@ pub(super) fn test_spell(client: &mut dyn TankClient, argument: &str) {
     );
     Core::write_vtank(
         client,
-        &format!("Known: {}, cast gate: {gate:?}", pascal(known)),
+        &format!(
+            "Known: {}, cast gate: {gate:?}",
+            mosstank_dotnet::bool_text(known)
+        ),
     );
     Core::write_vtank(client, "---------------------------------");
 }
@@ -246,7 +246,7 @@ pub(super) fn test_pet(cx: &mut TankCx<'_>) {
         cx.client,
         &format!(
             "Pet can spawn: {}, test time: {}ms",
-            pascal(room),
+            mosstank_dotnet::bool_text(room),
             number::to_string_f64(milliseconds)
         ),
     );
