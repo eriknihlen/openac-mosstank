@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use ac_plugin_abi::social::{FellowMember, FellowshipStatus};
 use ac_plugin_abi::types::ChatLine;
 use mosstank_dotnet::text::{casing, ordinal};
+use mosstank_dotnet::trim;
 use openac_plugin_compat::number::{NumberStyles, parse_i32};
 
 use crate::client::FellowshipAutomation;
@@ -72,10 +73,6 @@ impl FellowVote {
 
 fn same_name(left: &str, right: &str) -> bool {
     ordinal::equals_ignore_case(left, right)
-}
-
-fn trim(text: &str) -> &str {
-    text.trim_matches(casing::is_white_space)
 }
 
 /// `bool.TryParse`: "true" or "false" in any case, spaces around allowed.

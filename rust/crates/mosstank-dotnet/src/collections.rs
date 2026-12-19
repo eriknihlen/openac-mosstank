@@ -392,6 +392,31 @@ pub type OrdinalStringSet = DotNetSet<String, Ordinal<str>>;
 /// A `Dictionary<string, V>` with `StringComparer.Ordinal`.
 pub type OrdinalStringMap<V> = DotNetDictionary<String, V, Ordinal<str>>;
 
+impl<V> OrdinalStringMap<V> {
+    /// The indexer: sets `key`, whose text is copied only when it is new.
+    pub fn set(&mut self, key: &str, value: V) {
+        if let Some(held) = self.get_mut(key) {
+            *held = value;
+        } else {
+            self.insert(key.to_owned(), value);
+        }
+    }
+
+    /// A copy as `new Dictionary(other)` makes it: entries in the source's
+    /// enumeration order, packed.
+    #[must_use]
+    pub fn copied(&self) -> Self
+    where
+        V: Clone,
+    {
+        let mut copy = Self::new();
+        for (key, value) in self.iter() {
+            copy.insert(key.clone(), value.clone());
+        }
+        copy
+    }
+}
+
 /// A `Dictionary<string, V>` with `StringComparer.OrdinalIgnoreCase`.
 pub type IgnoreCaseStringMap<V> = DotNetDictionary<String, V, OrdinalIgnoreCase>;
 

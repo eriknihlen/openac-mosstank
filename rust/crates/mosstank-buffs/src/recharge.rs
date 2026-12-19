@@ -16,9 +16,10 @@ use ac_plugin_abi::magic::SpellInfo;
 use ac_plugin_abi::peers::NetworkClient;
 use ac_plugin_abi::social::FellowMember;
 use ac_plugin_abi::world::Position;
-use mosstank_automation::Automation;
 use mosstank_automation::components::uses_blacklisted_component;
 use mosstank_automation::surface::is_assessed;
+use mosstank_automation::{Automation, SpellCatalog};
+use mosstank_combat::controller::is_profiled;
 use mosstank_data::spell_id;
 use mosstank_dotnet::text::{casing, ordinal};
 use mosstank_settings::model::{
@@ -139,17 +140,6 @@ pub fn vital_name(vital: VitalKind) -> &'static str {
     }
 }
 
-/// The vital a handler row's number names (1 health, 2 stamina, 3 mana).
-#[must_use]
-pub fn to_vital_kind(vital: i32) -> Option<VitalKind> {
-    match vital {
-        1 => Some(VitalKind::Health),
-        2 => Some(VitalKind::Stamina),
-        3 => Some(VitalKind::Mana),
-        _ => None,
-    }
-}
-
 /// A handler row's number for a vital.
 #[must_use]
 pub fn from_vital_kind(vital: VitalKind) -> i32 {
@@ -165,7 +155,7 @@ fn vitals_of(automation: &mut dyn Automation) -> Vitals {
 }
 
 fn true_false(value: bool) -> &'static str {
-    if value { "True" } else { "False" }
+    mosstank_dotnet::bool_text(value)
 }
 
 /// The ways to try for a vital, in order, and the first that has something
@@ -570,7 +560,7 @@ fn try_healers_heart(
     let mut selected: Option<InventoryItem> = None;
     let mut rank = 0;
     for item in automation.owned_items() {
-        if !combat.combat_item_names.contains(item.name.as_str()) {
+        if !is_profiled(combat, item.object_id, &item.name) {
             continue;
         }
         if item.container_id != character_id && item.wielder_id != character_id {
@@ -844,9 +834,7 @@ fn try_spell(
     }
 
     for item in items {
-        if !combat.combat_item_object_ids.contains(&item.object_id)
-            && !combat.combat_item_names.contains(item.name.as_str())
-        {
+        if !is_profiled(combat, item.object_id, &item.name) {
             continue;
         }
         if item.item_type & CASTER_ITEM_TYPE == 0 {
@@ -1326,13 +1314,7 @@ fn try_resolve_helper_spell(
     combat: &CombatSettings,
     report: &mut HelperReport<'_>,
 ) -> Option<SpellInfo> {
-    let mut tiers = known_family_spells(automation, reference.family);
-    tiers.sort_by(|a, b| {
-        b.tier
-            .cmp(&a.tier)
-            .then_with(|| b.quality().cmp(&a.quality()))
-            .then_with(|| a.spell_id.cmp(&b.spell_id))
-    });
+    let tiers = known_family_tiers(automation.spells(), reference.family);
 
     let mut skill_levels: HashMap<u32, u32> = HashMap::new();
     for skill in automation.skills() {
@@ -1365,16 +1347,29 @@ fn try_resolve_helper_spell(
     )
 }
 
-/// The spells of `family` the character knows, from the whole table.
-fn known_family_spells(automation: &mut dyn Automation, family: u32) -> Vec<SpellInfo> {
-    let table = automation.spells().table();
-    table
+/// The spells of `family` the character knows, from the whole table, best
+/// tier first. The client's self-buff list has none of the "Other" lines.
+pub(crate) fn known_family_tiers(spells: &mut dyn SpellCatalog, family: u32) -> Vec<SpellInfo> {
+    let table = spells.table();
+    let mut tiers: Vec<SpellInfo> = table
         .spells()
         .iter()
         .filter(|spell| spell.family == family)
-        .filter(|spell| automation.spells().is_known(spell.spell_id))
+        .filter(|spell| spells.is_known(spell.spell_id))
         .cloned()
-        .collect()
+        .collect();
+    sort_best_tier_first(&mut tiers);
+    tiers
+}
+
+/// Best tier first, then quality, then the lower id.
+pub(crate) fn sort_best_tier_first(tiers: &mut [SpellInfo]) {
+    tiers.sort_by(|a, b| {
+        b.tier
+            .cmp(&a.tier)
+            .then_with(|| b.quality().cmp(&a.quality()))
+            .then_with(|| a.spell_id.cmp(&b.spell_id))
+    });
 }
 
 /// The pick, then every rejected tier above it with its reason (all of them

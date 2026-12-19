@@ -1005,8 +1005,12 @@ fn a_session_reset_lets_go_of_the_readouts_icons() {
     );
     rig.ticks(1);
     assert_eq!(1, rig.paint().images.len());
+    assert!(rig.canvas().visible);
     rig.controller.reset(&mut rig.ui);
     assert_eq!([7], rig.ui.released.as_slice());
+    assert!(!rig.canvas().visible, "hidden until the next session");
+    rig.ticks(1);
+    assert!(rig.canvas().visible);
 }
 
 impl Rig {

@@ -922,6 +922,9 @@ fn a_session_reset_lets_go_of_the_images_and_asks_again_on_the_next_paint() {
     // only when it unloads.
     rig.controller.reset(&mut rig.ui);
     assert_eq!(1, rig.ui.released);
+    assert!(!rig.canvas().visible, "hidden until the next session");
+    rig.ticks(1);
+    assert!(rig.canvas().visible);
     rig.paint();
     assert_eq!(2, rig.ui.requested.len());
 

@@ -270,17 +270,17 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             let navigation = &mut cx.core.settings.navigation;
             navigation.minimum_distance_meters =
                 (navigation.minimum_distance_meters - 0.5).max(0.5);
-            cx.core.save_route_profile(cx.client);
+            cx.core.request_profile_save();
         }
         "RouteMinimumDistanceUp" => {
             let navigation = &mut cx.core.settings.navigation;
             navigation.minimum_distance_meters =
                 (navigation.minimum_distance_meters + 0.5).min(50.0);
-            cx.core.save_route_profile(cx.client);
+            cx.core.request_profile_save();
         }
         "ToggleOpenDoors" => {
             cx.core.settings.navigation.open_doors = !cx.core.settings.navigation.open_doors;
-            cx.core.save_route_profile(cx.client);
+            cx.core.request_profile_save();
         }
         "SetRouteChatDraft" => arg.text().clone_into(&mut cx.core.panel.route_chat_draft),
         "SetRoutePauseSecondsText" => {

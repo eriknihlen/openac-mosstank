@@ -797,6 +797,18 @@ fn attack_with_nothing_wielded_and_an_empty_items_profile_stops_with_the_wand_no
     assert!(index_of(&fight.surface.call_log, "EnterDefaultMode").is_none());
     assert!(index_of(&fight.surface.call_log, "EnterMode:Melee").is_none());
     assert_eq!(fight.surface.begin_count, 0);
+
+    // The next run says it again.
+    fight.controller.reset_once_per_run_warnings();
+    fight.toggle();
+    fight.tick(0.25);
+    let said = fight
+        .surface
+        .posted_system_messages
+        .iter()
+        .filter(|message| message.contains(NO_WAND_NOTICE))
+        .count();
+    assert_eq!(said, 2);
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/CombatControllerTests.cs :: AttackWithNothingWieldedWieldsTheProfiledWandAndRequestsMagic

@@ -38,6 +38,38 @@ pub fn is_decimal_digit(c: char) -> bool {
         .any(|&zero| (zero..zero + 10).contains(&code))
 }
 
+/// `string.Trim()`.
+#[must_use]
+pub fn trim(text: &str) -> &str {
+    text.trim_matches(text::casing::is_white_space)
+}
+
+/// `bool.ToString()`.
+#[must_use]
+pub const fn bool_text(value: bool) -> &'static str {
+    if value { "True" } else { "False" }
+}
+
+/// `value` in decimal, as `{value}` writes it: the same text as `to_string`,
+/// without the formatter's work, for the lists written thousands at a time.
+pub fn push_integer(out: &mut String, value: i64) {
+    if value < 0 {
+        out.push('-');
+    }
+    let mut digits = [0u8; 20];
+    let mut rest = value.unsigned_abs();
+    let mut start = digits.len();
+    loop {
+        start -= 1;
+        digits[start] = b'0' + u8::try_from(rest % 10).unwrap_or(0);
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    out.push_str(std::str::from_utf8(&digits[start..]).unwrap_or_default());
+}
+
 /// `int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture)`.
 #[must_use]
 pub fn try_parse_int(text: &str) -> Option<i32> {
@@ -279,6 +311,22 @@ mod tests {
 
     // The shortcut answers exactly what the general parser answers, for
     // every text it takes and the near misses it leaves to the parser.
+    #[test]
+    fn integers_are_written_as_the_formatter_writes_them() {
+        for value in [0, 7, -7, 10, 1_234_567_890, i64::MAX, i64::MIN] {
+            let mut out = String::from("n=");
+            push_integer(&mut out, value);
+            assert_eq!(out, format!("n={value}"));
+        }
+    }
+
+    #[test]
+    fn trim_takes_the_white_space_dotnet_takes() {
+        assert_eq!(trim("\u{3000} a b\u{a0}\t"), "a b");
+        assert_eq!(bool_text(true), "True");
+        assert_eq!(bool_text(false), "False");
+    }
+
     #[test]
     fn plain_integers_parse_as_the_general_parser_parses_them() {
         let mut texts: Vec<String> = [

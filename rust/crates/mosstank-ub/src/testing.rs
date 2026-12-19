@@ -5,31 +5,25 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use ac_plugin_abi::character::{
-    ActiveEnchantment, AdvancementKind, AdvancementResult, AdvancementStatus, Attribute,
-    OptionResult, OptionStatus, Skill, Vital,
+    AdvancementKind, AdvancementResult, AdvancementStatus, OptionResult, OptionStatus, Skill, Vital,
 };
-use ac_plugin_abi::combat::{CombatMode, CombatResult, CombatSnapshot, CombatTarget};
+use ac_plugin_abi::combat::{CombatMode, CombatResult};
 use ac_plugin_abi::items::{
-    AppraisalState, EquipmentItem, EquipmentResult, EquipmentStatus, InventoryItem, ItemResult,
-    ItemState, ItemStatus, LootContainer,
+    AppraisalState, EquipmentResult, EquipmentStatus, InventoryItem, ItemResult, ItemStatus,
 };
-use ac_plugin_abi::magic::{CastGate, CastResult, ComponentInfo, SpellInfo, SpellList};
+use ac_plugin_abi::magic::{CastGate, CastResult, SpellInfo};
 use ac_plugin_abi::navigation::{
-    MoveChannel, MoveDirection, MovePace, MoveReport, MoveUnit, MovementIntent, NavigationSnapshot,
-    NavigationStatus,
+    MoveChannel, MoveDirection, MovePace, MoveReport, MoveUnit, NavigationStatus,
 };
-use ac_plugin_abi::peers::{NetworkClient, PeerCast};
-use ac_plugin_abi::social::{
-    AllegianceResult, AllegianceState, AllegianceStatus, FellowMember, FellowshipState, LoginState,
-    SelectionState,
-};
+use ac_plugin_abi::peers::NetworkClient;
+use ac_plugin_abi::social::{AllegianceResult, AllegianceState, AllegianceStatus};
 use ac_plugin_abi::ui::WorldLabel;
-use ac_plugin_abi::world::{Floorplan, ItemProperties, WorldObject, WorldTime};
-use ac_plugin_abi::{CharacterInfo, ChatLine, LogLevel};
+use ac_plugin_abi::world::{Floorplan, ItemProperties, WorldObject};
+use ac_plugin_abi::{CharacterInfo, LogLevel};
 use mosstank_automation::{Automation, SpellCatalog};
 use mosstank_formats::utl::LootRule;
 use mosstank_loot::rules::{self, LootDecision};
-use mosstank_meta::host::{MetaHost, PanelDescriptor, SpellExtras, UbDisplay, UbLineKind};
+use mosstank_meta::host::MetaHost;
 pub use mosstank_meta::testing::{FakeHost, SharedStorage};
 use mosstank_stores::storage::PluginStorage;
 
@@ -270,71 +264,13 @@ impl FakeUbHost {
 }
 
 impl MetaHost for FakeUbHost {
-    fn log(&mut self, level: LogLevel, message: &str) {
-        self.meta.log(level, message)
-    }
-
-    fn chat_post(&mut self, text: &str, log_text_type: u32) {
-        self.meta.chat_post(text, log_text_type)
-    }
+    mosstank_meta::delegate_meta_host!(meta: log, chat_post, chat_compose, chat_captured, chat_add_filter, chat_remove_filter, ub_display, character, skill, attributes, enchantments, objects, object, properties, int_property, open_container, world_time, navigation, set_movement_intent, clear_movement_intent, selection, item_state, owned_items, drop_item, salvage, corpses, owned_equipment, equipment_busy, spell, known_spells, is_spell_known, spell_component, cooldown_remaining, is_casting, has_components, cast, spell_extras, combat, hostile_targets, enter_combat_mode, fellowship, fellowship_roster, login, login_set_next, login_clear_next, logout, peer_casts, has_ui, register_panel, unregister_panel, ui_view_exists, ui_view_visible, ui_control_exists, ui_set_control_label, ui_set_control_visible, storage);
 
     fn chat_submit(&mut self, line: &str) -> bool {
         if self.refuse_submits {
             return false;
         }
         self.meta.chat_submit(line)
-    }
-
-    fn chat_compose(&mut self, text: &str) -> bool {
-        self.meta.chat_compose(text)
-    }
-
-    fn chat_captured(&mut self, after_sequence: u64) -> Vec<ChatLine> {
-        self.meta.chat_captured(after_sequence)
-    }
-
-    fn chat_add_filter(&mut self) -> u32 {
-        self.meta.chat_add_filter()
-    }
-
-    fn chat_remove_filter(&mut self, handle: u32) -> bool {
-        self.meta.chat_remove_filter(handle)
-    }
-
-    fn ub_display(&mut self, kind: UbLineKind) -> UbDisplay {
-        self.meta.ub_display(kind)
-    }
-
-    fn character(&mut self) -> Option<CharacterInfo> {
-        self.meta.character()
-    }
-
-    fn skill(&mut self, skill_id: u32) -> Option<Skill> {
-        self.meta.skill(skill_id)
-    }
-
-    fn attributes(&mut self) -> Vec<Attribute> {
-        self.meta.attributes()
-    }
-
-    fn enchantments(&mut self) -> Vec<ActiveEnchantment> {
-        self.meta.enchantments()
-    }
-
-    fn objects(&mut self) -> Vec<WorldObject> {
-        self.meta.objects()
-    }
-
-    fn object(&mut self, object_id: u32) -> Option<WorldObject> {
-        self.meta.object(object_id)
-    }
-
-    fn properties(&mut self, object_id: u32) -> Option<ItemProperties> {
-        self.meta.properties(object_id)
-    }
-
-    fn int_property(&mut self, object_id: u32, property: u32) -> Option<i32> {
-        self.meta.int_property(object_id, property)
     }
 
     fn identify(&mut self, object_id: u32) -> ItemResult {
@@ -345,41 +281,9 @@ impl MetaHost for FakeUbHost {
         ItemResult::of(self.identify_status)
     }
 
-    fn open_container(&mut self) -> u32 {
-        self.meta.open_container()
-    }
-
-    fn world_time(&mut self) -> WorldTime {
-        self.meta.world_time()
-    }
-
-    fn navigation(&mut self) -> NavigationSnapshot {
-        self.meta.navigation()
-    }
-
-    fn set_movement_intent(&mut self, intent: MovementIntent) -> NavigationStatus {
-        self.meta.set_movement_intent(intent)
-    }
-
-    fn clear_movement_intent(&mut self) -> NavigationStatus {
-        self.meta.clear_movement_intent()
-    }
-
-    fn selection(&mut self) -> SelectionState {
-        self.meta.selection()
-    }
-
     fn select(&mut self, object_id: u32) -> bool {
         self.selections.push(object_id);
         self.meta.select(object_id)
-    }
-
-    fn item_state(&mut self) -> ItemState {
-        self.meta.item_state()
-    }
-
-    fn owned_items(&mut self) -> Vec<InventoryItem> {
-        self.meta.owned_items()
     }
 
     fn use_item(&mut self, object_id: u32) -> ItemResult {
@@ -398,10 +302,6 @@ impl MetaHost for FakeUbHost {
         ItemResult::of(self.give_status)
     }
 
-    fn drop_item(&mut self, object_id: u32, amount: u32) -> ItemResult {
-        self.meta.drop_item(object_id, amount)
-    }
-
     fn move_item(
         &mut self,
         object_id: u32,
@@ -415,18 +315,6 @@ impl MetaHost for FakeUbHost {
         ItemResult::of(self.item_command_status)
     }
 
-    fn salvage(&mut self, tool_id: u32, item_ids: Vec<u32>) -> ItemResult {
-        self.meta.salvage(tool_id, item_ids)
-    }
-
-    fn corpses(&mut self, maximum_metres: f32) -> Vec<LootContainer> {
-        self.meta.corpses(maximum_metres)
-    }
-
-    fn owned_equipment(&mut self) -> Vec<EquipmentItem> {
-        self.meta.owned_equipment()
-    }
-
     fn equip(&mut self, object_id: u32, location: u32) -> EquipmentResult {
         self.equips.push((object_id, location));
         self.meta.equip(object_id, location);
@@ -436,125 +324,9 @@ impl MetaHost for FakeUbHost {
         })
     }
 
-    fn equipment_busy(&mut self) -> bool {
-        self.meta.equipment_busy()
-    }
-
-    fn spell(&mut self, spell_id: u32) -> Option<SpellInfo> {
-        self.meta.spell(spell_id)
-    }
-
-    fn known_spells(&mut self, list: SpellList) -> Vec<SpellInfo> {
-        self.meta.known_spells(list)
-    }
-
-    fn is_spell_known(&mut self, spell_id: u32) -> bool {
-        self.meta.is_spell_known(spell_id)
-    }
-
-    fn spell_component(&mut self, component_id: u32) -> Option<ComponentInfo> {
-        self.meta.spell_component(component_id)
-    }
-
-    fn cooldown_remaining(&mut self, cooldown_id: u32) -> f64 {
-        self.meta.cooldown_remaining(cooldown_id)
-    }
-
-    fn is_casting(&mut self) -> bool {
-        self.meta.is_casting()
-    }
-
-    fn has_components(&mut self, spell_id: u32) -> bool {
-        self.meta.has_components(spell_id)
-    }
-
-    fn cast(&mut self, spell_id: u32, target_id: u32) -> CastResult {
-        self.meta.cast(spell_id, target_id)
-    }
-
-    fn spell_extras(&mut self, spell_id: u32) -> SpellExtras {
-        self.meta.spell_extras(spell_id)
-    }
-
-    fn combat(&mut self) -> CombatSnapshot {
-        self.meta.combat()
-    }
-
-    fn hostile_targets(&mut self, maximum_metres: f32) -> Vec<CombatTarget> {
-        self.meta.hostile_targets(maximum_metres)
-    }
-
-    fn enter_combat_mode(&mut self, mode: CombatMode) -> CombatResult {
-        self.meta.enter_combat_mode(mode)
-    }
-
-    fn fellowship(&mut self) -> FellowshipState {
-        self.meta.fellowship()
-    }
-
-    fn fellowship_roster(&mut self) -> Vec<FellowMember> {
-        self.meta.fellowship_roster()
-    }
-
-    fn login(&mut self) -> LoginState {
-        self.meta.login()
-    }
-
-    fn login_set_next(&mut self, character_id: u32) -> bool {
-        self.meta.login_set_next(character_id)
-    }
-
-    fn login_clear_next(&mut self) -> bool {
-        self.meta.login_clear_next()
-    }
-
-    fn logout(&mut self) -> bool {
-        self.meta.logout()
-    }
-
     fn peer_clients(&mut self) -> Vec<NetworkClient> {
         self.peer_capture_count += 1;
         self.meta.peer_clients()
-    }
-
-    fn peer_casts(&mut self, after_sequence: i64) -> Vec<PeerCast> {
-        self.meta.peer_casts(after_sequence)
-    }
-
-    fn has_ui(&mut self) -> bool {
-        self.meta.has_ui()
-    }
-
-    fn register_panel(&mut self, descriptor: &PanelDescriptor, markup: &str) -> Option<u32> {
-        self.meta.register_panel(descriptor, markup)
-    }
-
-    fn unregister_panel(&mut self, handle: u32) {
-        self.meta.unregister_panel(handle)
-    }
-
-    fn ui_view_exists(&mut self, view: &str) -> bool {
-        self.meta.ui_view_exists(view)
-    }
-
-    fn ui_view_visible(&mut self, view: &str) -> bool {
-        self.meta.ui_view_visible(view)
-    }
-
-    fn ui_control_exists(&mut self, view: &str, control: &str) -> bool {
-        self.meta.ui_control_exists(view, control)
-    }
-
-    fn ui_set_control_label(&mut self, view: &str, control: &str, label: &str) -> bool {
-        self.meta.ui_set_control_label(view, control, label)
-    }
-
-    fn ui_set_control_visible(&mut self, view: &str, control: &str, visible: bool) -> bool {
-        self.meta.ui_set_control_visible(view, control, visible)
-    }
-
-    fn storage(&mut self) -> &mut dyn PluginStorage {
-        self.meta.storage()
     }
 }
 

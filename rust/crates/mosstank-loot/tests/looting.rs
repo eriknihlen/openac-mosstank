@@ -635,6 +635,71 @@ fn keep_up_to_receipt_remains_reserved_across_busy_retry() {
     assert_eq!(world.picked, [FIRST, FIRST]);
 }
 
+/// Most refusals carry no error code: the pull is sent again at once, not
+/// waited for while the client is busy with something else.
+#[test]
+fn a_refusal_without_a_code_ends_the_wait_for_the_pickup() {
+    const CORPSE: u32 = 0x7000_0298;
+    const PRIZE: u32 = 0x7000_0299;
+    let prize = item(PRIZE, "Prize", 99);
+    let mut world = World::with_corpses(vec![chain_corpse(CORPSE, 3.0)]);
+    let mut controller =
+        LootController::new(enabled_settings(vec![rule("Rule", "*", LootAction::Keep)]));
+    let locks = bind_locks(&mut controller);
+    let open_timeout = controller.settings.corpse_open_timeout_seconds;
+
+    assert!(controller.tick(&mut world, 0.25, true));
+    world.current = CORPSE;
+    world.contents = vec![prize];
+    locks.borrow_mut().advance(open_timeout + 0.1);
+    controller.tick_identification(&mut world, 0.5);
+    assert!(controller.tick(&mut world, 0.2, true));
+    assert_eq!(world.picked, [PRIZE]);
+
+    world.picked_up(1, PRIZE);
+    world.inventory_completion.refused = true;
+    world.items_busy = true;
+    locks.borrow_mut().advance(1.0);
+    assert!(controller.tick(&mut world, 0.1, true));
+    assert_eq!(world.picked, [PRIZE, PRIZE]);
+}
+
+/// Both items are weighed while none is held; the first one taken fills the
+/// count, so the second is left.
+#[test]
+fn keep_up_to_counts_what_this_corpse_already_gave() {
+    const CORPSE: u32 = 0x7000_0295;
+    const FIRST: u32 = 0x7000_0296;
+    const SECOND: u32 = 0x7000_0297;
+    let mut keep_one = rule("Rule", "*", LootAction::KeepUpTo);
+    keep_one.keep_count = 1;
+    let first = item(FIRST, "Limited prize", 99);
+    let second = item(SECOND, "Limited prize", 99);
+    let mut world = World::with_corpses(vec![chain_corpse(CORPSE, 3.0)]);
+    let mut controller = LootController::new(enabled_settings(vec![keep_one]));
+    let locks = bind_locks(&mut controller);
+    let open_timeout = controller.settings.corpse_open_timeout_seconds;
+
+    assert!(controller.tick(&mut world, 0.25, true));
+    world.current = CORPSE;
+    world.contents = vec![first.clone(), second.clone()];
+    locks.borrow_mut().advance(open_timeout + 0.1);
+    for _ in 0..4 {
+        controller.tick_identification(&mut world, 0.5);
+    }
+    assert!(controller.tick(&mut world, 0.2, true));
+    assert_eq!(world.picked, [FIRST]);
+
+    world.contents = vec![second];
+    world.owned = vec![first];
+    world.picked_up(1, FIRST);
+    for _ in 0..10 {
+        locks.borrow_mut().advance(1.0);
+        controller.tick(&mut world, 1.0, true);
+    }
+    assert_eq!(world.picked, [FIRST], "the count is full");
+}
+
 // Source: tests/AcDream.Plugins.MossTank.Tests/LootingTests.cs :: ExhaustedPickupReceiptDoesNotStealTheNextItemsTransfer
 #[test]
 fn exhausted_pickup_receipt_does_not_steal_the_next_items_transfer() {

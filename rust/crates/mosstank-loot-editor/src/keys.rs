@@ -10,7 +10,7 @@
 //!   of the editor's own, saying what the plugin reads under each
 //!   (`mosstank_loot::requirements`);
 //! - skills, weapon masteries and equipment sets: the plugin's Mag-Tools
-//!   tables (`mosstank_mag::item_info::names`);
+//!   tables (`mosstank_data::item_names`);
 //! - object classes: the openAC SDK's `ObjectClass`;
 //! - materials: the plugin's `mosstank_data::material`.
 //!
@@ -20,7 +20,7 @@
 use std::sync::OnceLock;
 
 use ac_plugin_abi::world::ObjectClass;
-use mosstank_mag::item_info::names;
+use mosstank_data::item_names as names;
 
 /// A named number, for pickers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,15 +241,15 @@ table!(
 );
 table!(
     /// Skills.
-    skills => listed(names::SKILL_INFO)
+    skills => listed(names::SKILLS)
 );
 table!(
     /// What `WeaponType` holds.
-    masteries => listed(names::MASTERY_INFO)
+    masteries => listed(names::MASTERIES)
 );
 table!(
     /// What `EquipmentSetId` holds.
-    armor_sets => listed(names::ATTRIBUTE_SET_INFO)
+    armor_sets => listed(names::ATTRIBUTE_SETS)
 );
 table!(
     /// The materials, by the names item names use.

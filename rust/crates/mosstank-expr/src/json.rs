@@ -194,7 +194,7 @@ pub fn restore(
             if let Some(JsonValue::Object(members)) = value.get_ignore_case("Dictionary") {
                 for (key, item) in members {
                     let item = restore(item, names, counter)?;
-                    dictionary.with_items(|items| items.insert(key, item));
+                    dictionary.with_items(|items| items.set(key, item));
                 }
             }
             ExpressionValue::Dictionary(dictionary)

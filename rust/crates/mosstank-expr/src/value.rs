@@ -9,8 +9,8 @@ use std::rc::Rc;
 
 use mosstank_dotnet::compat::number::{MidpointRounding, format_f64, round_digits, to_string_f64};
 
-use crate::dictionary::DotNetDictionary;
 use crate::error::{EvaluationError, Fault};
+use mosstank_dotnet::collections::OrdinalStringMap;
 
 /// Which kind a value is (the C# `ExpressionValueKind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -205,7 +205,7 @@ impl ExpressionList {
 
 #[derive(Debug)]
 struct DictionaryData {
-    items: DotNetDictionary<ExpressionValue>,
+    items: OrdinalStringMap<ExpressionValue>,
     has_changes: bool,
     counter: ChangeCounter,
 }
@@ -219,7 +219,7 @@ impl ExpressionDictionary {
     #[must_use]
     pub fn new(counter: &ChangeCounter) -> Self {
         Self(Rc::new(RefCell::new(DictionaryData {
-            items: DotNetDictionary::new(),
+            items: OrdinalStringMap::new(),
             has_changes: false,
             counter: counter.clone(),
         })))
@@ -257,7 +257,7 @@ impl ExpressionDictionary {
     /// Changes the entries (the change is not recorded).
     pub fn with_items<R>(
         &self,
-        change: impl FnOnce(&mut DotNetDictionary<ExpressionValue>) -> R,
+        change: impl FnOnce(&mut OrdinalStringMap<ExpressionValue>) -> R,
     ) -> R {
         change(&mut self.0.borrow_mut().items)
     }
@@ -631,7 +631,7 @@ impl ExpressionValue {
     ) -> String {
         match self {
             Self::Number(value) => mosstank_dotnet::format_g15(*value),
-            Self::Boolean(value) => if *value { "True" } else { "False" }.to_owned(),
+            Self::Boolean(value) => mosstank_dotnet::bool_text(*value).to_owned(),
             Self::String(text) => text.to_string(),
             Self::List(list) => {
                 let items: Vec<String> = list

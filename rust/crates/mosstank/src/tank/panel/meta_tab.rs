@@ -6,7 +6,7 @@ use mosstank_expr::ExpressionProgram;
 use mosstank_formats::meta::{
     DEFAULT_STATE, MetaAction, MetaActionKind, MetaCondition, MetaConditionKind, MetaRule,
 };
-use openac_plugin_compat::number;
+use mosstank_meta::engine::{describe_action, describe_condition};
 
 use super::{Arg, b, clamp_row, i, t, tl};
 use crate::tank::TankCx;
@@ -46,81 +46,6 @@ impl Default for MetaColumns {
     }
 }
 
-/// `{value:0.###}`.
-fn number_text(value: f64) -> String {
-    number::format_f64(value, "0.###").unwrap_or_default()
-}
-
-/// One line for a meta condition (`DescribeMetaCondition`).
-pub(crate) fn describe_meta_condition(condition: &MetaCondition) -> String {
-    use MetaConditionKind as K;
-    match condition.kind {
-        K::All => compound("All", &condition.children),
-        K::Any => compound("Any", &condition.children),
-        K::Not => {
-            if condition.children.len() == 1 {
-                format!("Not {}", describe_meta_condition(&condition.children[0]))
-            } else {
-                compound("Not", &condition.children)
-            }
-        }
-        K::Expression => format!("Expression: {}", condition.text),
-        K::ChatMessage | K::ChatMessageCapture => {
-            format!("{}: {}", condition.kind.name(), condition.text)
-        }
-        K::Always
-        | K::Never
-        | K::CharacterDeath
-        | K::NavigationRouteEmpty
-        | K::AnyVendorOpen
-        | K::VendorClosed
-        | K::NeedToBuff
-        | K::PortalspaceEntered
-        | K::PortalspaceExited
-        | K::LoginComplete
-        | K::Logoff
-        | K::PortalTransition
-        | K::ItemUseCompleted
-        | K::ContainerOpened
-        | K::ContainerClosed
-        | K::ConfirmationRequested => condition.kind.name().to_owned(),
-        _ => format!(
-            "{} {}",
-            condition.kind.name(),
-            number_text(condition.number)
-        ),
-    }
-}
-
-fn compound(name: &str, children: &[MetaCondition]) -> String {
-    if children.is_empty() {
-        return name.to_owned();
-    }
-    let parts: Vec<String> = children.iter().map(describe_meta_condition).collect();
-    format!("{name} ({})", parts.join("; "))
-}
-
-/// One line for a meta action (`DescribeMetaAction`).
-pub(crate) fn describe_meta_action(action: &MetaAction) -> String {
-    use MetaActionKind as K;
-    match action.kind {
-        K::All => {
-            if action.children.is_empty() {
-                "All".to_owned()
-            } else {
-                let parts: Vec<String> = action.children.iter().map(describe_meta_action).collect();
-                format!("All ({})", parts.join("; "))
-            }
-        }
-        K::SetMetaState
-        | K::CallMetaState
-        | K::ChatCommand
-        | K::ExpressionAction
-        | K::ChatExpression => format!("{}: {}", action.kind.name(), action.text),
-        _ => action.kind.name().to_owned(),
-    }
-}
-
 /// `{value,-width}`: padded on the right to `width` characters.
 fn pad(value: &str, width: usize) -> String {
     let length = openac_plugin_compat::text::utf16::len(value);
@@ -141,8 +66,8 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
                 format!(
                     "{}  {}  {}",
                     pad(&rule.state, 16),
-                    pad(&describe_meta_condition(&rule.condition), 34),
-                    describe_meta_action(&rule.action)
+                    pad(&describe_condition(&rule.condition), 34),
+                    describe_action(&rule.action)
                 )
             })
             .collect()),
@@ -152,11 +77,11 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "MetaStateColumn" => tl(rules.iter().map(|rule| rule.state.clone()).collect()),
         "MetaConditionColumn" => tl(rules
             .iter()
-            .map(|rule| describe_meta_condition(&rule.condition))
+            .map(|rule| describe_condition(&rule.condition))
             .collect()),
         "MetaActionColumn" => tl(rules
             .iter()
-            .map(|rule| describe_meta_action(&rule.action))
+            .map(|rule| describe_action(&rule.action))
             .collect()),
         "SelectedMetaRuleIndex" => i(clamp_row(cx.core.panel.meta.selected, count)),
         "MetaState" | "SelectedMetaCurrentState" => t(cx.meta.current_state()),

@@ -44,6 +44,44 @@ impl MapImage {
     }
 }
 
+/// A colour from its parts.
+#[must_use]
+pub const fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color { r, g, b, a }
+}
+
+/// A drag's distance as whole pixels, halves away from zero, the way a
+/// window position is kept.
+#[must_use]
+#[allow(clippy::cast_possible_truncation)]
+pub fn whole_pixels(value: f64) -> i32 {
+    value
+        .round()
+        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
+}
+
+/// How far from the screen's top-left corner a dragged canvas may stand: a
+/// plugin cannot learn the screen's size.
+pub const MAX_PLACE: i32 = 16_384;
+
+/// A place never past the screen's top or left edge, nor farther off than
+/// [`MAX_PLACE`].
+#[must_use]
+pub fn kept_place(x: i32, y: i32) -> (i32, i32) {
+    (x.clamp(0, MAX_PLACE), y.clamp(0, MAX_PLACE))
+}
+
+/// Where a canvas standing at `place` goes so the point `grab` a press took
+/// hold of is under the pointer at `at` (canvas pixels from where the
+/// canvas was last put).
+#[must_use]
+pub fn dragged_place(place: (i32, i32), grab: (f64, f64), at: (f64, f64)) -> (i32, i32) {
+    kept_place(
+        place.0.saturating_add(whole_pixels(at.0 - grab.0)),
+        place.1.saturating_add(whole_pixels(at.1 - grab.1)),
+    )
+}
+
 /// What the map's canvas is registered with (`PluginCanvasDescriptor`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct MapCanvasSpec {

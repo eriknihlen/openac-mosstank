@@ -13,6 +13,7 @@ use ac_plugin_abi::character::{
 };
 use ac_plugin_abi::items::{
     EquipmentItem, EquipmentObservation, InventoryCommandKind, InventoryCompletion, InventoryItem,
+    ItemStatus,
 };
 use ac_plugin_abi::world::{ItemProperties, ObjectClass, WorldObject};
 use common::Rig;
@@ -1545,4 +1546,127 @@ fn loading_an_equip_profile_says_which_file_it_read() {
             .any(|line| line == "[UB] EquipmentManager: Loaded profile: mosstank/ub/equip/suit.utl"),
         "{messages:?}"
     );
+}
+
+// ---- Refusals by the client itself, and what a run waits for ---------------------
+
+#[test]
+fn a_pair_the_client_itself_refuses_is_abandoned_like_one_the_server_does() {
+    let settings = InventorySettings {
+        auto_stack: true,
+        ..InventorySettings::default()
+    };
+    let mut host = maintenance_host(arrows(10, 6));
+    host.merge_makes_busy = false;
+    host.item_command_status = ItemStatus::Refused;
+    let mut controller = InventoryMaintenanceController::new();
+    for _ in 0..200 {
+        controller.tick(&mut host, &settings, 1.0, true);
+    }
+    assert_eq!(81, host.merges.len());
+    assert_eq!(
+        vec!["[MossTank] Abandoned trying to stack/cram two bugged items.".to_owned()],
+        host.posted_text()
+    );
+}
+
+#[test]
+fn a_busy_client_costs_a_pair_nothing() {
+    let settings = InventorySettings {
+        auto_stack: true,
+        ..InventorySettings::default()
+    };
+    let mut host = maintenance_host(arrows(10, 6));
+    host.merge_makes_busy = false;
+    host.item_command_status = ItemStatus::Busy;
+    let mut controller = InventoryMaintenanceController::new();
+    for _ in 0..200 {
+        controller.tick(&mut host, &settings, 1.0, true);
+    }
+    assert_eq!(200, host.merges.len());
+    assert!(host.posted_text().is_empty());
+}
+
+/// A profile only an appraisal can decide, over one hauberk.
+fn appraisal_rig() -> EquipRig {
+    let mut equip = EquipRig::new();
+    equip.owned(vec![wearable(HAUBERK, "Hauberk", HAUBERK_SLOT, 0)]);
+    let mut good_armor = rule("good armor", "*", LootAction::Keep);
+    good_armor.has_imported_requirements = true;
+    good_armor.vtank_requirements = vec![VtankLootRequirement {
+        kind: 3,
+        payload: "300\r\n28\r\n".to_owned(),
+    }];
+    equip.rig.host.profiles.insert(
+        "mosstank/ub/equip/suit.utl",
+        &utl::serialize_rules(&[good_armor]),
+    );
+    equip
+}
+
+#[test]
+fn an_appraisal_never_answered_is_asked_again_and_then_given_up() {
+    let mut equip = appraisal_rig();
+    equip.command("load suit");
+    let mut seconds = 0;
+    while equip.running() && seconds < 120 {
+        equip.tick(1.0);
+        seconds += 1;
+    }
+    assert_eq!(vec![HAUBERK; 3], equip.rig.host.identified);
+    assert!(!equip.messages().iter().any(|line| line.contains("bail")));
+}
+
+#[test]
+fn a_busy_client_is_no_failed_appraisal() {
+    let mut equip = appraisal_rig();
+    equip.rig.host.identify_status = ItemStatus::Busy;
+    equip.command("load suit");
+    for _ in 0..8 {
+        assert!(equip.tick(0.6));
+    }
+    equip.rig.host.identify_status = ItemStatus::Started;
+    assert!(equip.tick(0.6));
+    equip
+        .rig
+        .host
+        .meta
+        .properties
+        .insert(HAUBERK, props(&[(28, 320)]));
+    equip.appraised.insert(HAUBERK);
+    assert!(equip.tick(0.1));
+    assert!(equip.tick(0.1));
+    assert_eq!(vec![(HAUBERK, 0)], equip.equip_calls());
+}
+
+#[test]
+fn a_piece_that_never_goes_on_is_skipped_after_fifteen_tries() {
+    let mut equip = EquipRig::new();
+    equip.owned(vec![wearable(BRACELET, "Set A Bracelet", BRACELET_SLOT, 0)]);
+    equip.appraised.insert(BRACELET);
+    write_set_a_profile(&equip.rig, "mosstank/ub/equip/suit.utl");
+    equip.command("load suit");
+    for _ in 0..200 {
+        equip.tick(0.1);
+    }
+    assert!(!equip.running());
+    assert_eq!(15, equip.equip_calls().len());
+    assert!(!equip.messages().iter().any(|line| line.contains("bail")));
+}
+
+#[test]
+fn a_dry_run_leaves_the_locks_of_others_alone() {
+    let mut equip = EquipRig::new();
+    equip.owned(vec![wearable(BRACELET, "Set A Bracelet", BRACELET_SLOT, 0)]);
+    equip.appraised.insert(BRACELET);
+    write_set_a_profile(&equip.rig, "mosstank/ub/equip/suit.utl");
+    equip
+        .rig
+        .locks
+        .borrow_mut()
+        .arm(ActionLockKind::ItemUse, 60.0);
+    equip.command("test suit");
+    equip.tick(0.1);
+    assert!(!equip.running());
+    assert!(is_item_locked(&equip));
 }

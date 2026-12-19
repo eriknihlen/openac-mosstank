@@ -13,10 +13,12 @@
 //! ([`OverlayAction::Closed`]). It is painted again only when what it
 //! shows changed. Not Mag-Tools': MossTank's own.
 
-use std::collections::HashMap;
-
 use ac_plugin_abi::ui::{Color, PointerEvent};
-use mosstank_ub::canvas::{BUTTON_LEFT, MapCanvasSpec, MapImage, MapPainter, MapUi};
+pub use mosstank_ub::canvas::MAX_PLACE;
+use mosstank_ub::canvas::{
+    BUTTON_LEFT, MapCanvasSpec, MapImage, MapPainter, MapUi, dragged_place, kept_place,
+};
+use mosstank_ub::image_cache::ImageCache;
 use mosstank_ub::overlay::{self, NO_TINT, NUMBERS, TEXT};
 
 use crate::mana::ManaRow;
@@ -50,9 +52,6 @@ pub const MAX_ROWS: usize = 40;
 /// Where the overlay starts before it was ever moved, pixels from the
 /// screen's top-left.
 pub const DEFAULT_PLACE: (i32, i32) = (420, 150);
-/// The farthest from the screen's top-left a kept place may stand (a
-/// plugin cannot learn the screen's size).
-pub const MAX_PLACE: i32 = 16_384;
 /// Said when nothing is worn.
 pub const EMPTY_TEXT: &str = "No worn items.";
 
@@ -114,19 +113,12 @@ pub struct ManaOverlay {
     frame: Frame,
     painted: Option<Frame>,
     /// The icons asked for, by object id and by state icon.
-    object_icons: HashMap<u32, MapImage>,
-    state_icons: HashMap<u32, MapImage>,
+    object_icons: ImageCache,
+    state_icons: ImageCache,
 }
 
 fn inside(rect: (f64, f64, f64, f64), at: (f64, f64)) -> bool {
     at.0 >= rect.0 && at.0 < rect.0 + rect.2 && at.1 >= rect.1 && at.1 < rect.1 + rect.3
-}
-
-#[allow(clippy::cast_possible_truncation)]
-fn whole_pixels(value: f64) -> i32 {
-    value
-        .round()
-        .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32
 }
 
 impl ManaOverlay {
@@ -158,7 +150,7 @@ impl ManaOverlay {
             return;
         }
         if self.press.is_none() {
-            self.place = (place.0.clamp(0, MAX_PLACE), place.1.clamp(0, MAX_PLACE));
+            self.place = kept_place(place.0, place.1);
         }
         let count = rows.len().clamp(1, MAX_ROWS);
         if self.canvas.is_none() || (self.press.is_none() && count != self.canvas_rows) {
@@ -346,12 +338,7 @@ impl ManaOverlay {
     }
 
     fn follow(&mut self, grab: (f64, f64), at: (f64, f64)) {
-        let dx = whole_pixels(at.0 - grab.0);
-        let dy = whole_pixels(at.1 - grab.1);
-        self.place = (
-            self.place.0.saturating_add(dx).clamp(0, MAX_PLACE),
-            self.place.1.saturating_add(dy).clamp(0, MAX_PLACE),
-        );
+        self.place = dragged_place(self.place, grab, at);
     }
 
     fn moved_from(&self, from: (i32, i32)) -> Option<OverlayAction> {
@@ -367,48 +354,23 @@ impl ManaOverlay {
     }
 
     fn object_icon(&mut self, ui: &mut dyn MapUi, object_id: u32) -> MapImage {
-        if let Some(icon) = self.object_icons.get(&object_id) {
-            return *icon;
-        }
-        let icon = ui.object_icon(object_id);
-        if icon.is_valid() {
-            self.object_icons.insert(object_id, icon);
-        }
-        icon
+        self.object_icons
+            .get_or_ask(object_id, || ui.object_icon(object_id))
     }
 
     fn state_icon(&mut self, ui: &mut dyn MapUi, surface: u32) -> MapImage {
-        if let Some(icon) = self.state_icons.get(&surface) {
-            return *icon;
-        }
-        let icon = ui.client_art(surface);
-        if icon.is_valid() {
-            self.state_icons.insert(surface, icon);
-        }
-        icon
+        self.state_icons
+            .get_or_ask(surface, || ui.client_art(surface))
     }
 
     /// Lets go of the icons of items no longer shown.
     fn release_stale_icons(&mut self, ui: &mut dyn MapUi, frame: &Frame) {
-        let stale: Vec<u32> = self
-            .object_icons
-            .keys()
-            .copied()
-            .filter(|id| !frame.rows.iter().any(|row| row.object_id == *id))
-            .collect();
-        for id in stale {
-            if let Some(icon) = self.object_icons.remove(&id) {
-                ui.release_image(icon);
-            }
-        }
+        self.object_icons
+            .release_unless(ui, |id| frame.rows.iter().any(|row| row.object_id == id));
     }
 
     fn release_icons(&mut self, ui: &mut dyn MapUi) {
-        for (_, icon) in self.object_icons.drain() {
-            ui.release_image(icon);
-        }
-        for (_, icon) in self.state_icons.drain() {
-            ui.release_image(icon);
-        }
+        self.object_icons.release_all(ui);
+        self.state_icons.release_all(ui);
     }
 }

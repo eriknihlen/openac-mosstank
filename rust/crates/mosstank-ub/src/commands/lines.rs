@@ -64,6 +64,14 @@ pub fn ub_arguments(text: &str) -> Option<&str> {
         .map(|(_, _, arguments)| arguments)
 }
 
+/// Whether a word calls a tool's run off.
+#[must_use]
+pub fn is_stop_word(text: &str) -> bool {
+    STOP_WORDS
+        .iter()
+        .any(|word| ordinal::equals_ignore_case(text, word))
+}
+
 /// Whether the `/ub` line's arguments only stop a tool: a command and a
 /// stop word, as `give stop`, `ig cancel` or `autopack stop`.
 #[must_use]
@@ -72,7 +80,7 @@ pub fn is_stop_line(arguments: &str) -> bool {
     matches!(
         (words.next(), words.next(), words.next()),
         (Some(_), Some(word), None)
-            if STOP_WORDS.iter().any(|stop| ordinal::equals_ignore_case(word, stop))
+            if is_stop_word(word)
     )
 }
 

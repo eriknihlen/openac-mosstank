@@ -737,6 +737,34 @@ impl TankCx<'_> {
         self.core.get_meta_option(self.meta.enabled(), name)
     }
 
+    /// The options the settings profile holds a written value of, each with
+    /// the value in force.
+    pub(crate) fn persisted_option_values(&self) -> Vec<(String, MonsterValue)> {
+        self.core
+            .settings
+            .combat
+            .dynamic_settings
+            .iter()
+            .filter(|(name, _)| options::is_known(name))
+            .map(|(name, _)| (name.clone(), to_monster_value(&self.get_meta_option(name))))
+            .collect()
+    }
+
+    /// A page wrote settings straight: an option it changed (`before` is
+    /// from before the page's action) whose value the profile holds is held
+    /// at the new one, or the next route or meta load would put the old one
+    /// back (`ApplyPersistedOptionOverrides`).
+    pub(crate) fn keep_persisted_options_in_step(&mut self, before: &[(String, MonsterValue)]) {
+        for (name, old) in before {
+            let now = to_monster_value(&self.get_meta_option(name));
+            let held = &mut self.core.settings.combat.dynamic_settings;
+            if now != *old && held.contains_key(name) && held.get(name) != Some(&now) {
+                held.insert(name.clone(), now);
+                self.core.settings_save_due = true;
+            }
+        }
+    }
+
     /// Sets an option; the meta engine follows `EnableMeta` at once.
     ///
     /// # Errors

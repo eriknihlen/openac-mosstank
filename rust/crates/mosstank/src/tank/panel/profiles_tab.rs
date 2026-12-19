@@ -67,42 +67,23 @@ pub(crate) fn loot_action_names() -> Vec<String> {
 fn loot_rule_row(number: usize, rule: &LootRule) -> String {
     let action = loot_action_name(rule.action);
     let mut row = String::with_capacity(32 + action.len() + rule.expression().len());
-    push_integer(&mut row, i64::try_from(number).unwrap_or(i64::MAX));
+    mosstank_dotnet::push_integer(&mut row, i64::try_from(number).unwrap_or(i64::MAX));
     row.push_str(". ");
     row.push_str(action);
     row.push_str("   P");
-    push_integer(&mut row, i64::from(rule.priority));
+    mosstank_dotnet::push_integer(&mut row, i64::from(rule.priority));
     row.push_str("   ");
     if rule.vtank_requirements.is_empty() {
         row.push_str(rule.expression());
     } else {
         row.push_str("[VTClassic: ");
-        push_integer(
+        mosstank_dotnet::push_integer(
             &mut row,
             i64::try_from(rule.vtank_requirements.len()).unwrap_or(i64::MAX),
         );
         row.push_str(" requirements]");
     }
     row
-}
-
-/// `value` in decimal, as `{value}` writes it.
-fn push_integer(out: &mut String, value: i64) {
-    if value < 0 {
-        out.push('-');
-    }
-    let mut digits = [0u8; 20];
-    let mut rest = value.unsigned_abs();
-    let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + u8::try_from(rest % 10).unwrap_or(0);
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    out.push_str(std::str::from_utf8(&digits[start..]).unwrap_or_default());
 }
 
 /// The name a classifier shows by (`FormatClassifier`).
@@ -302,7 +283,13 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         "CopyRouteProfile" => cx.compose_profile_command("/vt nav save "),
         "CopyRouteProfileToAf" => cx.compose_profile_command("/vt navaf save "),
         "ClearRouteProfile" => {
-            cx.core.embedded_route_label = None;
+            if let Some(label) = cx.core.embedded_route_label.clone() {
+                // The route shown is the meta's, not the selected file's.
+                cx.discard_embedded_route();
+                cx.core.route_notice = format!("Cleared {label}; its meta keeps it.");
+                return true;
+            }
+            cx.core.route_now_from_file();
             let core = &mut *cx.core;
             core.route_profiles
                 .clear_current(cx.client.stores(), &mut core.settings.navigation);
@@ -315,6 +302,11 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.core.route_notice = format!("Cleared {selected}.");
         }
         "DeleteRouteProfile" => {
+            if let Some(label) = &cx.core.embedded_route_label {
+                cx.core.route_notice =
+                    format!("{label} is the meta's own route; pick a route profile to delete it.");
+                return true;
+            }
             let deleted = report!(cx.client, cx.core.route_profiles.delete(cx.client.stores()));
             let Some((done, notice)) = deleted else {
                 return true;
@@ -458,6 +450,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.with_engine(|engine, host, services| {
                 engine.replace_profile(host, services, profile)
             });
+            cx.after_meta_load();
             cx.core.panel.meta.selected = 0;
             let selected = report!(
                 cx.client,
@@ -896,7 +889,7 @@ mod tests {
         );
         for value in [i64::MIN, -1, 0, 9, 10, 99_999, i64::MAX] {
             let mut text = String::new();
-            push_integer(&mut text, value);
+            mosstank_dotnet::push_integer(&mut text, value);
             assert_eq!(text, value.to_string());
         }
     }

@@ -13,7 +13,7 @@ use mosstank_combat::gate::{GateTurn, Prepare, SharedCombatModeGate};
 use mosstank_settings::model::{BuffSettings, CombatSettings, VitalSettings};
 use openac_plugin_compat::random::DotNetRandom;
 
-use crate::buff_rule::try_resolve_best_known_by_name;
+use crate::buff_rule::try_resolve_best_known_other;
 use crate::castability::{AutomationCastability, CastabilityReport};
 use crate::plan::BuffTierRejection;
 use crate::profile::BuffLine;
@@ -178,17 +178,25 @@ impl RandomHelperRule {
                 &turn.settings.blacklisted_spell_components,
                 &mut report,
             );
+            // A name that resolved to nothing once does so for this whole
+            // call; each look goes through the whole spell table.
+            let mut nothing = [false; TIER_ONE_SPELL_NAMES.len()];
             for _ in 0..MAXIMUM_SPELL_DRAWS {
-                let tier_one_name = TIER_ONE_SPELL_NAMES[usize::try_from(
-                    self.random.next_max(count(TIER_ONE_SPELL_NAMES.len())),
-                )
-                .unwrap_or(0)];
-                if let Some(spell) =
-                    try_resolve_best_known_by_name(&mut castability, tier_one_name, turn.settings)
-                {
-                    picked = Some(spell);
+                let drawn =
+                    usize::try_from(self.random.next_max(count(TIER_ONE_SPELL_NAMES.len())))
+                        .unwrap_or(0);
+                if nothing[drawn] {
+                    continue;
+                }
+                picked = try_resolve_best_known_other(
+                    &mut castability,
+                    TIER_ONE_SPELL_NAMES[drawn],
+                    turn.settings,
+                );
+                if picked.is_some() {
                     break;
                 }
+                nothing[drawn] = true;
             }
         }
         for text in report.0 {

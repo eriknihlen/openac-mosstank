@@ -23,6 +23,7 @@
 //! ([`crate::commands::UbCommands`]) own it, and the plugin drives each
 //! one's frame in the order the C# panel does (see [`UbTools`]).
 
+mod appraisals;
 pub mod clear_bugged;
 pub mod count;
 pub mod equip;
@@ -241,6 +242,7 @@ impl UbTools {
         self.looter.reset(call);
         self.item_info.reset();
         self.professor.reset();
+        self.tinker.reset();
     }
 }
 
@@ -272,4 +274,11 @@ impl UbTools {
             call.write_transcript_line(&line);
         }
     }
+}
+
+/// An appraisal of the object has arrived.
+fn has_appraisal_data(call: &mut UbCall<'_>, object_id: u32) -> bool {
+    call.host
+        .object(object_id)
+        .is_some_and(|known| known.has_appraisal_data)
 }

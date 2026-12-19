@@ -96,7 +96,7 @@ impl AppraisalRequests {
         if object_id == 0 || !self.can_ask(object_id, now) {
             return false;
         }
-        let version = assessment_version(automation, object_id);
+        let version = mosstank_automation::surface::assessment_version(automation, object_id);
         if !automation.identify(object_id).accepted() {
             self.held_until
                 .insert(object_id, now + NOT_TAKEN_HOLD_SECONDS);
@@ -116,11 +116,4 @@ impl AppraisalRequests {
         self.asked = None;
         self.held_until.clear();
     }
-}
-
-/// The client's appraisal stamp of an object (0 when it has none).
-fn assessment_version(automation: &mut dyn Automation, object_id: u32) -> i32 {
-    automation
-        .object(object_id)
-        .map_or(0, |object| object.last_id_time)
 }

@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 ac-plugin-abi.workspace = true
+mosstank-data.workspace = true
 mosstank-dotnet.workspace = true
 mosstank-formats.workspace = true
 mosstank-loot.workspace = true

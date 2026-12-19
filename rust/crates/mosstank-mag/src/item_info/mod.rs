@@ -24,6 +24,8 @@ use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::magic::SpellInfo;
 use ac_plugin_abi::world::{ItemProperties, ObjectClass};
 
+use mosstank_data::item_spells::ItemSpells;
+
 use crate::fmt;
 
 /// What the line is made from.
@@ -300,7 +302,7 @@ pub fn item_info(
 ) -> String {
     let item = input.item;
     let v = Values::new(item, input.properties);
-    let lists = spells::SpellLists::of(item);
+    let lists = ItemSpells::split(&item.appraised_spell_ids);
     let class = item.object_class;
     let mut sb = String::new();
 

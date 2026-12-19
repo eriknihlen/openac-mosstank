@@ -1486,7 +1486,7 @@ fn player_option(call: &mut UbCall<'_>, arguments: &str) {
                 .unwrap_or_else(|| parts[0].to_owned());
             call.write_ub(&format!(
                 "Setting {canonical} = {}",
-                if on { "True" } else { "False" }
+                mosstank_dotnet::bool_text(on)
             ));
         }
         crate::host::OptionStatus::UnknownOption => call.write_ub_error(&format!(
@@ -1524,7 +1524,7 @@ fn translate_route(call: &mut UbCall<'_>, arguments: &str) {
             parts[0],
             parts[2],
             parts[3],
-            if force { "True" } else { "False" }
+            mosstank_dotnet::bool_text(force)
         ),
     );
     let Some(start) = parse_landblock(parts[0]) else {

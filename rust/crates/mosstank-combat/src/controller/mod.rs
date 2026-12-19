@@ -824,6 +824,11 @@ impl CombatController {
         post(automation, &format!("[MossTank] {text}"));
     }
 
+    /// Lets the once-per-run warnings be said again.
+    pub fn reset_once_per_run_warnings(&mut self) {
+        self.posted_attack_warnings.clear();
+    }
+
     /// A warning, once, beside the attack's own.
     pub fn post_warning_once(&mut self, automation: &mut dyn Automation, text: &str) {
         self.post_attack_warning(automation, text);

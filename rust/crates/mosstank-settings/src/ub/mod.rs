@@ -156,7 +156,7 @@ impl UbSettingValue {
     #[must_use]
     pub fn to_storage_string(&self) -> String {
         match self.kind {
-            UbSettingKind::Bool => if self.boolean { "True" } else { "False" }.to_owned(),
+            UbSettingKind::Bool => mosstank_dotnet::bool_text(self.boolean).to_owned(),
             UbSettingKind::Int | UbSettingKind::Enum => self.as_int32().to_string(),
             UbSettingKind::Single => number::to_string_f32(self.as_single()),
             UbSettingKind::Double => format_g15(self.number),

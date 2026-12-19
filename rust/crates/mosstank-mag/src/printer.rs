@@ -38,6 +38,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use ac_plugin_abi::items::InventoryItem;
 use ac_plugin_abi::world::{ItemProperties, ObjectClass, WorldObject, selection_source};
 
+use mosstank_loot::rules::item_from_object;
+
 use crate::host::{LootVerdict, MagHost, Verdict};
 use crate::identify::IdentifyQueue;
 use crate::item_info::{ItemInfoInput, item_info};
@@ -404,30 +406,19 @@ fn fresh_record(call: &mut dyn IdentCall, object: &WorldObject) -> Option<Invent
 
 /// The item record of an identified object: the client's current one, or
 /// what the world object itself says (a monster, an item on the ground).
-fn item_of(call: &mut dyn IdentCall, object: &WorldObject) -> InventoryItem {
-    fresh_record(call, object).unwrap_or_else(|| InventoryItem {
-        object_id: object.object_id,
-        weenie_class_id: object.weenie_class_id,
-        name: object.name.clone(),
-        item_type: object.item_type,
-        container_id: object.container_id,
-        wielder_id: object.wielder_id,
-        stack_size: object.stack_size,
-        items_capacity: object.items_capacity,
-        containers_capacity: object.containers_capacity,
-        appraised_spell_ids: object.spell_ids.clone(),
-        object_class: object.object_class,
-        icon_id: object.icon_id,
-        coverage_mask: object.coverage_mask,
-        ..InventoryItem::default()
-    })
+fn item_of(
+    call: &mut dyn IdentCall,
+    object: &WorldObject,
+    properties: &ItemProperties,
+) -> InventoryItem {
+    fresh_record(call, object).unwrap_or_else(|| item_from_object(object, properties))
 }
 
 /// The player's identify: the line with the verdict, or the info alone
 /// without a profile.
 fn print_identified(call: &mut dyn IdentCall, object: &WorldObject, settings: PrintSettings) {
-    let item = item_of(call, object);
     let properties = call.host().properties(object.object_id).unwrap_or_default();
+    let item = item_of(call, object, &properties);
     let verdict = call.verdict(&item, &properties);
     post(call.host(), verdict.as_ref(), &item, &properties, settings);
 }

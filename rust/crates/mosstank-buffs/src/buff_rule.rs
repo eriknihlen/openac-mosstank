@@ -41,6 +41,7 @@ use crate::element::{self, Element};
 use crate::item_ledger::ItemEnchantLedger;
 use crate::plan::{self, BuffTierRejection, BuildOptions};
 use crate::profile::{BuffLine, BuffProfileCache, BuffTargetKind};
+use crate::recharge::{known_family_tiers, sort_best_tier_first};
 use crate::recharge_controller::SharedCastTracker;
 
 /// The item enchantment skill, which the client reports as a spell's
@@ -1783,7 +1784,7 @@ fn stem_of(tier_one_name: &str) -> &str {
 
 /// The best known tier of the family a tier-I name names
 /// (`TryResolveBestKnown` by name).
-pub(crate) fn try_resolve_best_known_by_name(
+fn try_resolve_best_known_by_name(
     castability: &mut AutomationCastability<'_>,
     tier_one_name: &str,
     settings: &BuffSettings,
@@ -1792,6 +1793,20 @@ pub(crate) fn try_resolve_best_known_by_name(
     let reference = reference_by_name(&known, tier_one_name)
         .or_else(|| table_reference(castability, tier_one_name))?;
     try_resolve_best_known(castability, &reference, settings)
+}
+
+/// The best tier the character can cast now on somebody else: the same
+/// choice from the spells of the whole table it knows, as the client's
+/// self-buff list has none of the "Other" lines.
+pub(crate) fn try_resolve_best_known_other(
+    castability: &mut AutomationCastability<'_>,
+    tier_one_name: &str,
+    settings: &BuffSettings,
+) -> Option<SpellInfo> {
+    use crate::plan::BuffCastability as _;
+    let reference = table_reference(castability, tier_one_name)?;
+    let tiers = known_family_tiers(castability.spell_catalog()?, reference.family);
+    pick_best_tier(castability, &reference, tiers, settings)
 }
 
 /// [`try_resolve_best_known_by_name`] with the row's spell looked up
@@ -1888,12 +1903,18 @@ fn try_resolve_best_known(
         .filter(|candidate| candidate.family == reference.family)
         .cloned()
         .collect();
-    tiers.sort_by(|a, b| {
-        b.tier
-            .cmp(&a.tier)
-            .then(b.quality().cmp(&a.quality()))
-            .then(a.spell_id.cmp(&b.spell_id))
-    });
+    sort_best_tier_first(&mut tiers);
+    pick_best_tier(castability, reference, tiers, settings)
+}
+
+/// The first of `tiers` (best first) on the reference's own line that the
+/// character can cast now.
+fn pick_best_tier(
+    castability: &mut AutomationCastability<'_>,
+    reference: &SpellInfo,
+    tiers: Vec<SpellInfo>,
+    settings: &BuffSettings,
+) -> Option<SpellInfo> {
     let mut skill_levels: HashMap<u32, u32> = HashMap::new();
     for skill in castability.skills() {
         skill_levels.insert(skill.skill_id, skill.current);

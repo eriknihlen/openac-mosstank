@@ -1127,7 +1127,27 @@ impl LootController {
         });
         let (item, decision) = candidates.swap_remove(0);
         let item = item.clone();
+        if decision.action == LootAction::KeepUpTo
+            && self.waiting_item != item.object_id
+            && self.no_longer_wanted(host, &item)
+        {
+            return true;
+        }
         self.issue_pickup(host, &item, &decision)
+    }
+
+    /// Judges a Keep # item again as it is about to be taken: the items
+    /// before it, off this corpse too, may have filled the rule's count since
+    /// it was first weighed. A new verdict against it is recorded.
+    fn no_longer_wanted(&mut self, host: &mut dyn LootHost, item: &InventoryItem) -> bool {
+        let owned = host.owned_items_shared();
+        let properties = host.loot_properties(item.object_id).unwrap_or_default();
+        let (decision, refusal) = self.decide_item(host, item, &properties, &owned);
+        if decision.is_some() {
+            return false;
+        }
+        self.record_decision(item, None, &refusal);
+        true
     }
 
     fn issue_pickup(
@@ -1315,7 +1335,7 @@ impl LootController {
                     | ac_plugin_abi::items::InventoryCommandKind::Merge
             )
             && completion.source_id == self.waiting_item
-            && completion.weenie_error != 0
+            && (completion.refused || completion.weenie_error != 0)
         {
             self.waiting_pickup_accepted = false;
         }

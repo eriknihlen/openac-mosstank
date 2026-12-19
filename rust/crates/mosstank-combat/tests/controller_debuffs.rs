@@ -390,6 +390,24 @@ fn no_debuff_is_cast_when_the_pack_pays_for_no_tier() {
     assert!(!fight.surface.cast_spell_ids.contains(&85));
 }
 
+#[test]
+fn a_debuff_tier_with_a_blacklisted_component_gives_way_to_the_next() {
+    let mut fight = fire_vulns(None);
+    for spell in fight
+        .surface
+        .known_combat_spells
+        .iter_mut()
+        .chain(&mut fight.surface.spell_lookup)
+        .filter(|spell| spell.spell_id == 82)
+    {
+        spell.formula_component_ids = vec![193];
+    }
+    "193".clone_into(&mut fight.settings.blacklisted_spell_components);
+    fight.toggle();
+    fight.tick(0.25);
+    assert_eq!(fight.surface.last_targeted_cast, (85, 10));
+}
+
 // The tier also needs the hunt margin over its difficulty (default 25).
 #[test]
 fn a_debuff_tier_short_of_the_hunt_margin_is_not_picked() {

@@ -24,13 +24,16 @@
 //! Pure: storage comes in through [`storage::PluginStorage`] (a profile store
 //! takes a [`storage::StoreHost`]), handed to each call that needs it.
 
+mod af_store;
 pub mod directory;
 mod fast_hash;
 pub mod global_variables;
+mod identity;
 pub mod item_enchant_store;
 pub mod layout;
 pub mod layout_migration;
 pub mod legacy;
+mod legacy_json;
 pub mod loot_store;
 pub mod meta_store;
 pub mod profile_store;

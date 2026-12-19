@@ -575,12 +575,12 @@ fn write_rule(output: &mut String, rule: &LootRule) {
     } else {
         LootAction::NoLoot as i32
     };
-    push_decimal(output, i64::from(rule.priority));
+    mosstank_dotnet::push_integer(output, i64::from(rule.priority));
     output.push(';');
-    push_decimal(output, i64::from(action));
+    mosstank_dotnet::push_integer(output, i64::from(action));
     for requirement in requirements.iter() {
         output.push(';');
-        push_decimal(output, i64::from(requirement.kind));
+        mosstank_dotnet::push_integer(output, i64::from(requirement.kind));
     }
     output.push_str(NEW_LINE);
 
@@ -730,28 +730,9 @@ fn count(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// `value` in decimal, as `{value}` writes it.
-fn push_decimal(output: &mut String, value: i64) {
-    if value < 0 {
-        output.push('-');
-    }
-    let mut digits = [0u8; 20];
-    let mut rest = value.unsigned_abs();
-    let mut start = digits.len();
-    loop {
-        start -= 1;
-        digits[start] = b'0' + u8::try_from(rest % 10).unwrap_or(0);
-        rest /= 10;
-        if rest == 0 {
-            break;
-        }
-    }
-    output.push_str(std::str::from_utf8(&digits[start..]).unwrap_or_default());
-}
-
 /// A number on a line of its own.
 fn append_number_line(output: &mut String, value: i64) {
-    push_decimal(output, value);
+    mosstank_dotnet::push_integer(output, value);
     output.push_str(NEW_LINE);
 }
 
@@ -1238,7 +1219,7 @@ mod tests {
         }
         for value in [i64::MIN, -10, -1, 0, 7, 10, 1684, i64::MAX] {
             let mut text = String::new();
-            push_decimal(&mut text, value);
+            mosstank_dotnet::push_integer(&mut text, value);
             assert_eq!(text, value.to_string());
         }
         assert_eq!(single_line("first\r\nsecond"), "first");

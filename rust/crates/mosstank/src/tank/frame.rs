@@ -31,6 +31,10 @@ pub(crate) const DEATH_NOTICE: &str = "You died! Buffing, Combat, Nav and Loot h
 pub(crate) const DEATH_RESTORED_NOTICE: &str =
     "Buffing, Combat, Nav and Loot are back to their earlier values.";
 
+/// What `/vt deathrestore` tells a player no death stopped.
+pub(crate) const NOTHING_TO_RESTORE_NOTICE: &str =
+    "There is nothing to restore: no death has turned Buffing, Combat, Nav and Loot off.";
+
 /// How long the pass is held for a transaction before the watchdog lets it
 /// go: the cast tracker's worst case.
 const TRANSACTION_SUSPENSION_WATCHDOG_SECONDS: f64 = SpellCastTracker::WORST_CASE_BUSY_SECONDS;
@@ -132,6 +136,8 @@ impl Tank {
                 .advance(cx.client.rules(), &mut owner, elapsed_seconds);
         }
         let was_loading = cx.core.staged_load.is_some();
+        cx.core.bind_retry_remaining =
+            (cx.core.bind_retry_remaining - elapsed_seconds.max(0.0)).max(0.0);
         cx.ensure_character_profile();
         if was_loading || cx.core.staged_load.is_some() {
             cx.core.settling_after_load = cx.core.staged_load.is_none();
@@ -608,12 +614,24 @@ impl TankCx<'_> {
             return;
         }
         let saved = super::DeathSaved {
+            character: self.client.rules().character().name,
             nav: self.get_meta_option("EnableNav").is_truthy(),
             loot: self.get_meta_option("EnableLooting").is_truthy(),
             buff: self.get_meta_option("EnableBuffing").is_truthy(),
             combat: self.get_meta_option("EnableCombat").is_truthy(),
         };
-        self.core.death_saved = saved;
+        // A second death before the restore finds the switches as the first
+        // left them, all off: what the first one saved stands.
+        let already_off = !(saved.nav || saved.loot || saved.buff || saved.combat);
+        let keeps_first = already_off
+            && self
+                .core
+                .death_saved
+                .as_ref()
+                .is_some_and(|first| first.character == saved.character);
+        if !keeps_first {
+            self.core.death_saved = Some(saved);
+        }
         for name in [
             "EnableNav",
             "EnableLooting",
@@ -627,7 +645,17 @@ impl TankCx<'_> {
 
     /// `RestoreAfterDeath`.
     pub(crate) fn restore_after_death(&mut self) {
-        let saved = self.core.death_saved;
+        let character = self.client.rules().character().name;
+        if self
+            .core
+            .death_saved
+            .as_ref()
+            .is_none_or(|saved| saved.character != character)
+        {
+            Core::announce(self.client, NOTHING_TO_RESTORE_NOTICE);
+            return;
+        }
+        let saved = self.core.death_saved.take().unwrap_or_default();
         let _ = self.set_meta_option("EnableNav", &ExpressionValue::Boolean(saved.nav));
         let _ = self.set_meta_option("EnableLooting", &ExpressionValue::Boolean(saved.loot));
         let _ = self.set_meta_option("EnableBuffing", &ExpressionValue::Boolean(saved.buff));
