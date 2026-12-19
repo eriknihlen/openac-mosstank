@@ -122,7 +122,12 @@ pub struct ProfileGiveController {
     completion_revision: i64,
     since_give: f64,
     attempts: i32,
+    /// How many items went: a whole item counts one, a stack the target
+    /// took part of counts what it took.
     given: i32,
+    /// How many asks gave something, for the finished line's count of the
+    /// asks that gave nothing.
+    hand_overs: i32,
     failed: i32,
     subject: String,
     target_name: String,
@@ -186,6 +191,7 @@ impl ProfileGiveController {
             since_give: f64::MAX,
             attempts: 0,
             given: 0,
+            hand_overs: 0,
             failed: 0,
             subject: String::new(),
             target_name: String::new(),
@@ -909,8 +915,7 @@ impl ProfileGiveController {
             // took nothing. The wait for the line below still looks at the
             // packs on every pass, in case the item goes a frame later.
             if !still_owned || (completion.weenie_error == 0 && self.took_part(current)) {
-                self.pending.pop_front();
-                self.given += 1;
+                self.count_taken(asked, current);
             } else if completion.weenie_error == 0 {
                 // The line that says why comes with the answer, a frame
                 // either side of it.
@@ -949,8 +954,7 @@ impl ProfileGiveController {
                 .map(|item| item.stack_size);
             if current.is_none() || self.took_part(current) {
                 self.unexplained = None;
-                self.pending.retain(|give| give.object_id != asked);
-                self.given += 1;
+                self.count_taken(asked, current);
             }
         }
         if let Some((asked, waited)) = self.unexplained {
@@ -1013,8 +1017,9 @@ impl ProfileGiveController {
             .collect();
         let before = self.pending.len();
         self.pending.retain(|give| owned.contains(&give.object_id));
-        let left = before - self.pending.len();
-        self.given += i32::try_from(left).unwrap_or(i32::MAX);
+        let left = i32::try_from(before - self.pending.len()).unwrap_or(i32::MAX);
+        self.given = self.given.saturating_add(left);
+        self.hand_overs = self.hand_overs.saturating_add(left);
     }
 
     /// Asks for one item: the first ask of a new item restarts the run's
@@ -1070,6 +1075,36 @@ impl ProfileGiveController {
             );
             self.stop(&status);
         }
+    }
+
+    /// Counts what a give of `asked` took, its stack's size now being
+    /// `current` (none once it left the packs). An item that left counts
+    /// one and leaves the queue. A stack the target took only part of
+    /// counts what it took and stays in the queue to be asked for again: a
+    /// target that accepts an item by an emote takes one from a stack
+    /// however many were asked for. A whole item is asked for again until
+    /// it has gone; a counted one until its count is used up. The asks
+    /// count afresh, since this one gave something.
+    fn count_taken(&mut self, asked: u32, current: Option<i32>) {
+        self.hand_overs = self.hand_overs.saturating_add(1);
+        let Some(size) = current else {
+            self.pending.retain(|give| give.object_id != asked);
+            self.given = self.given.saturating_add(1);
+            return;
+        };
+        let taken = self.waiting_stack.saturating_sub(size).max(0);
+        self.given = self.given.saturating_add(taken);
+        if let Some(index) = self.pending.iter().position(|give| give.object_id == asked) {
+            let give = &mut self.pending[index];
+            if give.amount > 0 {
+                give.amount = give.amount.saturating_sub(taken.cast_unsigned());
+                if give.amount == 0 {
+                    self.pending.remove(index);
+                }
+            }
+        }
+        self.attempts = 0;
+        self.since_progress = 0.0;
     }
 
     /// Whether the stack asked for (its size now, if still in the packs) is
@@ -1141,6 +1176,7 @@ impl ProfileGiveController {
         self.since_give = f64::MAX;
         self.attempts = 0;
         self.given = 0;
+        self.hand_overs = 0;
         self.failed = 0;
         self.is_running = false;
         "Item giver idle.".clone_into(&mut self.status);
@@ -1156,6 +1192,7 @@ impl ProfileGiveController {
         self.current_object_id = 0;
         self.attempts = 0;
         self.given = 0;
+        self.hand_overs = 0;
         self.failed = 0;
         self.not_taken = 0;
         self.run_delay = None;
@@ -1260,7 +1297,7 @@ impl ProfileGiveController {
             self.typed_target,
             friendly_time(self.run_seconds),
             self.given,
-            self.give_calls - self.given
+            self.give_calls - self.hand_overs
         );
         self.pending.clear();
         self.target_object_id = 0;
