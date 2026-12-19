@@ -721,3 +721,45 @@ fn a_second_death_keeps_what_the_first_one_saved() {
     world.vt(&mut plugin, "deathrestore");
     assert!(!option(&plugin, "EnableNav"));
 }
+
+#[test]
+fn a_death_after_the_switches_were_set_again_saves_them_as_they_are() {
+    let (mut world, mut plugin) = standing_world();
+    set_option(&mut world, &mut plugin, "StopMacroOnDeath", true);
+    for name in SWITCHES {
+        set_option(&mut world, &mut plugin, name, true);
+    }
+    world.vt(&mut plugin, "start");
+    world.tick(&mut plugin);
+    world.vt(&mut plugin, "fakedeath");
+    // Put back by hand, and later turned off on purpose.
+    for value in [true, false] {
+        for name in SWITCHES {
+            set_option(&mut world, &mut plugin, name, value);
+        }
+        world.tick(&mut plugin);
+    }
+    world.vt(&mut plugin, "fakedeath");
+    world.vt(&mut plugin, "deathrestore");
+    for name in SWITCHES {
+        assert!(!option(&plugin, name), "{name}");
+    }
+}
+
+#[test]
+fn a_restore_after_one_switch_was_set_by_hand_still_brings_back_the_rest() {
+    let (mut world, mut plugin) = standing_world();
+    set_option(&mut world, &mut plugin, "StopMacroOnDeath", true);
+    for name in SWITCHES {
+        set_option(&mut world, &mut plugin, name, true);
+    }
+    world.vt(&mut plugin, "start");
+    world.tick(&mut plugin);
+    world.vt(&mut plugin, "fakedeath");
+    set_option(&mut world, &mut plugin, "EnableNav", true);
+    world.tick(&mut plugin);
+    world.vt(&mut plugin, "deathrestore");
+    for name in SWITCHES {
+        assert!(option(&plugin, name), "{name}");
+    }
+}

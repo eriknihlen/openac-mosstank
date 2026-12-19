@@ -309,8 +309,6 @@ impl<'a> LineReader<'a> {
 mod tests {
     use super::*;
 
-    // The shortcut answers exactly what the general parser answers, for
-    // every text it takes and the near misses it leaves to the parser.
     #[test]
     fn integers_are_written_as_the_formatter_writes_them() {
         for value in [0, 7, -7, 10, 1_234_567_890, i64::MAX, i64::MIN] {
@@ -327,6 +325,8 @@ mod tests {
         assert_eq!(bool_text(false), "False");
     }
 
+    // The shortcut answers exactly what the general parser answers, for
+    // every text it takes and the near misses it leaves to the parser.
     #[test]
     fn plain_integers_parse_as_the_general_parser_parses_them() {
         let mut texts: Vec<String> = [

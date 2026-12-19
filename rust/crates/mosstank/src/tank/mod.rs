@@ -193,6 +193,9 @@ pub(crate) struct DeathSaved {
     loot: bool,
     buff: bool,
     combat: bool,
+    /// One of them was on again since: a later death with all four off
+    /// finds them as the player left them, not as this one did.
+    changed_since: bool,
 }
 
 /// The client's state the frame compares with the last frame's to poke the
@@ -238,6 +241,8 @@ pub struct Core {
     /// meta and nothing came in its place. It is not written over the
     /// selected file, which still holds its own.
     pub(crate) route_in_no_file: bool,
+    /// The player was told that edits to such a route are not saved.
+    pub(crate) unsaved_route_told: bool,
     /// Seconds until a binding the storage failed is tried again.
     pub(crate) bind_retry_remaining: f64,
     pub(crate) folders: StorageFolderPreparer,
@@ -828,6 +833,7 @@ impl Tank {
             meta_profiles,
             embedded_route_label: None,
             route_in_no_file: false,
+            unsaved_route_told: false,
             bind_retry_remaining: 0.0,
             folders,
             queued_announcements: Vec::new(),

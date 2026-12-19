@@ -738,7 +738,10 @@ impl ProfileStore {
         settings: &mut AllSettings,
         no_buff_item_names: &mut OrdinalStringSet,
     ) -> Result<SettingsLoadStart, StoreError> {
-        self.sweep_legacy_roster_if_needed(host)?;
+        if let Err(error) = self.sweep_legacy_roster_if_needed(host) {
+            self.keep_active_profile();
+            return Err(error);
+        }
         if !self.migrate_legacy_if_needed(host, settings, no_buff_item_names)? {
             let file_name = self.current_file_name();
             self.last_load_key = Some(file_name.clone());
@@ -755,7 +758,7 @@ impl ProfileStore {
         }
         let file_name = self.current_file_name();
         self.last_load_key = Some(file_name.clone());
-        let Some(text) = self.read_usd_text(host, &file_name)? else {
+        let Some(text) = self.read_selected_text(host, &file_name)? else {
             // VTank seeds a missing file from the shipped defaults.
             let fresh = seed_from_defaults(settings);
             self.current_database = Some(fresh);
@@ -790,11 +793,7 @@ impl ProfileStore {
                 }
                 host.log().error(&format!("MossTank {failure}"));
                 self.load_failure_notice = Some(failure);
-                if self.has_active_profile
-                    && let Some(active) = &self.active_file_name
-                {
-                    self.selected = active.clone();
-                }
+                self.keep_active_profile();
                 return Ok(SettingsLoadStart::Done(ProfileLoad::Failed));
             }
         };
@@ -1250,7 +1249,7 @@ impl ProfileStore {
         no_buff_item_names: &mut OrdinalStringSet,
     ) -> Result<bool, StoreError> {
         let file_name = self.current_file_name();
-        if self.read_usd_text(host, &file_name)?.is_some() {
+        if self.read_selected_text(host, &file_name)?.is_some() {
             self.pending_legacy_bare_name = None;
             return Ok(true);
         }
@@ -1396,6 +1395,43 @@ impl ProfileStore {
             storage.read_text(file_name)
         } else {
             Ok(None)
+        }
+    }
+
+    /// The file the last load read, or tried to read, by the name it shows
+    /// under.
+    #[must_use]
+    pub fn last_load_name(&self) -> Option<String> {
+        self.last_load_key
+            .as_deref()
+            .filter(|key| !key.is_empty())
+            .map(strip_folder)
+    }
+
+    /// The text of the selected file, for its load. One the storage fails
+    /// does not stay selected: the live settings are the active profile's,
+    /// and the next save would write them over it.
+    fn read_selected_text(
+        &mut self,
+        host: &mut dyn StoreHost,
+        file_name: &str,
+    ) -> Result<Option<String>, StoreError> {
+        let text = self.read_usd_text(host, file_name);
+        if text.is_err() {
+            self.keep_active_profile();
+        }
+        text
+    }
+
+    /// The load of the selected file failed with nothing applied: the
+    /// active profile, if there is one, is the selected one again.
+    fn keep_active_profile(&mut self) {
+        self.last_load_key = Some(self.current_file_name());
+        if self.has_active_profile
+            && let Some(active) = &self.active_file_name
+        {
+            self.selected.clone_from(active);
+            self.pending_legacy_bare_name = None;
         }
     }
 

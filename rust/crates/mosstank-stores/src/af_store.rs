@@ -224,6 +224,14 @@ pub(crate) fn write_keeping_line_breaks(
     storage.write_text(file_name, &text)
 }
 
+/// A profile file that would not read.
+#[derive(Debug, Clone)]
+struct Unreadable {
+    file_name: String,
+    /// Whether its text was copied aside.
+    kept: bool,
+}
+
 /// The character's selected profile of one kind.
 #[derive(Debug, Clone)]
 pub(crate) struct AfSelection {
@@ -233,6 +241,9 @@ pub(crate) struct AfSelection {
     pub selected: String,
     /// The old JSON profile the next load migrates.
     pub pending_legacy_bare_name: Option<String>,
+    /// The selected file, when its last load failed: what is in memory is
+    /// not what it holds, so a save leaves it alone.
+    unreadable: Option<Unreadable>,
 }
 
 impl AfSelection {
@@ -243,6 +254,7 @@ impl AfSelection {
             identity: CharacterIdentity::default(),
             selected: BY_CHARACTER.to_owned(),
             pending_legacy_bare_name: None,
+            unreadable: None,
         }
     }
 
@@ -255,6 +267,46 @@ impl AfSelection {
     /// has named yet, which does not exist.
     pub fn files_under_nobody(&self) -> bool {
         !self.identity.is_named() && self.is_by_character()
+    }
+
+    /// A load of the selected file begins: what the last one found goes.
+    pub fn begin_load(&mut self) {
+        self.unreadable = None;
+    }
+
+    /// The load of the selected file failed; `kept` when its text was
+    /// copied aside.
+    pub fn load_failed(&mut self, kept: bool) {
+        self.unreadable = Some(Unreadable {
+            file_name: self.current_file_name(),
+            kept,
+        });
+    }
+
+    /// Whether the selected file is one whose last load failed.
+    pub fn is_unreadable(&self) -> bool {
+        self.unreadable
+            .as_ref()
+            .is_some_and(|file| file.file_name == self.current_file_name())
+    }
+
+    /// The selected file is to be emptied on purpose: one that would not
+    /// read goes too, once its text is kept aside.
+    pub fn allow_clearing(&mut self) {
+        if self.unreadable.as_ref().is_some_and(|file| file.kept) {
+            self.unreadable = None;
+        }
+    }
+
+    /// A file was written: it holds what was in memory.
+    pub fn written(&mut self, file_name: &str) {
+        if self
+            .unreadable
+            .as_ref()
+            .is_some_and(|file| file.file_name == file_name)
+        {
+            self.unreadable = None;
+        }
     }
 
     /// The selected file's key (`By char` names the character's own `.af`).
@@ -291,6 +343,7 @@ impl AfSelection {
             Err(error) => (None, Err(error)),
         };
         self.pending_legacy_bare_name = None;
+        self.unreadable = None;
         self.selected = binding
             .and_then(self.family.read_binding)
             .filter(|file_name| !file_name.is_empty())

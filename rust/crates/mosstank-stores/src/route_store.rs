@@ -58,16 +58,6 @@ pub struct RouteProfileStore {
     recovery_notice: Option<String>,
     last_load_key: Option<String>,
     save_notice: Option<String>,
-    /// The selected file, when it would not read: a save leaves it alone.
-    unreadable: Option<Unreadable>,
-}
-
-/// A route file that would not read.
-#[derive(Debug, Clone)]
-struct Unreadable {
-    file_name: String,
-    /// Whether its text was copied aside.
-    kept: bool,
 }
 
 impl Default for RouteProfileStore {
@@ -86,7 +76,6 @@ impl RouteProfileStore {
             recovery_notice: None,
             last_load_key: None,
             save_notice: None,
-            unreadable: None,
         }
     }
 
@@ -142,11 +131,7 @@ impl RouteProfileStore {
         host: &mut dyn StoreHost,
         character_name: Option<&str>,
     ) -> Result<bool, StoreError> {
-        let result = self.files.bind_character(host, character_name);
-        if !matches!(result, Ok(false)) {
-            self.unreadable = None;
-        }
-        result
+        self.files.bind_character(host, character_name)
     }
 
     /// Selects a route by name (with `exact_only`, a name that carries its
@@ -240,7 +225,8 @@ impl RouteProfileStore {
 
     /// Loads the selected route into `target` in its file's own form (and
     /// migrates an old JSON route first); a route that will not read is
-    /// preserved and nothing is applied.
+    /// preserved and nothing is applied. After a failure a save leaves the
+    /// file alone.
     ///
     /// # Errors
     /// A storage failure.
@@ -250,11 +236,25 @@ impl RouteProfileStore {
         target: &mut NavigationSettings,
         spells: Option<&dyn SpellLookup>,
     ) -> Result<ProfileLoad, StoreError> {
+        self.files.begin_load();
+        let loaded = self.load_selected(host, target, spells);
+        if loaded.is_err() {
+            // The file may only be held by another program for a moment.
+            self.files.load_failed(false);
+        }
+        loaded
+    }
+
+    fn load_selected(
+        &mut self,
+        host: &mut dyn StoreHost,
+        target: &mut NavigationSettings,
+        spells: Option<&dyn SpellLookup>,
+    ) -> Result<ProfileLoad, StoreError> {
         self.sweep_legacy_roster_if_needed(host)?;
         self.migrate_legacy_if_needed(host, target)?;
         let file_name = self.current_file_name();
         self.last_load_key = Some(file_name.clone());
-        self.unreadable = None;
         let text = {
             let storage = host.storage(Root::Profiles);
             if storage.is_available() {
@@ -278,10 +278,7 @@ impl RouteProfileStore {
                     recovery::preserve_reporting(host, "route", &file_name, Some(&text), &error);
                 host.log().warn(&preserved.notice);
                 self.recovery_notice = Some(preserved.notice);
-                self.unreadable = Some(Unreadable {
-                    file_name,
-                    kept: preserved.kept,
-                });
+                self.files.load_failed(preserved.kept);
                 Ok(ProfileLoad::Failed)
             }
         }
@@ -300,11 +297,7 @@ impl RouteProfileStore {
             return false;
         }
         let file_name = self.current_file_name();
-        if self
-            .unreadable
-            .as_ref()
-            .is_some_and(|unreadable| unreadable.file_name == file_name)
-        {
+        if self.files.is_unreadable() {
             let shown = FAMILY
                 .shown_name(host, &file_name)
                 .unwrap_or_else(|_| file_name.clone());
@@ -346,13 +339,16 @@ impl RouteProfileStore {
                 format!("VTank navigation file '{normalized}.nav' was not found in imports."),
             ));
         };
-        if let Err(error) = nav::try_load(&source, target, spells) {
+        // The live route stays until the imported one is on disk: it is the
+        // selected file's until then.
+        let mut imported = target.clone();
+        if let Err(error) = nav::try_load(&source, &mut imported, spells) {
             let key = key.unwrap_or_default();
             let file = legacy_json::file_part(&key);
             return Ok((false, format!("Could not import {file}: {error}")));
         }
         let file_name = FAMILY.file_name(&normalized);
-        if !self.write_route(host, &file_name, target) {
+        if !self.write_route(host, &file_name, &imported) {
             return Ok((
                 false,
                 self.save_notice
@@ -360,6 +356,7 @@ impl RouteProfileStore {
                     .unwrap_or_else(|| "Route storage is unavailable.".to_owned()),
             ));
         }
+        *target = imported;
         self.files.select_file(host, file_name.clone())?;
         let shown = FAMILY.shown_name(host, &file_name)?;
         Ok((true, format!("Imported VTank navigation profile {shown}.")))
@@ -479,11 +476,7 @@ impl RouteProfileStore {
         target.follow_target_object_id = 0;
         target.follow_target_name = String::new();
         target.waypoints.clear();
-        // Clearing is asked for: a file that would not read goes too, once
-        // its text is kept aside.
-        if self.unreadable.as_ref().is_some_and(|file| file.kept) {
-            self.unreadable = None;
-        }
+        self.files.allow_clearing();
         self.save_current(host, target);
     }
 
@@ -629,13 +622,7 @@ impl RouteProfileStore {
             self.save_notice = Some(notice);
             return false;
         }
-        if self
-            .unreadable
-            .as_ref()
-            .is_some_and(|unreadable| unreadable.file_name == file_name)
-        {
-            self.unreadable = None;
-        }
+        self.files.written(file_name);
         self.save_notice = None;
         true
     }

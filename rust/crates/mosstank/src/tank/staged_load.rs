@@ -783,9 +783,11 @@ impl Core {
     /// The storage failed a settings load: the Profiles page and the command
     /// say so instead of "Loaded".
     fn note_settings_storage_failure(&mut self) {
-        self.profile_lifecycle_notice = format!(
-            "Settings profile {} was not loaded: its storage could not be read.",
-            self.profiles.selected()
-        );
+        let failed = self
+            .profiles
+            .last_load_name()
+            .unwrap_or_else(|| self.profiles.selected());
+        self.profile_lifecycle_notice =
+            format!("Settings profile {failed} was not loaded: its storage could not be read.");
     }
 }

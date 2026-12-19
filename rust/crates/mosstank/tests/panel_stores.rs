@@ -2111,3 +2111,161 @@ fn an_imported_loot_profile_shows_in_the_editor() {
     let rows = world.ui_list(p, "LootRuleRows");
     assert_eq!(rows.len(), 1, "{rows:?}");
 }
+
+/// Edits of a route that is in no file are not saved, and the player is
+/// told so, once in the chat, until the route is given a name.
+#[test]
+fn edits_after_a_metas_route_is_gone_say_they_are_not_saved() {
+    let (mut world, mut plugin) = walking_a_metas_route();
+    let p = &mut plugin;
+    let before = circuit(&world);
+    world.act(p, "ClearMetaProfile");
+    world.vt(p, "addnavpt 10.0N, 20.0E");
+    world.vt(p, "addnavpt 11.0N, 20.0E");
+    let told = world
+        .chat()
+        .iter()
+        .filter(|line| line.contains("This route is not saved"))
+        .count();
+    assert_eq!(told, 1);
+    assert!(world.ui_text(p, "RouteNotice").contains("not saved"));
+    assert_eq!(circuit(&world), before);
+
+    world.vt(p, "nav save Mine");
+    world.vt(p, "addnavpt 12.0N, 20.0E");
+    assert_eq!(world.ui_list(p, "RouteRows").len(), 3);
+    let saved = world.profiles.get("mosstank/navs/Mine.nav").unwrap();
+    assert!(saved.starts_with("uTank2 NAV 1.2\r\n1\r\n3\r\n"), "{saved}");
+}
+
+/// A route another program holds as it loads is not saved over.
+#[test]
+fn a_route_locked_at_the_login_is_not_saved_over() {
+    let mut world = character("Barris", "Coldeve");
+    world
+        .profiles
+        .insert("mosstank/navs/Circuit.nav", &dropped_route());
+    let mut plugin = world.enable();
+    world.vt(&mut plugin, "nav load Circuit");
+    world.disable(&mut plugin);
+    let before = circuit(&world);
+
+    world
+        .profiles
+        .unreadable
+        .push("mosstank/navs/Circuit.nav".to_owned());
+    let mut plugin = world.enable();
+    let p = &mut plugin;
+    for _ in 0..20 {
+        world.frame(p, 0.1);
+    }
+    world.profiles.unreadable.clear();
+    let notice = world.ui_text(p, "RouteNotice");
+    assert!(notice.contains("was not loaded"), "{notice}");
+    world.act(p, "ToggleCombatEnabled");
+    tick(&mut world, p, 0.3);
+    assert_eq!(circuit(&world), before);
+
+    world.vt(p, "nav load Circuit");
+    assert!(!world.ui_list(p, "RouteRows").is_empty());
+    world.disable(p);
+}
+
+/// A settings profile another program holds as it is picked does not stay
+/// picked, so the settings in use are not saved over it.
+#[test]
+fn a_settings_profile_locked_as_it_is_picked_is_not_saved_over() {
+    let (mut world, mut plugin) = saver();
+    let p = &mut plugin;
+    world.vt(p, "opt set AttackDistance 0.05");
+    world.vt(p, "settings save Second");
+    let second = selected_settings(p);
+    let key = format!("mosstank/profiles/{second}");
+    world.vt(p, "opt set AttackDistance 0.02");
+    world.vt(p, "settings save First");
+    let first = selected_settings(p);
+    tick(&mut world, p, 0.3);
+    let before = world.profiles.get(&key).unwrap().to_owned();
+
+    world.profiles.unreadable.push(key.clone());
+    world.act_text(p, "SelectMacroProfile", &second);
+    for _ in 0..20 {
+        world.frame(p, 0.1);
+    }
+    world.profiles.unreadable.clear();
+    assert_eq!(selected_settings(p), first);
+    let notice = world.ui_text(p, "ProfileLifecycleNotice");
+    assert!(notice.contains(&second) && notice.contains("not loaded"));
+    world.act(p, "ToggleCombatEnabled");
+    for _ in 0..20 {
+        world.frame(p, 0.1);
+    }
+    world.disable(p);
+    assert_eq!(world.profiles.get(&key).unwrap(), before);
+}
+
+/// A meta that did not load is not written over by an edit of the empty one
+/// that stands in for it.
+#[test]
+fn a_meta_that_did_not_load_is_not_saved_over_by_an_edit() {
+    const KEY: &str = "mosstank/metas/Stipend.af";
+    for locked in [true, false] {
+        let mut world = character("Barris", "Coldeve");
+        world.profiles.insert(KEY, ROUTE_META);
+        let mut plugin = world.enable();
+        world.vt(&mut plugin, "meta load Stipend");
+        tick(&mut world, &mut plugin, 0.3);
+        world.disable(&mut plugin);
+        if locked {
+            world.profiles.unreadable.push(KEY.to_owned());
+        } else {
+            world.profiles.insert(KEY, "not a meta {{{");
+        }
+        let before = world.profiles.get(KEY).unwrap().to_owned();
+
+        let mut plugin = world.enable();
+        let p = &mut plugin;
+        for _ in 0..20 {
+            world.frame(p, 0.1);
+        }
+        world.profiles.unreadable.clear();
+        world.act(p, "AddMetaRule");
+        assert_eq!(world.profiles.get(KEY).unwrap(), before, "locked {locked}");
+        assert!(world.ui_text(p, "MetaNotice").contains("NOT saved"));
+        // Cleared on purpose, only a file whose text was kept aside goes.
+        world.act(p, "ClearMetaProfile");
+        assert_eq!(world.profiles.get(KEY).unwrap() == before, locked);
+        world.disable(p);
+    }
+}
+
+/// An old route whose new file cannot be written leaves the route in use.
+#[test]
+fn an_import_that_cannot_be_written_leaves_the_route_in_use() {
+    let mut world = character("Barris", "Coldeve");
+    world
+        .profiles
+        .insert("mosstank/navs/Circuit.nav", &dropped_route());
+    world.plugin_data.insert(
+        "imports/Old.nav",
+        "uTank2 NAV 1.2\r\n1\r\n1\r\n0\r\n1\r\n2\r\n3\r\n0\r\n",
+    );
+    let mut plugin = world.enable();
+    let p = &mut plugin;
+    world.vt(p, "nav load Circuit");
+    let (before, rows) = (circuit(&world), world.ui_list(p, "RouteRows").len());
+    world
+        .profiles
+        .unwritable
+        .push("mosstank/navs/Old.af".to_owned());
+    world.vt(p, "nav load Old");
+    assert_eq!(world.ui_list(p, "RouteRows").len(), rows);
+    world.act(p, "ToggleCombatEnabled");
+    tick(&mut world, p, 0.3);
+    assert_eq!(circuit(&world), before);
+
+    world.profiles.unwritable.clear();
+    world.vt(p, "nav load Old");
+    assert_eq!(world.ui_list(p, "RouteRows").len(), 1);
+    world.disable(p);
+}

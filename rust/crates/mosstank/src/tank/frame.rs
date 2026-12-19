@@ -31,6 +31,14 @@ pub(crate) const DEATH_NOTICE: &str = "You died! Buffing, Combat, Nav and Loot h
 pub(crate) const DEATH_RESTORED_NOTICE: &str =
     "Buffing, Combat, Nav and Loot are back to their earlier values.";
 
+/// The switches a death turns off and `/vt deathrestore` brings back.
+const DEATH_SWITCHES: [&str; 4] = [
+    "EnableNav",
+    "EnableLooting",
+    "EnableBuffing",
+    "EnableCombat",
+];
+
 /// What `/vt deathrestore` tells a player no death stopped.
 pub(crate) const NOTHING_TO_RESTORE_NOTICE: &str =
     "There is nothing to restore: no death has turned Buffing, Combat, Nav and Loot off.";
@@ -176,6 +184,7 @@ impl Tank {
         cx.with_ub(|commands, call| commands.tick_early(call, elapsed_seconds));
         let character = cx.client.rules().character();
         let dead = character.health.1 > 0 && character.health.0 == 0;
+        cx.observe_switches_since_death();
         if dead && !cx.core.was_dead_for_macro {
             cx.begin_death();
         }
@@ -619,28 +628,41 @@ impl TankCx<'_> {
             loot: self.get_meta_option("EnableLooting").is_truthy(),
             buff: self.get_meta_option("EnableBuffing").is_truthy(),
             combat: self.get_meta_option("EnableCombat").is_truthy(),
+            changed_since: false,
         };
         // A second death before the restore finds the switches as the first
-        // left them, all off: what the first one saved stands.
+        // left them, all off: what the first one saved stands, unless one
+        // was on in between.
         let already_off = !(saved.nav || saved.loot || saved.buff || saved.combat);
-        let keeps_first = already_off
-            && self
-                .core
-                .death_saved
-                .as_ref()
-                .is_some_and(|first| first.character == saved.character);
+        let keeps_first =
+            already_off
+                && self.core.death_saved.as_ref().is_some_and(|first| {
+                    first.character == saved.character && !first.changed_since
+                });
         if !keeps_first {
             self.core.death_saved = Some(saved);
         }
-        for name in [
-            "EnableNav",
-            "EnableLooting",
-            "EnableBuffing",
-            "EnableCombat",
-        ] {
+        for name in DEATH_SWITCHES {
             let _ = self.set_meta_option(name, &ExpressionValue::Boolean(false));
         }
         Core::announce(self.client, DEATH_NOTICE);
+    }
+
+    /// Notes when one of the switches a death turned off is on again.
+    fn observe_switches_since_death(&mut self) {
+        let unchanged = self
+            .core
+            .death_saved
+            .as_ref()
+            .is_some_and(|saved| !saved.changed_since);
+        if unchanged
+            && DEATH_SWITCHES
+                .iter()
+                .any(|name| self.get_meta_option(name).is_truthy())
+            && let Some(saved) = &mut self.core.death_saved
+        {
+            saved.changed_since = true;
+        }
     }
 
     /// `RestoreAfterDeath`.

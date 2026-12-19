@@ -96,7 +96,7 @@ impl TankCx<'_> {
             self.core
                 .navigation
                 .waypoint_appended(&self.core.settings.navigation);
-            let saved = self.core.save_route_profile(self.client);
+            let saved = self.core.save_edited_route(self.client);
             self.refresh_route_editor();
             Core::write_vtank(self.client, "Added jump to the current route.");
             if !saved {
@@ -150,7 +150,7 @@ impl TankCx<'_> {
         self.core
             .navigation
             .waypoint_appended(&self.core.settings.navigation);
-        self.core.save_route_profile(self.client);
+        self.core.save_edited_route(self.client);
         self.refresh_route_editor();
         Core::write_vtank(
             self.client,

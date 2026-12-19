@@ -299,7 +299,11 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
                 cx.core.route_profiles.selected(cx.client.stores())
             )
             .unwrap_or_default();
-            cx.core.route_notice = format!("Cleared {selected}.");
+            cx.core.route_notice = cx
+                .core
+                .route_profiles
+                .save_notice()
+                .map_or_else(|| format!("Cleared {selected}."), str::to_owned);
         }
         "DeleteRouteProfile" => {
             if let Some(label) = &cx.core.embedded_route_label {
@@ -457,7 +461,10 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
                 cx.core.meta_profiles.selected(cx.client.stores())
             )
             .unwrap_or_default();
-            cx.core.meta_notice = format!("Cleared Meta profile {selected}.");
+            cx.core.meta_notice = cx.core.meta_profiles.save_notice().map_or_else(
+                || format!("Cleared Meta profile {selected}."),
+                str::to_owned,
+            );
         }
         "DeleteMetaProfile" => {
             let deleted = report!(cx.client, cx.core.meta_profiles.delete(cx.client.stores()));

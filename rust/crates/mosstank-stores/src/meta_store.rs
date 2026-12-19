@@ -243,6 +243,17 @@ impl MetaProfileStore {
     /// # Errors
     /// A storage failure.
     pub fn begin_load(&mut self, host: &mut dyn StoreHost) -> Result<MetaLoadStart, StoreError> {
+        self.files.begin_load();
+        let begun = self.begin_selected(host);
+        if begun.is_err() {
+            // The file may only be held by another program for a moment: a
+            // save leaves it alone.
+            self.files.load_failed(false);
+        }
+        begun
+    }
+
+    fn begin_selected(&mut self, host: &mut dyn StoreHost) -> Result<MetaLoadStart, StoreError> {
         self.sweep_legacy_roster_if_needed(host)?;
         self.migrate_legacy_if_needed(host)?;
         let file_name = self.current_file_name();
@@ -291,9 +302,11 @@ impl MetaProfileStore {
                 profile
             }
             Err(error) => {
-                let notice = recovery::preserve(host, "meta", &file_name, Some(&text), &error);
-                host.log().warn(&notice);
-                self.recovery_notice = Some(notice);
+                let preserved =
+                    recovery::preserve_reporting(host, "meta", &file_name, Some(&text), &error);
+                host.log().warn(&preserved.notice);
+                self.recovery_notice = Some(preserved.notice);
+                self.files.load_failed(preserved.kept);
                 self.last_load_error = Some(error);
                 MetaProfile::default()
             }
@@ -309,6 +322,15 @@ impl MetaProfileStore {
             return false;
         }
         let file_name = self.current_file_name();
+        if self.files.is_unreadable() {
+            let shown = FAMILY
+                .shown_name(host, &file_name)
+                .unwrap_or_else(|_| file_name.clone());
+            self.save_notice = Some(format!(
+                "Meta profile {shown} was NOT saved: the file could not be read and was left as it is."
+            ));
+            return false;
+        }
         self.save_to(host, &file_name, profile).is_ok()
     }
 
@@ -465,6 +487,7 @@ impl MetaProfileStore {
     /// Saves an empty meta over the selected one, and returns it.
     pub fn clear_current(&mut self, host: &mut dyn StoreHost) -> MetaProfile {
         let empty = MetaProfile::default();
+        self.files.allow_clearing();
         self.save_current(host, &empty);
         empty
     }
@@ -630,6 +653,7 @@ impl MetaProfileStore {
             self.save_notice = Some(notice.clone());
             return Err(notice);
         }
+        self.files.written(file_name);
         self.save_notice = None;
         Ok(())
     }

@@ -261,7 +261,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.core.panel.selected_route_waypoint =
                 clamp_row(index, cx.core.settings.navigation.waypoints.len());
             cx.keep_navigation_at(current);
-            cx.core.save_route_profile(cx.client);
+            cx.core.save_edited_route(cx.client);
             cx.core.route_notice = format!("Removed {removed}.");
         }
         "MoveRouteWaypointUp" => cx.move_route_waypoint(-1),
@@ -394,7 +394,7 @@ impl TankCx<'_> {
         );
         self.keep_navigation_at(current);
         self.refresh_route_editor();
-        self.core.save_route_profile(self.client);
+        self.core.save_edited_route(self.client);
     }
 
     /// `AddSelectedObjectWaypoint`.
@@ -434,7 +434,7 @@ impl TankCx<'_> {
         );
         let current = cursor_after_removal(self.core.navigation.current_waypoint_index(), index);
         self.keep_navigation_at(current);
-        self.core.save_route_profile(self.client);
+        self.core.save_edited_route(self.client);
         self.core.route_notice = format!("Removed {removed}.");
     }
 
@@ -493,7 +493,7 @@ impl TankCx<'_> {
         self.core.panel.selected_route_waypoint = i32::try_from(destination).unwrap_or(0);
         self.keep_navigation_at(current);
         self.refresh_route_editor();
-        self.core.save_route_profile(self.client);
+        self.core.save_edited_route(self.client);
     }
 
     /// `SelectRouteMode`: Follow aims the follow route; any other mode is
@@ -524,7 +524,7 @@ impl TankCx<'_> {
         let current = self.core.navigation.current_waypoint_index();
         self.keep_navigation_at(current);
         self.refresh_route_editor();
-        self.core.save_route_profile(self.client);
+        self.core.save_edited_route(self.client);
     }
 
     /// `CaptureFollowTarget`: the follow route aimed at the selection.

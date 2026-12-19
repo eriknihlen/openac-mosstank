@@ -33,6 +33,9 @@ const SETTINGS_SAVE_WAITS: u8 = 8;
 /// How long after a binding the storage failed it is tried again.
 const BIND_RETRY_SECONDS: f64 = 5.0;
 
+/// What an edit says of a route that is in no file.
+const UNSAVED_ROUTE_NOTICE: &str = "This route is not saved: the meta's own route is gone and no file holds this one. Save it with /vt nav save <name>.";
+
 /// The spells the client knows, read once for a profile load
 /// (`IPluginSpells` as a route or meta reads its recall names): the shared
 /// lists, named only when a reader asks.
@@ -280,6 +283,20 @@ impl Core {
         }
     }
 
+    /// The player edited the route: it is saved, or, while it is in no
+    /// file, the player is told that it is not and how to keep it. Whether
+    /// the edit is kept.
+    pub(crate) fn save_edited_route(&mut self, client: &mut dyn TankClient) -> bool {
+        if !self.route_in_no_file || self.embedded_route_label.is_some() {
+            return self.save_route_profile(client);
+        }
+        UNSAVED_ROUTE_NOTICE.clone_into(&mut self.route_notice);
+        if !std::mem::replace(&mut self.unsaved_route_told, true) {
+            Core::announce(client, UNSAVED_ROUTE_NOTICE);
+        }
+        false
+    }
+
     /// `LoadLootProfile`.
     pub(crate) fn load_loot_profile(&mut self, client: &mut dyn TankClient) -> bool {
         match self.begin_loot_profile_load(client) {
@@ -386,6 +403,16 @@ impl Core {
         true
     }
 
+    /// The storage failed the selected route's load: its file is left alone
+    /// until it is loaded, and the Route page says so.
+    fn note_route_storage_failure(&mut self, client: &mut dyn TankClient) {
+        let selected =
+            report!(client, self.route_profiles.selected(client.stores())).unwrap_or_default();
+        self.route_notice = format!(
+            "Route profile {selected} was not loaded: its storage could not be read. Pick it again to load it."
+        );
+    }
+
     /// `LoadRouteProfile`: a route that will not parse keeps its file and
     /// the route in memory.
     pub(crate) fn load_route_profile(&mut self, client: &mut dyn TankClient) -> bool {
@@ -401,6 +428,7 @@ impl Core {
             Some(&spells),
         );
         let Some(outcome) = report!(client, loaded) else {
+            self.note_route_storage_failure(client);
             return false;
         };
         let key = self.route_profiles.last_load_key().map(str::to_owned);
@@ -512,6 +540,8 @@ impl TankCx<'_> {
                 core.route_profiles
                     .save_current(self.client.stores(), &core.settings.navigation);
             }
+        } else {
+            core.note_route_storage_failure(self.client);
         }
     }
 
@@ -1047,6 +1077,7 @@ impl Core {
         mosstank_formats::nav::apply(&mut self.settings.navigation, NavigationSettings::default());
         self.embedded_route_label = None;
         self.route_in_no_file = true;
+        self.unsaved_route_told = false;
     }
 }
 
