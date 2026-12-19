@@ -44,6 +44,10 @@ pub struct FakeMagHost {
     pub identified: Vec<u32>,
     /// What the next appraisals answer, in order; `Started` once empty.
     pub identify_answers: VecDeque<ItemStatus>,
+    /// Every item used on another: the item, its target.
+    pub applied: Vec<(u32, u32)>,
+    /// What the next such uses answer, in order; `Started` once empty.
+    pub apply_answers: VecDeque<ItemStatus>,
     /// How many times the owned items were listed.
     pub owned_listings: usize,
     /// How many times an owned item's properties were read.
@@ -85,6 +89,8 @@ impl FakeMagHost {
             now_ms: 0.0,
             identified: Vec::new(),
             identify_answers: VecDeque::new(),
+            applied: Vec::new(),
+            apply_answers: VecDeque::new(),
             owned_listings: 0,
             property_reads: 0,
             spell_lookups: 0,
@@ -217,7 +223,12 @@ impl MetaHost for FakeMagHost {
     }
 
     fn apply_item(&mut self, object_id: u32, target_id: u32) -> ItemResult {
-        self.meta.apply_item(object_id, target_id)
+        self.applied.push((object_id, target_id));
+        let status = self
+            .apply_answers
+            .pop_front()
+            .unwrap_or(ItemStatus::Started);
+        ItemResult::of(status)
     }
 
     fn give_item(&mut self, object_id: u32, target_id: u32, amount: u32) -> ItemResult {

@@ -610,7 +610,8 @@ impl CombatController {
     }
 
     /// How far off a monster is walked to, metres.
-    fn approach_range(&self, settings: &CombatSettings) -> f64 {
+    #[must_use]
+    pub fn approach_range(&self, settings: &CombatSettings) -> f64 {
         hunt::approach_range(self.hunt.as_ref(), settings)
     }
 

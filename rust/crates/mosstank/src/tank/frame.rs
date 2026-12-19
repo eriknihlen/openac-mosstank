@@ -364,6 +364,7 @@ impl Tank {
         }
         cx.core.write_out(cx.client);
         scheduler.advance(&mut cx, elapsed_seconds);
+        cx.aetheria_frame();
         // After the pass: a held item's cast is driven by the frame on every
         // frame the attack's own turn did not drive it.
         if !held {

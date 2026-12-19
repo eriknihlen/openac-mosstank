@@ -334,6 +334,16 @@ requirements, the characters searched: the filters of the owner's
 MosswartOverlord inventory search), and a click on a column heading sorts
 the rows by it.
 
+**Auto reveal Aetheria** on the Mag tab (on by default; the setting is
+`Mag.InventoryManagement.AetheriaRevealer`) is Mag-Tools' Aetheria revealer:
+while you stand still in peace mode with no container open, the Aetheria Mana
+Stone you carry is used on each Coalesced Aetheria you carry, one every four
+seconds, whether the macro runs or not. While the macro runs and no monster is
+around (within its attack and approach distances, 10 m at least), it stops the
+route and drops to peace mode to do it; with the macro off your stance is
+yours. One that does not change after three
+uses is left alone until the next login.
+
 **`/ub autopack`** is Mag-Tools' Inventory Packer: it sorts what you carry
 into packs by a loot profile. A rule whose action is **Keep Up To** says
 where its items go; the digits of its count are pack numbers, best first:
