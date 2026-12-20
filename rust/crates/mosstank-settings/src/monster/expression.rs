@@ -6,7 +6,9 @@
 //! `%`. Digits and operator characters in text must be escaped with `\`,
 //! except a hyphen between two words, which `-` joins back into one text.
 
+use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use mosstank_dotnet::compat::regex::{DotNetRegex, RegexOptions};
@@ -168,6 +170,91 @@ impl MonsterExpressionContext<'_> {
     }
 }
 
+/// What a word of a spec stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Word {
+    /// The monster's name.
+    Name,
+    /// Its species.
+    Species,
+    /// Any other live value.
+    Other,
+    /// `true` or `false`.
+    Boolean,
+    /// Plain text.
+    Text,
+}
+
+/// Which of them `token` is (as [`MonsterExpressionContext::try_resolve`]
+/// reads it).
+fn word_of(token: &str) -> Word {
+    let is = |name: &str| ordinal::equals_ignore_case(token, name);
+    if is("name") {
+        Word::Name
+    } else if is("species") {
+        Word::Species
+    } else if is("true") || is("false") {
+        Word::Boolean
+    } else if ["typeid", "maxhp", "range", "hasshield", "metastate"]
+        .into_iter()
+        .any(is)
+        || token.starts_with("setting_")
+    {
+        Word::Other
+    } else {
+        Word::Text
+    }
+}
+
+/// The regexes specs were matched with, so one tried against many names is
+/// compiled once. Compiling is dear (millions of instructions each in the
+/// plugin), so only so many are compiled between two calls of
+/// [`Self::allow`]; the others are refused, and [`Self::ran_out`] says so.
+#[derive(Debug, Default)]
+pub struct PatternCache {
+    compiled: RefCell<HashMap<String, Result<DotNetRegex, String>>>,
+    allowed: Cell<usize>,
+    ran_out: Cell<bool>,
+}
+
+impl PatternCache {
+    /// Lets `count` more regexes be compiled.
+    pub fn allow(&self, count: usize) {
+        self.allowed.set(count);
+        self.ran_out.set(false);
+    }
+
+    /// Whether a regex was refused since the last [`Self::allow`].
+    #[must_use]
+    pub fn ran_out(&self) -> bool {
+        self.ran_out.get()
+    }
+
+    fn is_match(&self, pattern: &str, input: &str) -> Result<bool, String> {
+        let mut compiled = self.compiled.borrow_mut();
+        if !compiled.contains_key(pattern) {
+            let Some(left) = self.allowed.get().checked_sub(1) else {
+                self.ran_out.set(true);
+                return Err("not compiled yet".to_owned());
+            };
+            self.allowed.set(left);
+            compiled.insert(pattern.to_owned(), compile_pattern(pattern));
+        }
+        match &compiled[pattern] {
+            Ok(regex) => regex.is_match(input).map_err(|error| error.to_string()),
+            Err(error) => Err(error.clone()),
+        }
+    }
+}
+
+fn compile_pattern(pattern: &str) -> Result<DotNetRegex, String> {
+    DotNetRegex::new(
+        pattern,
+        RegexOptions::IGNORE_CASE | RegexOptions::CULTURE_INVARIANT,
+    )
+    .map_err(|error| error.to_string())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TokenKind {
     End,
@@ -220,14 +307,39 @@ impl Node {
         }
     }
 
-    fn evaluate(&self, context: &MonsterExpressionContext<'_>) -> Result<MonsterValue, String> {
+    /// Whether every word of the spec passes `test`.
+    fn all_words(&self, test: &impl Fn(Word) -> bool) -> bool {
+        match self {
+            Self::Number(_) => true,
+            Self::Atom(token) => test(word_of(token)),
+            Self::Binary(_, left, right) => left.all_words(test) && right.all_words(test),
+        }
+    }
+
+    /// The text the spec always comes to, when it is text and nothing else.
+    fn literal(&self) -> Option<String> {
+        match self {
+            Self::Atom(token) if word_of(token) == Word::Text => Some(token.trim().to_owned()),
+            Self::Binary(TokenKind::Subtract, left, right) => {
+                Some(format!("{}-{}", left.literal()?, right.literal()?))
+            }
+            Self::Binary(TokenKind::Add, left, right) => Some(left.literal()? + &right.literal()?),
+            _ => None,
+        }
+    }
+
+    fn evaluate(
+        &self,
+        context: &MonsterExpressionContext<'_>,
+        patterns: Option<&PatternCache>,
+    ) -> Result<MonsterValue, String> {
         match self {
             Self::Number(value) => Ok(MonsterValue::from_number(*value)),
             Self::Atom(token) => Ok(context
                 .try_resolve(token)
                 .unwrap_or_else(|| MonsterValue::from_text(token.trim()))),
             Self::Binary(operation, left, right) => {
-                evaluate_binary(*operation, left, right, context)
+                evaluate_binary(*operation, left, right, context, patterns)
             }
         }
     }
@@ -238,24 +350,25 @@ fn evaluate_binary(
     left: &Node,
     right: &Node,
     context: &MonsterExpressionContext<'_>,
+    patterns: Option<&PatternCache>,
 ) -> Result<MonsterValue, String> {
-    let lhs = left.evaluate(context)?;
+    let lhs = left.evaluate(context, patterns)?;
     match operation {
         TokenKind::And => {
             let l = require_boolean(&lhs, "&&")?;
             return Ok(MonsterValue::from_boolean(
-                l && require_boolean(&right.evaluate(context)?, "&&")?,
+                l && require_boolean(&right.evaluate(context, patterns)?, "&&")?,
             ));
         }
         TokenKind::Or => {
             let l = require_boolean(&lhs, "||")?;
             return Ok(MonsterValue::from_boolean(
-                l || require_boolean(&right.evaluate(context)?, "||")?,
+                l || require_boolean(&right.evaluate(context, patterns)?, "||")?,
             ));
         }
         _ => {}
     }
-    let rhs = right.evaluate(context)?;
+    let rhs = right.evaluate(context, patterns)?;
     match operation {
         TokenKind::Modulo => {
             let dividend = require_number(&lhs, "%")?;
@@ -306,14 +419,12 @@ fn evaluate_binary(
             if lhs.kind != MonsterValueKind::Text {
                 return Err(type_error("#", lhs.kind));
             }
-            let regex = DotNetRegex::new(
-                &rhs.text,
-                RegexOptions::IGNORE_CASE | RegexOptions::CULTURE_INVARIANT,
-            )
-            .map_err(|error| error.to_string())?;
-            let matched = regex
-                .is_match(&lhs.text)
-                .map_err(|error| error.to_string())?;
+            let matched = match patterns {
+                Some(patterns) => patterns.is_match(&rhs.text, &lhs.text)?,
+                None => compile_pattern(&rhs.text)?
+                    .is_match(&lhs.text)
+                    .map_err(|error| error.to_string())?,
+            };
             Ok(MonsterValue::from_boolean(matched))
         }
         TokenKind::Equal => compare(&lhs, &rhs, Ordering::is_eq),
@@ -685,7 +796,40 @@ impl MonsterExpression {
         &self,
         context: &MonsterExpressionContext<'_>,
     ) -> Result<MonsterValue, String> {
-        self.root.evaluate(context)
+        self.root.evaluate(context, None)
+    }
+
+    /// The monster the spec names, when it is a plain name: text that reads
+    /// no live value.
+    #[must_use]
+    pub fn plain_name(&self) -> Option<String> {
+        self.root.literal()
+    }
+
+    /// The species the spec takes, when it is `species==<word>` and nothing
+    /// else.
+    #[must_use]
+    pub fn whole_species(&self) -> Option<String> {
+        match &*self.root {
+            Node::Binary(TokenKind::Equal, left, right) => match &**left {
+                Node::Atom(token) if word_of(token) == Word::Species => right.literal(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the name and the species are all the spec reads, so its
+    /// answer for a monster never changes.
+    #[must_use]
+    pub fn reads_only_name_and_species(&self) -> bool {
+        self.root.all_words(&|word| word != Word::Other)
+    }
+
+    /// Whether the spec reads the species.
+    #[must_use]
+    pub fn reads_species(&self) -> bool {
+        !self.root.all_words(&|word| word != Word::Species)
     }
 
     /// Whether the spec matches: a boolean result as it is, a text result
@@ -694,7 +838,28 @@ impl MonsterExpression {
     /// # Errors
     /// The evaluation failed (no match): the message.
     pub fn is_match(&self, context: &MonsterExpressionContext<'_>) -> Result<bool, String> {
-        let result = self.try_evaluate(context)?;
+        self.matches(context, None)
+    }
+
+    /// [`Self::is_match`], its regexes kept in `patterns`.
+    ///
+    /// # Errors
+    /// The evaluation failed (no match), or `patterns` may compile no more:
+    /// the message.
+    pub fn is_match_with(
+        &self,
+        context: &MonsterExpressionContext<'_>,
+        patterns: &PatternCache,
+    ) -> Result<bool, String> {
+        self.matches(context, Some(patterns))
+    }
+
+    fn matches(
+        &self,
+        context: &MonsterExpressionContext<'_>,
+        patterns: Option<&PatternCache>,
+    ) -> Result<bool, String> {
+        let result = self.root.evaluate(context, patterns)?;
         Ok(match result.kind {
             MonsterValueKind::Boolean => result.boolean,
             MonsterValueKind::Text => {
@@ -798,6 +963,103 @@ mod tests {
                 .is_match(&context(LURKER, None))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_plain_name_is_text_that_reads_no_live_value() {
+        let name = |source: &str| MonsterExpression::compile(source).unwrap().plain_name();
+        for (source, expected) in [
+            ("Armored Tusker", "Armored Tusker"),
+            ("Mu-miyah Lord", "Mu-miyah Lord"),
+            ("Mu\\-miyah Lord", "Mu-miyah Lord"),
+            ("Emote Test Drudge \\2", "Emote Test Drudge 2"),
+        ] {
+            assert_eq!(name(source).as_deref(), Some(expected), "{source}");
+        }
+        for source in [
+            "name",
+            "species",
+            "species==Tusker",
+            "name#tusker",
+            "range",
+            "setting_DoJiggle",
+            "true",
+            "5",
+        ] {
+            assert_eq!(name(source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_rule_for_a_whole_species_names_it() {
+        let species = |source: &str| MonsterExpression::compile(source).unwrap().whole_species();
+        assert_eq!(species("species==Tusker").as_deref(), Some("Tusker"));
+        assert_eq!(
+            species("Species == gear knight").as_deref(),
+            Some("gear knight")
+        );
+        for source in [
+            "species!=Tusker",
+            "species==Tusker && range>5",
+            "species==name",
+            "name==Tusker",
+            "Tusker",
+        ] {
+            assert_eq!(species(source), None, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_spec_says_which_live_values_it_reads() {
+        for (source, only_name_and_species, species) in [
+            ("Drudge", true, false),
+            ("name#drudge", true, false),
+            ("species==drudge && name!=drudge ravener", true, true),
+            ("true", true, false),
+            ("species==drudge && range>5", false, true),
+            ("maxhp>100", false, false),
+            ("typeid==5", false, false),
+            ("hasshield", false, false),
+            ("metastate==hunting || name==a", false, false),
+            ("setting_DoJiggle", false, false),
+        ] {
+            let spec = MonsterExpression::compile(source).unwrap();
+            assert_eq!(
+                spec.reads_only_name_and_species(),
+                only_name_and_species,
+                "{source}"
+            );
+            assert_eq!(spec.reads_species(), species, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_kept_pattern_matches_as_a_fresh_one_does() {
+        let patterns = PatternCache::default();
+        patterns.allow(2);
+        for (source, name) in [
+            ("name#^drudge", "Drudge Lurker"),
+            ("name#^drudge", "Olthoi"),
+            ("name#[", "Drudge Lurker"),
+            ("name#[", "Olthoi"),
+        ] {
+            let spec = MonsterExpression::compile(source).unwrap();
+            let context = context(name, None);
+            assert_eq!(
+                spec.is_match_with(&context, &patterns),
+                spec.is_match(&context),
+                "{source} {name}"
+            );
+        }
+        // Both are kept; a third is refused until more are allowed.
+        assert!(!patterns.ran_out());
+        let third = MonsterExpression::compile("name#lurker").unwrap();
+        let context = context("Drudge Lurker", None);
+        assert!(third.is_match_with(&context, &patterns).is_err());
+        assert!(patterns.ran_out());
+        patterns.allow(1);
+        assert_eq!(third.is_match_with(&context, &patterns), Ok(true));
+        assert!(!patterns.ran_out());
     }
 
     // Source: tests/AcDream.Plugins.MossTank.Tests/MonsterExpressionTests.cs :: UsesVtankDocumentedNonstandardPrecedence

@@ -3,6 +3,8 @@
 //! two monster facts a spec reads from the game database.
 
 pub mod expression;
+pub mod problems;
+pub mod suggest;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,7 +13,9 @@ use mosstank_data::damage::MonsterDamageType;
 use mosstank_dotnet::text::{casing, ordinal};
 use mosstank_formats::gameinfo::VtankGameInfoDatabase;
 
-pub use expression::{MonsterExpression, MonsterExpressionContext, MonsterValue, MonsterValueKind};
+pub use expression::{
+    MonsterExpression, MonsterExpressionContext, MonsterValue, MonsterValueKind, PatternCache,
+};
 
 /// What a rule does to the monsters it matches (C# `[Flags]` enum; any
 /// combination of bits is kept).
@@ -318,6 +322,19 @@ impl MonsterRule {
             .is_some_and(|compiled| compiled.is_dynamic())
     }
 
+    /// The compiled spec; none for the default row and for one that did not
+    /// parse.
+    #[must_use]
+    pub fn compiled(&self) -> Option<&MonsterExpression> {
+        self.compiled.as_deref()
+    }
+
+    /// The monster the row names, when its spec is a plain name.
+    #[must_use]
+    pub fn plain_name(&self) -> Option<String> {
+        self.compiled.as_ref()?.plain_name()
+    }
+
     /// Whether the spec did not parse (the row is kept, never matches).
     #[must_use]
     pub fn is_ignored_spec(&self) -> bool {
@@ -416,6 +433,8 @@ pub fn resolve(
 #[derive(Debug, Clone, Default)]
 pub struct MonsterFactTable {
     species_words: HashMap<i32, String>,
+    /// How often a word was learned or changed.
+    words_revision: u64,
     database: VtankGameInfoDatabase,
 }
 
@@ -425,6 +444,7 @@ impl MonsterFactTable {
     pub fn new(database: VtankGameInfoDatabase) -> Self {
         Self {
             species_words: HashMap::new(),
+            words_revision: 0,
             database,
         }
     }
@@ -449,7 +469,29 @@ impl MonsterFactTable {
         if species_id <= 0 || casing::is_white_space_only(word) {
             return;
         }
-        self.species_words.insert(species_id, word.to_owned());
+        if self.species_words.get(&species_id).map(String::as_str) != Some(word) {
+            self.species_words.insert(species_id, word.to_owned());
+            self.words_revision += 1;
+        }
+    }
+
+    /// This client's word for a species, once it has met one.
+    #[must_use]
+    pub fn species_word(&self, species_id: i32) -> Option<&str> {
+        self.species_words.get(&species_id).map(String::as_str)
+    }
+
+    /// Every species met, with its word, in no order.
+    pub fn species_words(&self) -> impl Iterator<Item = (i32, &str)> {
+        self.species_words
+            .iter()
+            .map(|(species, word)| (*species, word.as_str()))
+    }
+
+    /// A number that changes with the words.
+    #[must_use]
+    pub fn words_revision(&self) -> u64 {
+        self.words_revision
     }
 
     /// The word for the monster's species, empty when it is not listed or
