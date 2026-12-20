@@ -80,6 +80,11 @@ pub fn pet_damage(weenie_class_id: u32) -> Option<PetDamage> {
         })
 }
 
+/// Every essence type the table knows, in the table's order.
+pub fn essence_types() -> impl Iterator<Item = u32> {
+    PETS.iter().map(|(id, ..)| *id)
+}
+
 /// The pet score: the pet's estimated damage a second with the essence's
 /// ratings. A strike is critical with a 10% chance plus 1% a critical
 /// rating point; a critical strike hits for twice the highest hit, with the

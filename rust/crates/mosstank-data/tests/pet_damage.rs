@@ -1,6 +1,6 @@
 //! The pet table and the pet score.
 
-use mosstank_data::pet_damage::{PetDamage, PetRatings, pet_damage, pet_score};
+use mosstank_data::pet_damage::{PetDamage, PetRatings, essence_types, pet_damage, pet_score};
 
 /// A level-180 K'nath: its hit with its Strength counted, and how often.
 const KNATH_180: u32 = 49287;
@@ -79,21 +79,16 @@ fn every_rating_raises_the_score_and_none_lowers_it() {
 
 #[test]
 fn every_essence_type_is_listed_once_in_order() {
-    // A row the search cannot find is out of order.
-    let rows = include_str!("../src/pet_damage.rs")
-        .lines()
-        .filter(|line| line.starts_with("    (") && line.contains("Essence"))
-        .count();
-    let mut found = 0;
+    // The search finds a row only in a table in order.
     let mut previous = 0;
-    for id in 1..=60_000 {
-        if let Some(pet) = pet_damage(id) {
-            found += 1;
-            assert!(id > previous);
-            previous = id;
-            assert!(pet.average > 0.0 && pet.maximum >= pet.average, "{id}");
-            assert!(pet.strikes_per_second > 0.0, "{id}");
-        }
+    let mut rows = 0;
+    for id in essence_types() {
+        assert!(id > previous, "{id} after {previous}");
+        previous = id;
+        rows += 1;
+        let pet = pet_damage(id).unwrap();
+        assert!(pet.average > 0.0 && pet.maximum >= pet.average, "{id}");
+        assert!(pet.strikes_per_second > 0.0, "{id}");
     }
-    assert_eq!(found, rows);
+    assert!(rows > 200, "{rows}");
 }
