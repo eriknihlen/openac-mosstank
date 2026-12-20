@@ -34,7 +34,7 @@ fn database(monsters: &[(&str, i32, i32)]) -> String {
 /// Longer than the box has room for.
 const LONG_NAME: &str = "Grand Exarch of the Everlasting Northern Wastes Garrison";
 
-const MONSTERS: [(&str, i32, i32); 10] = [
+const MONSTERS: [(&str, i32, i32); 11] = [
     (LONG_NAME, 31, 900),
     ("Armored Tusker", 8, 435),
     ("Snow Tusker", 8, 2215),
@@ -45,6 +45,7 @@ const MONSTERS: [(&str, i32, i32); 10] = [
     ("Mu-miyah Lord", 39, 100),
     ("Emote Test Drudge 2", 3, 50),
     ("Ice Golem (NEW)", 13, 80),
+    ("Boo!", 77, 10),
 ];
 
 /// The window open on a fresh character, with the game database.
@@ -243,7 +244,7 @@ fn enter_adds_the_match_shown_and_empties_the_box() {
 fn a_name_with_a_hyphen_a_digit_or_a_bracket_is_added_safely() {
     let (mut world, mut plugin) = opened("Escaper");
     let p = &mut plugin;
-    for text in ["mu-miyah l", "emote", "ice golem"] {
+    for text in ["mu-miyah l", "emote", "ice golem", "boo"] {
         enter(&mut world, p, text);
     }
     assert_eq!(
@@ -252,7 +253,8 @@ fn a_name_with_a_hyphen_a_digit_or_a_bracket_is_added_safely() {
             "DEFAULT",
             "Mu\\-miyah Lord",
             "Emote Test Drudge \\2",
-            "Ice Golem \\(NEW\\)"
+            "Ice Golem \\(NEW\\)",
+            "Boo\\!"
         ]
     );
     assert_eq!(
@@ -261,10 +263,11 @@ fn a_name_with_a_hyphen_a_digit_or_a_bracket_is_added_safely() {
             "Mu-miyah Lord",
             "Emote Test Drudge 2",
             "Ice Golem (NEW)",
+            "Boo!",
             "Everything else"
         ]
     );
-    assert_eq!(line(&mut world, p), "Added Ice Golem (NEW).");
+    assert_eq!(line(&mut world, p), "Added Boo!.");
 }
 
 #[test]
@@ -634,18 +637,68 @@ fn undo_ends_when_the_profile_changes_or_the_session_ends() {
     assert!(!world.ui_bool(p, "MonsterRulesCanUndo"));
 }
 
+/// What was deleted comes back as it was, also beside another rule for the
+/// same monster: undo never drops it.
 #[test]
-fn undo_does_not_list_a_rule_added_again_twice() {
-    let (mut world, mut plugin) = listed("Again");
+fn undo_puts_back_a_rule_that_is_listed_twice() {
+    let (mut world, mut plugin) = with_rows(
+        "Doubles",
+        &[("Olthoi", -1, 0), ("Drudge", -1, 0), ("olthoi", -1, 0)],
+    );
     let p = &mut plugin;
+    let before = specs(&mut world, p);
     on_rule(&mut world, p, 0, DELETE);
-    enter(&mut world, p, "snow tusker");
+    world.act(p, UNDO);
+    assert_eq!(specs(&mut world, p), before);
+    assert_eq!(line(&mut world, p), "Put back Olthoi.");
+    assert!(!world.ui_bool(p, "MonsterRulesCanUndo"));
+    // Also when it was added again meanwhile.
+    on_rule(&mut world, p, 1, DELETE);
+    add_as_typed(&mut world, p, "drudge");
     world.act(p, UNDO);
     assert_eq!(
         specs(&mut world, p),
-        ["DEFAULT", "Olthoi Ripper", "Tusker Guard", "Snow Tusker"]
+        ["Olthoi", "Drudge", "olthoi", "<DEFAULT>", "drudge"]
     );
-    assert_eq!(line(&mut world, p), "Snow Tusker is already listed.");
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Drudge");
+}
+
+/// The place to put a rule back to follows what the Monsters page does to
+/// the list meanwhile.
+#[test]
+fn undo_finds_the_place_again_after_the_other_page_deleted_a_rule() {
+    let rows = [("a", -1, 0), ("b", -1, 0), ("c", -1, 0), ("name#c", -1, 0)];
+    let (mut world, mut plugin) = with_rows("Places", &rows);
+    let p = &mut plugin;
+    on_rule(&mut world, p, 2, DELETE);
+    world.act_int(p, "DeleteMonsterRuleAt", 0);
+    world.act(p, UNDO);
+    assert_eq!(specs(&mut world, p), ["b", "c", "name#c", "<DEFAULT>"]);
+    // One below it does not move it.
+    on_rule(&mut world, p, 0, DELETE);
+    world.act_int(p, "DeleteMonsterRuleAt", 1);
+    world.act(p, UNDO);
+    assert_eq!(specs(&mut world, p), ["b", "c", "<DEFAULT>"]);
+}
+
+/// The last rule is chosen and the Monsters page deletes it: the choice goes
+/// to a rule that is there, and does not jump to one added later.
+#[test]
+fn the_choice_does_not_jump_to_a_rule_added_after_the_chosen_one_was_deleted() {
+    let (mut world, mut plugin) = listed("Jumper");
+    let p = &mut plugin;
+    world.act_int(p, "SelectMonsterRulesRow", 2);
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Tusker Guard");
+    world.act_int(p, "DeleteMonsterRuleAt", 3);
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Olthoi Ripper");
+    world.act_text(p, "SetMonsterExpressionDraft", "drudge");
+    world.act(p, "AddMonsterRule");
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Olthoi Ripper");
+    world.act(p, "ToggleMonsterRuleImperil");
+    assert_eq!(
+        world.ui_bools(p, "MonsterImperilColumn"),
+        [false, false, true, false]
+    );
 }
 
 #[test]
@@ -731,6 +784,53 @@ fn a_button_that_cannot_act_is_off_and_says_why() {
         world.ui_text(p, "MonsterRuleDeleteHint"),
         "Delete the rule for Olthoi Ripper."
     );
+}
+
+/// A character with a settings profile whose rules are these (name, weapon
+/// and off hand as the file has them), DEFAULT last, and the window open.
+fn with_rows(name: &str, rules: &[(&str, i32, i32)]) -> (World, MossTank) {
+    use mosstank_formats::usd::VtankCell;
+    let mut database = mosstank_settings::defaults::create();
+    let table = database.find_mut("MyMonsters").unwrap();
+    let default = table.rows[0].clone();
+    table.rows = rules
+        .iter()
+        .map(|&(spec, weapon, offhand)| {
+            let mut row = default.clone();
+            row.cells[0] = VtankCell::string(spec);
+            row.cells[3] = VtankCell::int(weapon);
+            row.cells[19] = VtankCell::int(offhand);
+            row
+        })
+        .chain([default.clone()])
+        .collect();
+    let mut world = World::with_character(name);
+    world.profiles.insert(FILE_NAME, &self::database(&MONSTERS));
+    world
+        .profiles
+        .insert("mosstank/profiles/Rows.usd", &database.render());
+    let mut plugin = world.enable();
+    world.act(&mut plugin, "OpenMonsterRules");
+    world.vt(&mut plugin, "settings load Rows");
+    world.ticks(&mut plugin, 5);
+    (world, plugin)
+}
+
+/// The weapon and the off hand of the rule in this row of the file, after
+/// the plugin was stopped and started again.
+fn saved(world: &mut World, plugin: &mut MossTank, row: usize) -> (i32, i32) {
+    world.disable(plugin);
+    let text = world
+        .profiles
+        .get("mosstank/profiles/Rows.usd")
+        .expect("the profile");
+    let database = mosstank_formats::usd::VtankDatabase::parse(text).unwrap();
+    let cells = &database.find("MyMonsters").unwrap().rows[row].cells;
+    let saved = (cells[3].as_int().unwrap(), cells[19].as_int().unwrap());
+    *plugin = world.enable();
+    world.act(plugin, "OpenMonsterRules");
+    world.ticks(plugin, 5);
+    saved
 }
 
 // A profile whose DEFAULT row stands between two rules.
@@ -907,8 +1007,8 @@ fn the_weapon_and_off_hand_menus_offer_the_items_page() {
     let p = &mut plugin;
     world.act_int(p, "SelectMonsterRulesRow", 0);
     assert_eq!(
-        world.ui_list(p, "MonsterRuleEquipmentNames"),
-        ["Automatic"],
+        world.ui_list(p, "MonsterRuleWeaponNames"),
+        ["Automatic", "None (use a wand)"],
         "an empty Items page"
     );
     world.own_items(vec![
@@ -920,11 +1020,28 @@ fn the_weapon_and_off_hand_menus_offer_the_items_page() {
         world.select_object(id);
         world.act(p, "AddSelectedItem");
     }
-    let offered = world.ui_list(p, "MonsterRuleEquipmentNames");
     assert_eq!(
-        offered,
-        ["Automatic", "Fire Sword", "Fire Sword (2)", "Ice Axe"],
+        world.ui_list(p, "MonsterRuleWeaponNames"),
+        [
+            "Automatic",
+            "None (use a wand)",
+            "Fire Sword",
+            "Fire Sword (2)",
+            "Ice Axe"
+        ],
         "two items of one name can be told apart"
+    );
+    assert_eq!(
+        world.ui_list(p, "MonsterRuleOffhandNames"),
+        [
+            "Automatic",
+            "Automatic shield",
+            "Automatic weapon",
+            "Empty",
+            "Fire Sword",
+            "Fire Sword (2)",
+            "Ice Axe"
+        ]
     );
     assert_eq!(world.ui_text(p, "MonsterRuleWeapon"), "Automatic");
     world.act_text(p, "SetMonsterRuleWeapon", "Ice Axe");
@@ -935,6 +1052,149 @@ fn the_weapon_and_off_hand_menus_offer_the_items_page() {
     assert_eq!(world.ui_list(p, "MonsterOffhandColumn")[1], "Fire Sword");
     world.act_text(p, "SetMonsterRuleWeapon", "Automatic");
     assert_eq!(world.ui_list(p, "MonsterWeaponColumn")[1], "<AUTO>");
+}
+
+/// The server numbers what a character carries from 0x80000000 up, so in the
+/// file's signed numbers those items are negative.
+#[test]
+fn a_weapon_and_an_off_hand_set_back_to_automatic_stay_so_after_a_reload() {
+    const AXE: u32 = 0x8000_1234;
+    const DAGGER: u32 = 0x8000_1235;
+    let (mut world, mut plugin) = with_rows("Resetter", &[("Snow Tusker", -1, 0)]);
+    let p = &mut plugin;
+    world.own_items(vec![item(AXE, "Ice Axe", 1), item(DAGGER, "Dagger", 1)]);
+    for id in [AXE, DAGGER] {
+        world.select_object(id);
+        world.act(p, "AddSelectedItem");
+    }
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    world.act_text(p, "SetMonsterRuleWeapon", "Ice Axe");
+    world.act_text(p, "SetMonsterRuleOffhand", "Dagger");
+    assert_eq!(
+        saved(&mut world, p, 0),
+        (AXE.cast_signed(), DAGGER.cast_signed())
+    );
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    assert_eq!(world.ui_text(p, "MonsterRuleWeapon"), "Ice Axe");
+    world.act_text(p, "SetMonsterRuleWeapon", "Automatic");
+    world.act_text(p, "SetMonsterRuleOffhand", "Automatic");
+    assert_eq!(saved(&mut world, p, 0), (-1, 0));
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    assert_eq!(world.ui_text(p, "MonsterRuleWeapon"), "Automatic");
+    assert_eq!(world.ui_text(p, "MonsterRuleOffhand"), "Automatic");
+}
+
+/// VTank's own modes: no weapon, and the off hand's shield, weapon and
+/// nothing.
+#[test]
+fn the_special_weapon_and_off_hand_modes_are_shown_set_and_kept() {
+    let rows = [
+        ("Snow Tusker", 0, 1),
+        ("Tusker Guard", -1, 2),
+        ("Olthoi Ripper", -1, 3),
+    ];
+    let (mut world, mut plugin) = with_rows("Modes", &rows);
+    let p = &mut plugin;
+    let words = |world: &mut World, p: &mut MossTank, row: i32| {
+        world.act_int(p, "SelectMonsterRulesRow", row);
+        (
+            world.ui_text(p, "MonsterRuleWeapon"),
+            world.ui_text(p, "MonsterRuleOffhand"),
+        )
+    };
+    let expected = [
+        ("None (use a wand)", "Automatic shield"),
+        ("Automatic", "Automatic weapon"),
+        ("Automatic", "Empty"),
+    ];
+    for (row, (weapon, offhand)) in (0..).zip(expected) {
+        assert_eq!(
+            words(&mut world, p, row),
+            (weapon.to_owned(), offhand.to_owned())
+        );
+    }
+    // The Monsters page says what it always did.
+    assert_eq!(
+        world.ui_list(p, "MonsterWeaponColumn"),
+        ["<AUTO>", "<AUTO>", "<AUTO>", "<AUTO>"]
+    );
+    // An edit of something else leaves them alone.
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    world.act(p, "ToggleMonsterRuleImperil");
+    world.act_text(p, "SetMonsterRuleDamage", "Cold");
+    assert_eq!(saved(&mut world, p, 0), (0, 1));
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    assert!(world.ui_bool(p, "MonsterRuleImperil"));
+    // Automatic really is, and each mode can be picked.
+    world.act_text(p, "SetMonsterRuleWeapon", "Automatic");
+    world.act_text(p, "SetMonsterRuleOffhand", "Automatic");
+    assert_eq!(saved(&mut world, p, 0), (-1, 0));
+    for (word, value) in [
+        ("Automatic shield", 1),
+        ("Automatic weapon", 2),
+        ("Empty", 3),
+    ] {
+        world.act_int(p, "SelectMonsterRulesRow", 0);
+        world.act_text(p, "SetMonsterRuleWeapon", "None (use a wand)");
+        world.act_text(p, "SetMonsterRuleOffhand", word);
+        assert_eq!(world.ui_text(p, "MonsterRuleOffhand"), word);
+        assert_eq!(saved(&mut world, p, 0), (0, value), "{word}");
+    }
+}
+
+/// A blank name counts as one more row for everything else, and only the
+/// first such row is ever used; a rule that cannot be read never is.
+#[test]
+fn a_blank_and_a_broken_rule_are_marked_and_say_why() {
+    let rows = [
+        ("<DEFAULT>", -1, 0),
+        ("  ", -1, 0),
+        ("species==", -1, 0),
+        ("Snow Tusker", -1, 0),
+    ];
+    let (mut world, mut plugin) = with_rows("Blank", &rows);
+    let p = &mut plugin;
+    assert_eq!(
+        shown(&mut world, p),
+        [
+            "species==",
+            "Snow Tusker",
+            "Everything else",
+            "Everything else",
+            "Everything else"
+        ]
+    );
+    assert_eq!(
+        world.ui_list(p, "MonsterRulesMarks"),
+        ["!", "", "", "!", "!"]
+    );
+    let note = |world: &mut World, p: &mut MossTank, row: i32| {
+        world.act_int(p, "SelectMonsterRulesRow", row);
+        world.ui_text(p, "MonsterRuleNote")
+    };
+    assert_eq!(
+        note(&mut world, p, 0),
+        "Never used: this expression cannot be read."
+    );
+    assert_eq!(
+        note(&mut world, p, 2),
+        "Used for every monster no other rule matches."
+    );
+    for row in [3, 4] {
+        assert_eq!(
+            note(&mut world, p, row),
+            "Never used: the rule for everything else above it is."
+        );
+    }
+    // They can be changed, and the broken one deleted and put back.
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    world.act(p, "ToggleMonsterRuleImperil");
+    let before = specs(&mut world, p);
+    world.act(p, DELETE);
+    assert_eq!(specs(&mut world, p).len(), 4);
+    world.act(p, UNDO);
+    assert_eq!(specs(&mut world, p), before);
+    assert!(world.ui_bool(p, "MonsterRuleImperil"));
 }
 
 #[test]
@@ -995,7 +1255,7 @@ fn a_rule_hidden_by_the_last_of_many_patterns_is_marked_after_some_pushes() {
     let marked =
         |world: &mut World, p: &mut MossTank| world.ui_list(p, "MonsterRulesMarks")[12] == "!";
     let reads = (1..20).find(|_| marked(&mut world, p));
-    assert_eq!(reads, Some(13), "twelve patterns, one a push");
+    assert_eq!(reads, Some(12), "twelve patterns, one a push");
     assert!(marked(&mut world, p), "and stays");
 }
 

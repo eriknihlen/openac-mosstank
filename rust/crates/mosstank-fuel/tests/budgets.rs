@@ -1622,68 +1622,25 @@ fn the_inventory_search_fits() {
 #[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
 fn the_monster_rules_window_fits() {
     use ac_plugin_abi::ui::ActionValue;
-    let wasm = std::fs::read(wasm_path()).expect("the release mosstank.wasm (build it first)");
-    let game_database = game_database();
-    let names: Vec<String> =
-        mosstank_formats::gameinfo::VtankGameInfoDatabase::parse(&game_database)
-            .expect("the game database")
-            .monster_names()
-            .to_vec();
-    assert_eq!(names.len(), 2857);
-    let mut session = new_session();
-    session
-        .world
-        .profiles
-        .insert("gameinfodb.ugd", &game_database);
-    session
-        .world
-        .plugin_data
-        .insert("gamedb/last-check.txt", "2026-10-13T19:00:00.0000000Z");
+    let (mut plugin, mut session, names) = monster_rules_town();
     let mut cases = Cases::default();
-    let (mut plugin, _) = Plugin::load(&wasm, DEFAULT_MEMORY_MIB).expect("load");
-    plugin.enable(&start_info(), &mut session).expect("enable");
-    log_in_heavy(&mut plugin, &mut session);
-
     let text = |text: &str| ActionValue::Text(text.to_owned());
-    for item in heavy::inventory().iter().filter_map(|c| c.item.as_ref()) {
-        if item.item_type == 1 && session.world.automation().selected != Some(item.object_id) {
-            session.world.select_object(item.object_id);
-            let add = ui_action(&session, "AddSelectedItem", ActionValue::None);
-            send(&mut plugin, &mut session, &add);
-        }
-    }
-    for (index, name) in names.iter().step_by(19).take(150).enumerate() {
-        let name: String = name
-            .chars()
-            .flat_map(|c| {
-                (!c.is_alphabetic() && c != ' ')
-                    .then_some('\\')
-                    .into_iter()
-                    .chain([c])
-            })
-            .collect();
-        let spec = match index % 15 {
-            0 => format!("name#^{name}$"),
-            1 => format!("species==mosswart && name!={name}"),
-            _ => name,
-        };
-        for (handler, value) in [
-            ("SetMonsterExpressionDraft", text(&spec)),
-            ("AddMonsterRule", ActionValue::None),
-        ] {
-            let action = ui_action(&session, handler, value);
-            send(&mut plugin, &mut session, &action);
-        }
-    }
-    // A hundred monsters about, each another one of the database's.
-    let mut targets = heavy::hostile_targets(&heavy::surroundings(), monster());
-    for (index, target) in targets.iter_mut().enumerate() {
-        target.name.clone_from(&names[index * 23]);
-        target.species_id = 1 + i32::try_from(index % 40).expect("a small number");
-        target.species_name = format!("Species {}", index % 40);
-    }
-    let selected = targets[40].object_id;
-    session.world.automation().hostile_targets = targets;
+    let specs: Vec<String> = names
+        .iter()
+        .step_by(19)
+        .take(150)
+        .enumerate()
+        .map(|(index, name)| {
+            let name = spec_of(name);
+            match index % 15 {
+                0 => format!("name#^{name}$"),
+                1 => format!("species==mosswart && name!={name}"),
+                _ => name,
+            }
+        })
+        .collect();
+    add_monster_rules(&mut plugin, &mut session, &specs);
+    let selected = session.world.automation().hostile_targets[40].object_id;
 
     // What an edit costs on the Monsters page, the window closed.
     act(
@@ -1803,6 +1760,159 @@ fn the_monster_rules_window_fits() {
     let report = report(&cases);
     println!("{report}");
     assert_within_margin(&cases, &report);
+}
+
+/// The heavy character in the crowded town with the whole game database, the
+/// pack's weapons on the Items page and a hundred monsters about, each
+/// another one of the database's; and the database's monsters.
+fn monster_rules_town() -> (Plugin, Session, Vec<String>) {
+    use ac_plugin_abi::ui::ActionValue;
+    let wasm = std::fs::read(wasm_path()).expect("the release mosstank.wasm (build it first)");
+    let game_database = game_database();
+    let names: Vec<String> =
+        mosstank_formats::gameinfo::VtankGameInfoDatabase::parse(&game_database)
+            .expect("the game database")
+            .monster_names()
+            .to_vec();
+    assert_eq!(names.len(), 2857);
+    let mut session = new_session();
+    session
+        .world
+        .profiles
+        .insert("gameinfodb.ugd", &game_database);
+    session
+        .world
+        .plugin_data
+        .insert("gamedb/last-check.txt", "2026-10-13T19:00:00.0000000Z");
+    let (mut plugin, _) = Plugin::load(&wasm, DEFAULT_MEMORY_MIB).expect("load");
+    plugin.enable(&start_info(), &mut session).expect("enable");
+    log_in_heavy(&mut plugin, &mut session);
+    for item in heavy::inventory().iter().filter_map(|c| c.item.as_ref()) {
+        if item.item_type == 1 && session.world.automation().selected != Some(item.object_id) {
+            session.world.select_object(item.object_id);
+            let add = ui_action(&session, "AddSelectedItem", ActionValue::None);
+            send(&mut plugin, &mut session, &add);
+        }
+    }
+    let mut targets = heavy::hostile_targets(&heavy::surroundings(), monster());
+    for (index, target) in targets.iter_mut().enumerate() {
+        target.name.clone_from(&names[index * 23]);
+        target.species_id = 1 + i32::try_from(index % 40).expect("a small number");
+        target.species_name = format!("Species {}", index % 40);
+    }
+    session.world.automation().hostile_targets = targets;
+    (plugin, session, names)
+}
+
+/// A monster's name as a rule spells it.
+fn spec_of(name: &str) -> String {
+    name.chars()
+        .flat_map(|c| {
+            (!c.is_alphabetic() && c != ' ')
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect()
+}
+
+/// Adds rules on the Monsters page.
+fn add_monster_rules(plugin: &mut Plugin, session: &mut Session, specs: &[String]) {
+    use ac_plugin_abi::ui::ActionValue;
+    for spec in specs {
+        for (handler, value) in [
+            ("SetMonsterExpressionDraft", ActionValue::Text(spec.clone())),
+            ("AddMonsterRule", ActionValue::None),
+        ] {
+            let action = ui_action(session, handler, value);
+            send(plugin, session, &action);
+        }
+    }
+}
+
+/// The Monster Rules window with 500 rules: a fifth of them patterns, above
+/// the names they are all held against, so finding the rules that never run
+/// is the most work it can be. Opened, shown until the hidden rule is marked,
+/// then changed. Changes are measured on a list of 250: with 500 the saving
+/// of the profile alone, which either page does for every change, takes two
+/// fifths of a call's budget.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn the_monster_rules_window_fits_a_long_list() {
+    use ac_plugin_abi::ui::ActionValue;
+    for rules in [250, 500] {
+        let (mut plugin, mut session, names) = monster_rules_town();
+        let mut cases = Cases::default();
+        let patterns = rules / 5;
+        let specs: Vec<String> = names
+            .iter()
+            .step_by(5)
+            .take(rules - 1)
+            .enumerate()
+            .map(|(index, name)| match index {
+                index if index < patterns => format!("name#^{}$", spec_of(name)),
+                _ => spec_of(name),
+            })
+            // A name the last of the patterns takes.
+            .chain([spec_of(&names[(patterns - 1) * 5])])
+            .collect();
+        add_monster_rules(&mut plugin, &mut session, &specs);
+        let mut act = |plugin: &mut Plugin, session: &mut Session, case: &str, handler, value| {
+            act(
+                plugin,
+                session,
+                &mut cases,
+                &format!("{rules} monster rules: {case}"),
+                handler,
+                value,
+            );
+        };
+        act(
+            &mut plugin,
+            &mut session,
+            "open the window",
+            "OpenMonsterRules",
+            ActionValue::None,
+        );
+        let mut ticks = Vec::new();
+        let mut marked = 0;
+        for _ in 0..3600 {
+            ticks.push(tick(&mut plugin, &mut session));
+            if monster_rules_value(&session, "MonsterRulesMarks").contains('!') {
+                break;
+            }
+            marked += 1;
+        }
+        assert!(marked < 3600, "the hidden rule is never marked");
+        let last = session.world.automation().hostile_targets[40].object_id;
+        session.world.select_object(last);
+        for _ in 0..240 {
+            ticks.push(tick(&mut plugin, &mut session));
+        }
+        assert!(monster_rules_value(&session, "MonsterPlanText1").contains(", by "));
+        let changes = [
+            ("a click", "SelectMonsterRulesRow", ActionValue::Int(200)),
+            ("a switch", "ToggleMonsterRuleImperil", ActionValue::None),
+            ("a move", "MoveChosenMonsterRuleUp", ActionValue::None),
+            ("a delete", "DeleteChosenMonsterRule", ActionValue::None),
+            ("an undo", "UndoMonsterRuleDelete", ActionValue::None),
+        ];
+        let measured = if rules > 250 { 1 } else { changes.len() };
+        for (case, handler, value) in changes.into_iter().take(measured) {
+            act(&mut plugin, &mut session, case, handler, value);
+            for _ in 0..30 {
+                ticks.push(tick(&mut plugin, &mut session));
+            }
+        }
+        for fuel in ticks {
+            cases.add(&format!("{rules} monster rules: tick"), fuel);
+        }
+        println!("{rules} rules: the hidden one is marked after {marked} ticks");
+        let cases = cases.all();
+        let report = report(&cases);
+        println!("{report}");
+        assert_within_margin(&cases, &report);
+    }
 }
 
 /// What the Monster Rules window shows for a binding.

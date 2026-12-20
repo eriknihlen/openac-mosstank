@@ -182,6 +182,35 @@ fn the_rule_the_weapon_and_why_are_said_in_plain_words() {
     assert!(rows(&mut world, p).is_empty());
 }
 
+/// A weapon picked on a rule that asked for a wand is fought with at once,
+/// and an off hand set back to Automatic is chosen automatically again: the
+/// fight reads the modes, not only the items.
+#[test]
+fn a_weapon_picked_over_a_mode_takes_its_place_at_once() {
+    let (mut world, mut plugin) = fighter();
+    let p = &mut plugin;
+    let attack = |world: &mut World, p: &mut MossTank| {
+        look(world, p);
+        rows(world, p)[2].clone()
+    };
+    world.act_text(p, "SetMonsterRuleWeapon", "None (use a wand)");
+    select(&mut world, p, DRUDGE);
+    assert_eq!(
+        attack(&mut world, p),
+        "Attack: No usable attack spell: none of the wanted kind is known"
+    );
+    world.act_text(p, "SetMonsterRuleWeapon", "Iron Fire Sword");
+    assert_eq!(
+        attack(&mut world, p),
+        "Attack: Iron Fire Sword, fire, named by the rule"
+    );
+    // The Monsters page's click goes on to the next item, then to automatic.
+    for _ in 0..2 {
+        world.act_int(p, "CycleMonsterWeaponAt", 0);
+    }
+    assert!(!attack(&mut world, p).contains("named"));
+}
+
 #[test]
 fn a_rule_that_does_not_fight_says_so() {
     let (mut world, mut plugin) = fighter();

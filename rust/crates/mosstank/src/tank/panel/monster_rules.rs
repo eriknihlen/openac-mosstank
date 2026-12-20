@@ -13,11 +13,11 @@ use ac_plugin_abi::ui::UiValue;
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_dotnet::collections::fold_ignore_case;
 use mosstank_dotnet::text::{casing, ordinal};
-use mosstank_settings::monster::problems::{self, RuleProblem};
+use mosstank_settings::monster::problems::{ProblemSearch, RuleProblem};
 use mosstank_settings::monster::suggest::{self, Answer, NameOrder, Suggestion};
 use mosstank_settings::monster::{
     MonsterActionFlags, MonsterExpression, MonsterFactTable, MonsterRule, MonsterRuleActions,
-    PatternCache,
+    PatternCache, secondary_equip, weapon_to_use,
 };
 
 use super::monster_plan::PlanState;
@@ -35,10 +35,35 @@ pub(crate) const WINDOW: &str = "monster-rules";
 /// shown, seconds.
 const NEARBY_SECONDS: f64 = 0.5;
 
+/// How much of the search for rules that cannot do what they say a push goes
+/// on with ([`ProblemSearch::go_on`]).
+const PROBLEM_WORK_A_PUSH: usize = 400;
+
 /// What the window calls the DEFAULT rule.
 pub(super) const EVERYTHING_ELSE: &str = "Everything else";
 /// What it calls an automatic weapon, off hand or element.
 const AUTOMATIC: &str = "Automatic";
+
+/// The weapon column's modes, as its menu offers them.
+const WEAPON_MODES: [(i32, &str); 2] = [
+    (weapon_to_use::AUTO, AUTOMATIC),
+    (weapon_to_use::NONE, "None (use a wand)"),
+];
+/// The off-hand column's.
+const OFFHAND_MODES: [(i32, &str); 4] = [
+    (secondary_equip::AUTO, AUTOMATIC),
+    (secondary_equip::AUTO_SHIELD, "Automatic shield"),
+    (secondary_equip::AUTO_WEAPON, "Automatic weapon"),
+    (secondary_equip::NONE, "Empty"),
+];
+
+fn modes(offhand: bool) -> &'static [(i32, &'static str)] {
+    if offhand {
+        &OFFHAND_MODES
+    } else {
+        &WEAPON_MODES
+    }
+}
 
 /// The room for text in the box at the window's smallest, pixels, and more
 /// than the characters of a long name take on average in any theme's font
@@ -160,8 +185,6 @@ pub(crate) struct MonsterRulesState {
     /// The regexes of the rules, compiled once: one a push, as each costs
     /// millions of instructions and a call has a budget.
     patterns: Rc<PatternCache>,
-    /// This push may compile one.
-    may_compile: bool,
     equipment: Option<Equipment>,
     /// What the bot will do to the monster selected in the world.
     pub(crate) plan: PlanState,
@@ -182,7 +205,6 @@ impl Default for MonsterRulesState {
             searched: None,
             listing: None,
             patterns: Rc::default(),
-            may_compile: false,
             equipment: None,
             plan: PlanState::default(),
         }
@@ -220,9 +242,7 @@ struct Listing {
     /// Those names, folded, to look one up.
     named: HashSet<String>,
     names: Vec<String>,
-    problems: Vec<Option<RuleProblem>>,
-    /// Some rules' regexes are still to be compiled.
-    is_partial: bool,
+    problems: ProblemSearch,
 }
 
 /// One of the Items page's items: the object (0 for one known by its name
@@ -263,10 +283,18 @@ impl MonsterRulesState {
     }
 
     /// The rule at `at` was taken off the list, here or on the Monsters
-    /// page: the choice stays on its rule.
-    pub(super) fn rule_removed(&mut self, at: usize) {
+    /// page, and `left` are left: the choice stays on its rule, or goes to a
+    /// neighbour of the one taken, and the place to put a deleted rule back
+    /// to stays between the same rules.
+    pub(super) fn rule_removed(&mut self, at: usize, left: usize) {
         if self.selected > at {
             self.selected -= 1;
+        }
+        self.selected = self.selected.min(left.saturating_sub(1));
+        if let Some((place, _)) = &mut self.removed
+            && *place > at
+        {
+            *place -= 1;
         }
     }
 
@@ -513,10 +541,10 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "MonsterRulesMarks" => {
             cx.go_on_with_listing();
             tl(cx.rules_shown(|listing, at| {
-                match listing.problems[at] {
+                match listing.problems.problem(at) {
                     None => "",
-                    Some(RuleProblem::HiddenBy(_)) => "!",
                     Some(RuleProblem::NotListed) => "?",
+                    Some(_) => "!",
                 }
                 .to_owned()
             }))
@@ -525,10 +553,10 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "MonsterRulesNameColors" => {
             let colors = Colors::of(&cx.client.theme());
             Some(UiValue::UintList(cx.rules_shown(
-                |listing, at| match listing.problems[at] {
+                |listing, at| match listing.problems.problem(at) {
                     None => colors.text,
-                    Some(RuleProblem::HiddenBy(_)) => colors.never_used,
                     Some(RuleProblem::NotListed) => colors.unknown,
+                    Some(_) => colors.never_used,
                 },
             )))
         }
@@ -592,11 +620,8 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         }
         "MonsterRulePetDamage" => t(damage_words(cx.chosen_actions().pet_damage_type)),
         "MonsterRulePetDamageNames" => tl(damage_names(&MONSTER_PET_DAMAGE_CYCLE)),
-        "MonsterRuleEquipmentNames" => {
-            let mut names = vec![AUTOMATIC.to_owned()];
-            names.extend(cx.equipment().iter().map(|(_, name)| name.clone()));
-            tl(names)
-        }
+        "MonsterRuleWeaponNames" => tl(cx.equipment_names(&WEAPON_MODES)),
+        "MonsterRuleOffhandNames" => tl(cx.equipment_names(&OFFHAND_MODES)),
         "MonsterRuleWeapon" => t(cx.chosen_equipment(false)),
         "MonsterRuleOffhand" => t(cx.chosen_equipment(true)),
         _ => None,
@@ -713,13 +738,23 @@ impl TankCx<'_> {
 
     // ── The list ────────────────────────────────────────────────────────
 
-    /// Once a push: a list still waiting for regexes is worked out again
-    /// with one more.
+    /// Once a push: the search for the rules' problems goes on, with one
+    /// more regex.
     fn go_on_with_listing(&mut self) {
-        let state = &mut self.core.panel.monster_rules;
-        if state.listing.as_ref().is_some_and(|list| list.is_partial) {
-            state.listing = None;
-            state.may_compile = true;
+        self.listing();
+        let core = &mut *self.core;
+        let combat = &core.settings.combat;
+        let state = &mut core.panel.monster_rules;
+        if let Some(listing) = &mut state.listing
+            && !listing.problems.is_done(combat.rules.len())
+        {
+            state.patterns.allow(1);
+            listing.problems.go_on(
+                &combat.rules,
+                &combat.monster_facts,
+                &state.patterns,
+                PROBLEM_WORK_A_PUSH,
+            );
         }
     }
 
@@ -738,11 +773,7 @@ impl TankCx<'_> {
         if !is_current {
             state.listing = None;
         }
-        let may_compile = std::mem::take(&mut state.may_compile);
-        let patterns = &state.patterns;
         state.listing.get_or_insert_with(|| {
-            patterns.allow(usize::from(may_compile));
-            let problems = problems::find(rules, facts, patterns);
             let plain: Vec<Option<String>> = rules.iter().map(MonsterRule::plain_name).collect();
             Listing {
                 specs: rules
@@ -755,8 +786,7 @@ impl TankCx<'_> {
                     .collect(),
                 plain,
                 names: rules.iter().map(rule_name).collect(),
-                problems,
-                is_partial: patterns.ran_out(),
+                problems: ProblemSearch::default(),
             }
         })
     }
@@ -823,18 +853,13 @@ impl TankCx<'_> {
         state.removed = Some((at, removed));
     }
 
-    /// Undo delete: the last rule deleted here goes back to its place.
+    /// Undo delete: the last rule deleted here goes back to its place, as it
+    /// was, whatever was listed meanwhile.
     fn undo_delete(&mut self) {
         let Some((at, rule)) = self.core.panel.monster_rules.removed.take() else {
             return;
         };
         let name = rule_name(&rule);
-        if let Some(listed) = self.rule_listing(rule.expression()) {
-            let state = &mut self.core.panel.monster_rules;
-            state.selected = listed;
-            state.say(format!("{name} is already listed."));
-            return;
-        }
         let rules = &mut self.core.settings.combat.rules;
         let at = at.min(rules.len());
         rules.insert(at, rule);
@@ -905,11 +930,23 @@ impl TankCx<'_> {
             return (String::new(), NoteKind::Plain);
         };
         let listing = self.listing();
-        match listing.problems[at] {
+        match listing.problems.problem(at) {
             Some(RuleProblem::HiddenBy(earlier)) => {
                 let earlier = &listing.names[earlier];
                 return (
                     format!("Never used: {earlier}, above it, always matches first."),
+                    NoteKind::NeverUsed,
+                );
+            }
+            Some(RuleProblem::SecondDefault) => {
+                return (
+                    "Never used: the rule for everything else above it is.".to_owned(),
+                    NoteKind::NeverUsed,
+                );
+            }
+            Some(RuleProblem::Unreadable) => {
+                return (
+                    "Never used: this expression cannot be read.".to_owned(),
                     NoteKind::NeverUsed,
                 );
             }
@@ -927,12 +964,6 @@ impl TankCx<'_> {
         if rule.is_default() {
             let text = "Used for every monster no other rule matches.";
             return (text.to_owned(), NoteKind::Plain);
-        }
-        if rule.is_ignored_spec() {
-            return (
-                "Never used: this expression cannot be read.".to_owned(),
-                NoteKind::NeverUsed,
-            );
         }
         let text = match plain {
             Some(name) => monster_facts(&name, &combat.monster_facts).join(SEPARATOR),
@@ -971,7 +1002,11 @@ impl TankCx<'_> {
     /// them: as the page does, items it names alike told apart by a number.
     fn name_equipment(&mut self) -> Vec<NamedItem> {
         // How many items were named each name so far.
-        let mut given: HashMap<String, usize> = HashMap::from([(AUTOMATIC.to_owned(), 1)]);
+        let mut given: HashMap<String, usize> = WEAPON_MODES
+            .iter()
+            .chain(&OFFHAND_MODES)
+            .map(|(_, words)| ((*words).to_owned(), 1))
+            .collect();
         self.monster_equipment_choices()
             .into_iter()
             .map(|choice| {
@@ -990,13 +1025,25 @@ impl TankCx<'_> {
     /// The chosen rule's weapon or off hand, in words.
     fn chosen_equipment(&mut self, offhand: bool) -> String {
         let actions = self.chosen_actions();
-        let (object_id, name) = if offhand {
-            (actions.offhand_object_id, actions.offhand_name.clone())
+        let (object_id, name, mode) = if offhand {
+            (
+                actions.offhand_object_id,
+                actions.offhand_name.clone(),
+                actions.secondary_equip_raw,
+            )
         } else {
-            (actions.weapon_object_id, actions.weapon_name.clone())
+            (
+                actions.weapon_object_id,
+                actions.weapon_name.clone(),
+                actions.weapon_to_use_raw,
+            )
         };
         if object_id == 0 && casing::is_white_space_only(&name) {
-            return AUTOMATIC.to_owned();
+            return modes(offhand)
+                .iter()
+                .find(|(value, _)| *value == mode)
+                .map_or(AUTOMATIC, |(_, words)| words)
+                .to_owned();
         }
         let named = self.equipment();
         let choices: Vec<(u32, String)> = named.iter().map(|(choice, _)| choice.clone()).collect();
@@ -1009,16 +1056,33 @@ impl TankCx<'_> {
         }
     }
 
+    /// What a weapon or off hand menu offers: its modes, then the items.
+    fn equipment_names(&mut self, modes: &[(i32, &str)]) -> Vec<String> {
+        let items = self.equipment().iter().map(|(_, name)| name.clone());
+        modes
+            .iter()
+            .map(|(_, words)| (*words).to_owned())
+            .chain(items)
+            .collect()
+    }
+
     fn choose_equipment(&mut self, offhand: bool, words: &str) {
-        let choice = if words == AUTOMATIC {
-            Some((0, String::new()))
-        } else {
-            // Asked again, not kept: the pick is the very object listed now.
-            self.name_equipment()
-                .into_iter()
-                .find(|(_, name)| name == words)
-                .map(|(choice, _)| choice)
-        };
+        if let Some((mode, _)) = modes(offhand).iter().find(|(_, name)| *name == words) {
+            self.change_chosen(|actions| {
+                if offhand {
+                    actions.set_offhand_mode(*mode);
+                } else {
+                    actions.set_weapon_mode(*mode);
+                }
+            });
+            return;
+        }
+        // Asked again, not kept: the pick is the very object listed now.
+        let choice = self
+            .name_equipment()
+            .into_iter()
+            .find(|(_, name)| name == words)
+            .map(|(choice, _)| choice);
         if let Some(choice) = choice {
             self.change_chosen(|actions| set_equipment(actions, offhand, choice));
         }

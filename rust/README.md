@@ -124,14 +124,19 @@ of the same profile, so a change in one shows in the other.
 - **The list** shows the rules in the order they are tried. The rule for
   everything else stands last, because it is used only when nothing else
   matches; its place in the profile does not change. A rule that an earlier
-  one always takes the monster from is red, marked `!`, and a name the game
-  database does not have is marked `?`; select it to read why.
+  one always takes the monster from is red, marked `!`, as are a second rule
+  for everything else and an expression that cannot be read; a name the game
+  database does not have is marked `?`. Select it to read why. With some
+  hundreds of rules the marks take a few seconds to appear.
 - A click only selects a rule. The buttons under the list act on the selected
   one: **Delete**, **Move up** and **Move down**. **Undo delete** puts the last
   one deleted back in its place, until the profile changes or you log out. A
   button that cannot act now is greyed out, and its tooltip says why.
 - On the right, the selected rule in words: switches for what it casts, menus
-  for its priority, element, weapon, off hand and pet.
+  for its priority, element, weapon, off hand and pet. The weapon can also be
+  **None (use a wand)**, and the off hand **Automatic shield**, **Automatic
+  weapon** or **Empty**: VTank's own choices, which the Monsters page does not
+  show.
 - **What the bot will do**, at the bottom, is about the monster selected in the
   world: the rule it gets, the debuffs due on it in the order they are cast,
   and the attack, with the weapon and why it was picked (`Silver Fire Sword,

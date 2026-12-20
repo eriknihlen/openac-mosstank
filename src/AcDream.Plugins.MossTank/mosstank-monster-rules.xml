@@ -103,13 +103,13 @@
       <group layout="row" x="0" y="115" w="108" h="22">
         <label grow="1" text="Weapon" color="theme:muted|#FFC7B98F" />
       </group>
-      <menu x="112" y="115" w="234" h="22" items="{MonsterRuleEquipmentNames}" selected="{MonsterRuleWeapon}"
+      <menu x="112" y="115" w="234" h="22" items="{MonsterRuleWeaponNames}" selected="{MonsterRuleWeapon}"
             onchange="{SetMonsterRuleWeapon}" rows="8" anchor="left top right"
             tooltip="The weapon or wand to fight these monsters with, of the items on the Items page." />
       <group layout="row" x="0" y="140" w="108" h="22">
         <label grow="1" text="Off hand" color="theme:muted|#FFC7B98F" />
       </group>
-      <menu x="112" y="140" w="234" h="22" items="{MonsterRuleEquipmentNames}" selected="{MonsterRuleOffhand}"
+      <menu x="112" y="140" w="234" h="22" items="{MonsterRuleOffhandNames}" selected="{MonsterRuleOffhand}"
             onchange="{SetMonsterRuleOffhand}" rows="8" anchor="left top right"
             tooltip="The shield or second weapon to hold, of the items on the Items page." />
       <group layout="row" x="0" y="165" w="108" h="22">

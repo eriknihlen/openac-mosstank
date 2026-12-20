@@ -179,11 +179,9 @@ pub(super) fn set_equipment(
     (object_id, name): (u32, String),
 ) {
     if offhand {
-        actions.offhand_object_id = object_id;
-        actions.offhand_name = name;
+        actions.set_offhand(object_id, name);
     } else {
-        actions.weapon_object_id = object_id;
-        actions.weapon_name = name;
+        actions.set_weapon(object_id, name);
     }
 }
 
@@ -210,7 +208,7 @@ pub(crate) fn ensure_default_monster_rule(cx: &mut TankCx<'_>) {
 
 /// `EscapeMonsterLiteral`: a name as a literal of the monster spec.
 pub(crate) fn escape_monster_literal(value: &str) -> String {
-    const OPERATORS: &str = "%/*+-#><=&|()";
+    const OPERATORS: &str = "%/*+-#><=!&|()";
     let mut result = String::with_capacity(value.len() + 8);
     for character in value.chars() {
         if character.is_ascii_digit() || character == '\\' || OPERATORS.contains(character) {
@@ -520,8 +518,9 @@ impl TankCx<'_> {
             return None;
         }
         let removed = rules.remove(at);
-        self.core.panel.monster_rules.rule_removed(at);
         ensure_default_monster_rule(self);
+        let left = self.core.settings.combat.rules.len();
+        self.core.panel.monster_rules.rule_removed(at, left);
         self.core.request_profile_save();
         Some(removed)
     }
