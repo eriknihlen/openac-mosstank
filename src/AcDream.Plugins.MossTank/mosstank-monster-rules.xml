@@ -8,8 +8,8 @@
   The list shows DEFAULT last, as "Everything else"; its place in the rules
   does not change. The grey text (MonsterRulesGhostText) is a label under the
   box's transparent background, at the box's own text inset. Enter empties the
-  box; a text that could not be added is still the draft and is put back with
-  the next values. The buttons under the list act on the chosen rule. The
+  box and, in a client that knows keepfocusonsubmit, leaves the cursor in it;
+  a text that could not be added is put back a moment later. The buttons under the list act on the chosen rule. The
   strip at the bottom says what the bot will do to the monster selected in the
   world: a caption and a text a row, the rows filled from the top.
 
@@ -31,7 +31,7 @@
         <field x="1" y="1" w="326" h="20" text="{MonsterRulesDraft}" anchor="left top right"
                onchange="{SetMonsterRulesDraft}" onsubmit="{SubmitMonsterRulesDraft}"
                onup="{PreviousMonsterSuggestion}" ondown="{NextMonsterSuggestion}"
-               maxlength="256" clearonsubmit="true" background="#00000000" color="theme:text|#FFE8DEC3"
+               maxlength="256" clearonsubmit="true" keepfocusonsubmit="true" background="#00000000" color="theme:text|#FFE8DEC3"
                tooltip="Type part of a monster's name. Enter adds the one named below, Up and Down choose another. An expression such as species==Tusker &amp;&amp; range&lt;10 works too." />
       </group>
     </group>

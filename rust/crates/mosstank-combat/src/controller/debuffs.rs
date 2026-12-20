@@ -3,7 +3,7 @@
 //! and the wield gate run; the item debuff watched to its end.
 
 use ac_plugin_abi::combat::{AttackHeight, CombatMode, CombatSnapshot, CombatStatus, CombatTarget};
-use ac_plugin_abi::items::{EquipmentStatus, InventoryItem};
+use ac_plugin_abi::items::{EquipmentItem, EquipmentStatus, InventoryItem};
 use ac_plugin_abi::magic::{CastGate, SpellInfo};
 use ac_plugin_abi::navigation::MovementIntent;
 use ac_plugin_abi::types::ChatLine;
@@ -198,8 +198,7 @@ impl CombatController {
         DebuffPassResult::Claimed
     }
 
-    /// The wield gate for a learned debuff: the attack's own wand when the
-    /// profile switches wands to debuff, else the first profiled wand.
+    /// The wield gate for a learned debuff.
     fn prepare_for_learned_debuff(
         &mut self,
         cx: &mut Ctx<'_>,
@@ -208,23 +207,11 @@ impl CombatController {
         items: &[InventoryItem],
     ) -> bool {
         let equipment = self.pass.equipment(cx.automation);
-        let mut attack_weapon = 0;
-        if cx.settings.switch_wands_to_debuff {
-            let (weapon, _, _) = self.decide(cx, |decision, cx| {
-                decision.resolve_wield_plan(cx, actions, target, items, &equipment)
-            });
-            if weapon != 0
-                && let Some(item) = equipment.iter().find(|item| item.object_id == weapon)
-                && CombatModeGate::mode_for(item) == CombatMode::Magic
-            {
-                attack_weapon = weapon;
-            }
-        }
         let request = Prepare {
-            override_item_id: attack_weapon,
-            auto_select: attack_weapon == 0,
             captured: Some(&equipment),
-            ..Prepare::mode(CombatMode::Magic)
+            ..self.decide(cx, |decision, cx| {
+                decision.wand_for_debuffs(cx, actions, target, items, &equipment)
+            })
         };
         let gate = self.gate.clone();
         let ready = {
@@ -519,6 +506,33 @@ impl Decision<'_> {
             .collect()
     }
 
+    /// What a learned debuff asks the gate for: the attack's own wand when
+    /// the profile switches wands to debuff, else any.
+    pub(super) fn wand_for_debuffs(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+        items: &[InventoryItem],
+        equipment: &[EquipmentItem],
+    ) -> Prepare<'static> {
+        let mut attack_weapon = 0;
+        if cx.settings.switch_wands_to_debuff {
+            let (weapon, _, _) = self.resolve_wield_plan(cx, actions, target, items, equipment);
+            if weapon != 0
+                && let Some(item) = equipment.iter().find(|item| item.object_id == weapon)
+                && CombatModeGate::mode_for(item) == CombatMode::Magic
+            {
+                attack_weapon = weapon;
+            }
+        }
+        Prepare {
+            override_item_id: attack_weapon,
+            auto_select: attack_weapon == 0,
+            ..Prepare::mode(CombatMode::Magic)
+        }
+    }
+
     fn debuff_chain(
         &mut self,
         cx: &mut Look<'_>,
@@ -538,11 +552,11 @@ impl Decision<'_> {
         cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         target: &CombatTarget,
-        inventory: &[InventoryItem],
     ) {
+        let inventory = self.pass.inventory(cx.automation);
         let chain = self.debuff_chain(cx, actions, target);
         let identities = chain.iter().map(|step| step.identity).collect();
-        let each = self.plan_sources(cx, target, inventory, |input| {
+        let each = self.plan_sources(cx, target, &inventory, |input| {
             item_debuff::sources_of_each(&identities, input)
         });
         self.pass.collected_sources = each

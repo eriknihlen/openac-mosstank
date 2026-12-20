@@ -51,7 +51,10 @@ use crate::{MacroLog, MacroLogChannel, post};
 
 pub use coverage::{CoverageSearch, ElementCoverage};
 use decision::PassMemory;
-pub use decision::{EquipmentPlan, ForeseenAttack, ForeseenSpell, Foresight, Look, WeaponChoice};
+pub use decision::{
+    EquipmentPlan, ForeseenAmmunition, ForeseenAttack, ForeseenSpell, Foresight, Look, Meeting,
+    Reach, WeaponChoice,
+};
 pub use equip::{AmmunitionPlan, is_profiled};
 
 /// Who is told each new status line of the fight.
@@ -671,6 +674,13 @@ impl CombatController {
     #[must_use]
     pub fn last_focus_decision(&self) -> Option<&crate::selection::FocusDecision> {
         self.last_focus_decision.as_ref()
+    }
+
+    /// The place among the rules of the one the monster being fought got;
+    /// `None` without a monster, or for the built-in fallback.
+    #[must_use]
+    pub fn target_rule_index(&self) -> Option<usize> {
+        self.target_rule.as_ref()?.index
     }
 
     /// The mode line for the panel.

@@ -17,20 +17,29 @@ use ac_plugin_abi::magic::SpellInfo;
 use ac_plugin_abi::projectile::{ProjectilePathResult, ProjectilePathStatus};
 use ac_plugin_abi::world::ProjectilePathKind;
 use mosstank_automation::Automation;
+use mosstank_automation::equipment::is_weapon_slot;
 use mosstank_data::attack_spells::AttackSpellCatalog;
 use mosstank_data::damage::MonsterDamageType;
-use mosstank_data::weapon::ladder;
+use mosstank_data::weapon::{ladder, launcher_type};
 use mosstank_formats::gameinfo::VtankGameInfoDatabase;
+use mosstank_settings::ammunition;
 use mosstank_settings::model::CombatSettings;
-use mosstank_settings::monster::MonsterRuleActions;
+use mosstank_settings::monster::{
+    MonsterActionFlags, MonsterRuleActions, PatternCache, ResolvedMonsterRule,
+};
 
-use super::equip::{attacks_with_spells, strikes_with};
+use super::equip::{AmmunitionPlanKind, attacks_with_spells, own_element, quiver, stance_for};
 use super::magic::NO_USABLE_ATTACK_SPELL;
-use super::{AmmunitionCrafting, CombatController, Ctx};
+use super::{AmmunitionCrafting, CombatController, Ctx, RANDOM_DAMAGE_CYCLE};
 use crate::MacroLogChannel;
 use crate::assessments::WeaponAssessments;
 use crate::debuff::{DebuffIdentity, DebuffLines, DebuffTracker};
+use crate::gate::{Prepare, find_wielded, primary_for};
+use crate::hunt;
 use crate::item_debuff::CombatDebuffSource;
+
+/// A slot a weapon is held in, for one only supposed to be in hand.
+const MAIN_HAND: u32 = 0x0010_0000;
 
 /// What a decision asks of the client and the settings.
 #[allow(missing_debug_implementations)]
@@ -112,6 +121,28 @@ impl PassMemory {
         };
         self.equipment = Some(equipment.clone());
         equipment
+    }
+
+    /// Goes on as if this item (0: none) were in the main hand; whether that
+    /// changes anything.
+    fn take_in_hand(&mut self, automation: &mut dyn Automation, object_id: u32) -> bool {
+        if object_id == 0 {
+            return false;
+        }
+        let mut equipment = self.equipment(automation);
+        let is_held = |item: &EquipmentItem| is_weapon_slot(item.equipped_location);
+        let taken = equipment
+            .iter()
+            .position(|item| item.object_id == object_id && !is_held(item));
+        if let Some(at) = taken {
+            for item in equipment.iter_mut().filter(|item| is_held(item)) {
+                item.equipped_location = 0;
+            }
+            equipment[at].equipped_location = MAIN_HAND;
+            self.equipment = Some(equipment);
+            self.elements.clear();
+        }
+        taken.is_some()
     }
 
     /// What the character carries.
@@ -270,6 +301,29 @@ pub enum ForeseenSpell {
     SettledInTheFight,
 }
 
+/// What a launcher is fed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForeseenAmmunition {
+    /// This, from the quiver or the pack.
+    Carried(String),
+    /// This, made first.
+    Made(String),
+    /// None of this element can be had (none at all: `None`). The fight
+    /// shoots on with what is in the quiver, when there is something.
+    Missing {
+        /// The element wanted.
+        wanted: MonsterDamageType,
+        /// The name of what is in the quiver.
+        quiver: Option<String>,
+    },
+    /// The game database that lists ammunition is not there; the fight
+    /// shoots what is in the quiver, when there is something.
+    NoDatabase {
+        /// The name of what is in the quiver.
+        quiver: Option<String>,
+    },
+}
+
 /// The attack the fight would make on a monster.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForeseenAttack {
@@ -277,47 +331,104 @@ pub enum ForeseenAttack {
     None,
     /// Nothing on the Items page can be fought with.
     NoWeapon,
+    /// It takes a wand, or the next debuff does, and the character has none
+    /// in hand and none of the Items page's: the macro stops and says so.
+    NoWand {
+        /// The debuff it stops at; none when it is the attack.
+        debuff: Option<DebuffIdentity>,
+    },
     /// This one.
     With {
-        /// The weapon, when it is a certain one.
+        /// The weapon, when the client knows it as one.
         weapon: Option<Box<EquipmentItem>>,
         /// How it was come by.
         choice: WeaponChoice,
-        /// The element the weapon strikes with or the spell is cast for.
+        /// The element the weapon or its ammunition strikes with, or the
+        /// spell is cast for; `None` when nothing says.
         element: MonsterDamageType,
+        /// What a launcher is fed.
+        ammunition: Option<ForeseenAmmunition>,
         /// The spell, when it is a wand's attack.
         spell: Option<ForeseenSpell>,
     },
 }
 
-/// What the fight would do to a monster in its reach now.
+/// What the fight would do to a monster in its reach.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Foresight {
     /// The debuffs due on it, in the order they are cast, each with what it
     /// is cast from.
     pub debuffs: Vec<CombatDebuffSource>,
-    /// Then the attack.
+    /// Then the attack, with those debuffs up.
     pub attack: ForeseenAttack,
 }
 
+/// Whether the fight takes a monster up where it stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// It does.
+    InReach,
+    /// It is farther off than the fight attacks.
+    TooFar,
+    /// It is nearer than the fight attacks.
+    TooClose,
+    /// The hunt under way leaves it alone.
+    LeftAlone,
+}
+
+/// A monster as the fight first takes it up.
+#[derive(Debug, Clone)]
+pub struct Meeting {
+    /// The monster, at the distance where that happens: its own while it is
+    /// in reach.
+    pub target: CombatTarget,
+    /// Whether that is where it stands.
+    pub reach: Reach,
+    /// The rule it gets there.
+    pub rule: ResolvedMonsterRule,
+}
+
+/// How many steps of the fight are looked ahead at: more than there are
+/// debuffs, each with a change of hands.
+const MOST_STEPS: usize = 64;
+
+/// What the fight does next to a monster.
+enum NextStep {
+    Debuff(Box<CombatDebuffSource>),
+    Attack(ForeseenAttack),
+}
+
 impl Decision<'_> {
-    fn foresee(
+    /// The next step, and what it has the character take in hand (0: it
+    /// leaves the hands alone).
+    fn next_step(
         &mut self,
         cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         target: &CombatTarget,
-    ) -> Foresight {
+    ) -> (NextStep, u32) {
         let items = self.pass.inventory(cx.automation);
-        self.collect_debuff_sources(cx, actions, target, &items);
-        let due = self.due_debuffs(cx, actions, target, &items, usize::MAX);
-        let debuffs = due
-            .iter()
-            .filter_map(|step| self.choose_debuff_source(cx, step.identity, target, &items, false))
-            .collect();
-        Foresight {
-            debuffs,
-            attack: self.foresee_attack(cx, actions, target),
-        }
+        let due = self.due_debuffs(cx, actions, target, &items, 1);
+        let source = due
+            .first()
+            .and_then(|step| self.choose_debuff_source(cx, step.identity, target, &items, false));
+        let Some(source) = source else {
+            return self.foresee_attack(cx, actions, target);
+        };
+        let hand = if source.uses_item() {
+            source.item_object_id
+        } else if cx.automation.equipment_available() {
+            let equipment = self.pass.equipment(cx.automation);
+            let request = self.wand_for_debuffs(cx, actions, target, &items, &equipment);
+            let Some(wand) = readied(cx, &equipment, &request) else {
+                let debuff = Some(source.identity);
+                return (NextStep::Attack(ForeseenAttack::NoWand { debuff }), 0);
+            };
+            wand
+        } else {
+            0
+        };
+        (NextStep::Debuff(Box::new(source)), hand)
     }
 
     fn foresee_attack(
@@ -325,40 +436,129 @@ impl Decision<'_> {
         cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         target: &CombatTarget,
-    ) -> ForeseenAttack {
+    ) -> (NextStep, u32) {
+        let without = |attack| (NextStep::Attack(attack), 0);
         if !actions.attacks() && !actions.uses_streak() {
-            return ForeseenAttack::None;
+            return without(ForeseenAttack::None);
         }
-        let equipment = self.plan_equipment(cx, actions, target);
-        if equipment.is_some_and(|plan| plan.nothing_can_fight) {
-            return ForeseenAttack::NoWeapon;
+        let plan = self.plan_equipment(cx, actions, target);
+        if plan.is_some_and(|plan| plan.nothing_can_fight) {
+            return without(ForeseenAttack::NoWeapon);
         }
-        let (weapon, choice) = equipment.map_or((0, WeaponChoice::AnyWand), |plan| {
+        let (planned, mut choice) = plan.map_or((0, WeaponChoice::AnyWand), |plan| {
             (plan.weapon, plan.choice)
         });
-        let wanted = self.resolve_attack_element(cx, actions, target);
-        let owned = self.pass.equipment(cx.automation);
-        let (element, spell) = match owned.iter().find(|item| item.object_id == weapon) {
-            Some(weapon) if !attacks_with_spells(weapon) => (strikes_with(weapon, wanted), None),
+        let equipment = self.pass.equipment(cx.automation);
+        let (wanted, planned) = stance_for(planned, &equipment);
+        let mut hand = planned;
+        if cx.automation.equipment_available() {
+            let request = Prepare {
+                override_item_id: planned,
+                auto_select: planned == 0,
+                ..Prepare::mode(wanted)
+            };
+            let Some(ready) = readied(cx, &equipment, &request) else {
+                return without(ForeseenAttack::NoWand { debuff: None });
+            };
+            hand = ready;
+        }
+        if hand != planned {
+            choice = WeaponChoice::AnyWand;
+        }
+        let weapon = equipment.iter().find(|item| item.object_id == hand);
+        let (element, ammunition, spell) = match weapon {
+            Some(weapon) if launcher_type(weapon) != 0 => {
+                let (element, fed) = self.foresee_ammunition(cx, &equipment, hand, actions, target);
+                (element, Some(fed), None)
+            }
+            Some(weapon) if !attacks_with_spells(weapon) => (own_element(weapon), None, None),
             _ => {
+                let element = self.resolve_attack_element(cx, actions, target);
                 let distance = f64::from(target.distance);
-                let spell = self.foresee_spell(cx, actions, wanted, distance);
-                (wanted, Some(spell))
+                let spell = self.foresee_spell(cx, actions, element, distance);
+                (element, None, Some(spell))
             }
         };
-        ForeseenAttack::With {
-            weapon: owned
-                .into_iter()
-                .find(|item| item.object_id == weapon)
-                .map(Box::new),
+        let attack = ForeseenAttack::With {
+            weapon: weapon.cloned().map(Box::new),
             choice,
             element,
+            ammunition,
             spell,
-        }
+        };
+        (NextStep::Attack(attack), hand)
+    }
+
+    fn foresee_ammunition(
+        &mut self,
+        cx: &mut Look<'_>,
+        equipment: &[EquipmentItem],
+        launcher: u32,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> (MonsterDamageType, ForeseenAmmunition) {
+        let configured = actions.damage_type;
+        let plan = self.plan_ammunition(cx, equipment, launcher, configured, actions, target);
+        let carried = match plan.kind {
+            AmmunitionPlanKind::Satisfied | AmmunitionPlanKind::Wield => {
+                ForeseenAmmunition::Carried(plan.name)
+            }
+            AmmunitionPlanKind::Craft => ForeseenAmmunition::Made(plan.name),
+            AmmunitionPlanKind::Unavailable => {
+                let quiver = quiver(equipment);
+                let element = quiver.map_or(MonsterDamageType::None, |stack| {
+                    let options = &self.game_info.ammunition_options;
+                    let listed = options.iter().find(|option| option.name == stack.name);
+                    listed.map_or_else(|| own_element(stack), ammunition::element_of)
+                });
+                let quiver = quiver.map(|stack| stack.name.clone());
+                let fed = if self.game_info.is_loaded {
+                    ForeseenAmmunition::Missing {
+                        wanted: plan.element,
+                        quiver,
+                    }
+                } else {
+                    ForeseenAmmunition::NoDatabase { quiver }
+                };
+                return (element, fed);
+            }
+        };
+        (plan.element, carried)
     }
 }
 
+/// What the gate would ready for a request; none when it takes a wand and
+/// there is none.
+fn readied(cx: &mut Look<'_>, equipment: &[EquipmentItem], request: &Prepare<'_>) -> Option<u32> {
+    let worn = find_wielded(equipment);
+    primary_for(cx.automation, cx.settings, equipment, worn, request).object_id
+}
+
+/// The greatest distance a scan can give that is nearer than `range`.
+#[allow(clippy::cast_possible_truncation)]
+fn just_inside(range: f64) -> f32 {
+    let nearest = range as f32;
+    if f64::from(nearest) < range {
+        nearest
+    } else {
+        nearest.next_down()
+    }
+    .max(0.0)
+}
+
 impl CombatController {
+    /// The fight's judgement as it knows things now.
+    pub(super) fn decision<'a>(&'a self, pass: &'a mut PassMemory) -> Decision<'a> {
+        Decision {
+            game_info: &self.game_info,
+            debuffs: &self.debuffs,
+            weapon_assessments: &self.weapon_assessments,
+            attack_catalog: &self.attack_catalog,
+            now: self.now,
+            pass,
+        }
+    }
+
     /// Decides, then says in chat and in the log what came of it.
     pub(super) fn decide<R>(
         &mut self,
@@ -388,11 +588,48 @@ impl CombatController {
         answer
     }
 
-    /// What the fight would do to this monster now, were it in reach, by
-    /// the rule that has these actions: the fight's own decisions, asked
-    /// with a memory of their own, so nothing is said and the fight goes on
-    /// as if nobody had asked. None while the attack spells known are not
-    /// sorted yet ([`Self::warm_spell_catalogs`]).
+    /// The monster as the fight first takes it up, and the rule it gets
+    /// there (the rules' regexes kept in `patterns`: the answer counts only
+    /// when those did not run out).
+    ///
+    /// One out of reach comes into it, or is walked up to, and is first
+    /// scanned just inside the attack distance. The scan teaches the fight
+    /// the monster's species before the rule is chosen.
+    #[must_use]
+    pub fn meet(
+        &self,
+        settings: &CombatSettings,
+        target: &CombatTarget,
+        patterns: &PatternCache,
+    ) -> Meeting {
+        let distance = f64::from(target.distance);
+        let (reach, met_at) = match hunt::fought_from(self.hunt.as_ref(), settings, &target.name) {
+            None => (Reach::LeftAlone, target.distance),
+            Some(range) if distance > range => (Reach::TooFar, just_inside(range)),
+            #[allow(clippy::cast_possible_truncation)]
+            Some(_) if distance < settings.minimum_range => {
+                (Reach::TooClose, (settings.minimum_range as f32).next_up())
+            }
+            Some(_) => (Reach::InReach, target.distance),
+        };
+        let target = CombatTarget {
+            distance: met_at,
+            ..target.clone()
+        };
+        Meeting {
+            rule: settings.resolve_rule_once_met(&target, patterns),
+            target,
+            reach,
+        }
+    }
+
+    /// What the fight would do to a monster met with a rule of these
+    /// actions: the fight's own decisions, asked step by step with a memory
+    /// of their own, so nothing is said and the fight goes on as if nobody
+    /// had asked. Each debuff foreseen counts as landed and what it is cast
+    /// with as in hand for the steps after it, as they do in the fight. None
+    /// while the attack spells known are not sorted yet
+    /// ([`Self::warm_spell_catalogs`]).
     ///
     /// Walls in the way are not looked at: where everybody stands when the
     /// shot is made is the fight's to see.
@@ -406,29 +643,71 @@ impl CombatController {
         if !self.spell_catalogs_are_current(cx.automation) {
             return None;
         }
-        // The fight asks only once the monster is in its reach.
-        #[allow(clippy::cast_possible_truncation)]
-        let reach = self.attack_range(cx.settings) as f32;
-        let target = CombatTarget {
-            distance: target.distance.min(reach),
-            ..target.clone()
-        };
-        Some(
-            self.decision(&mut PassMemory::default())
-                .foresee(cx, actions, &target),
-        )
-    }
-
-    /// The fight's judgement with a memory of somebody else's, so asking it
-    /// changes nothing.
-    pub(super) fn decision<'a>(&'a self, pass: &'a mut PassMemory) -> Decision<'a> {
-        Decision {
-            game_info: &self.game_info,
-            debuffs: &self.debuffs,
-            weapon_assessments: &self.weapon_assessments,
-            attack_catalog: &self.attack_catalog,
-            now: self.now,
-            pass,
+        let mut landed = self.debuffs.clone();
+        let mut pass = PassMemory::default();
+        let mut debuffs: Vec<CombatDebuffSource> = Vec::new();
+        let mut attack = ForeseenAttack::None;
+        for step in 0..MOST_STEPS {
+            let mut decision = Decision {
+                debuffs: &landed,
+                ..self.decision(&mut pass)
+            };
+            if step == 0 {
+                decision.collect_debuff_sources(cx, actions, target);
+            }
+            let (mut next, hand) = decision.next_step(cx, actions, target);
+            if let NextStep::Debuff(again) = &next
+                && debuffs.iter().any(|seen| seen.identity == again.identity)
+            {
+                // It wears off before the rest is cast: listed once.
+                (next, _) = decision.foresee_attack(cx, actions, target);
+            }
+            // The fight decides again with the item in hand.
+            if pass.take_in_hand(cx.automation, hand) {
+                continue;
+            }
+            match next {
+                NextStep::Debuff(source) => {
+                    landed.record_applied(
+                        target.object_id,
+                        source.identity,
+                        &source.spell,
+                        self.now,
+                    );
+                    pass.elements.clear();
+                    debuffs.push(*source);
+                }
+                NextStep::Attack(last) => {
+                    attack = last;
+                    break;
+                }
+            }
         }
+        // A rolled element's vulnerability is cast in between the attacks,
+        // and stops the macro as well when there is no wand for it. It alone
+        // does not have the monster taken up.
+        if (attack != ForeseenAttack::None || !debuffs.is_empty())
+            && actions.damage_type == MonsterDamageType::Random
+            && actions.flags.intersects(MonsterActionFlags::VULNERABILITY)
+        {
+            let mut decision = Decision {
+                debuffs: &landed,
+                ..self.decision(&mut pass)
+            };
+            let stops = RANDOM_DAMAGE_CYCLE.into_iter().find_map(|damage_type| {
+                let rolled = MonsterRuleActions {
+                    damage_type,
+                    ..actions.clone()
+                };
+                match decision.next_step(cx, &rolled, target).0 {
+                    NextStep::Attack(stop @ ForeseenAttack::NoWand { debuff: Some(_) }) => {
+                        Some(stop)
+                    }
+                    _ => None,
+                }
+            });
+            attack = stops.unwrap_or(attack);
+        }
+        Some(Foresight { debuffs, attack })
     }
 }

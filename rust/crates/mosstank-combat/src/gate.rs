@@ -346,39 +346,19 @@ impl CombatModeGate {
         let tracked_weapon = self.tracker(automation).weapon_id(automation);
         let wielded = find_by_id(items, tracked_weapon).cloned();
 
-        let mut primary = request.override_item_id;
-        if primary != 0 {
-            let requested = find_by_id(items, primary).cloned();
-            if !is_owned_known_object(automation, primary, requested.as_ref()) {
-                if let Some(named) = requested {
-                    self.status = format!(
-                        "Warning: FCM ignoring item {} because it cannot currently be wielded.",
-                        named.name
-                    );
-                    let text = self.status.clone();
-                    self.post_warning_once(automation, &text);
-                }
-                primary = 0;
-            }
+        let picked = primary_for(automation, turn.combat, items, wielded.as_ref(), &request);
+        if let Some(refused) = picked.refused {
+            self.status = format!(
+                "Warning: FCM ignoring item {} because it cannot currently be wielded.",
+                refused.name
+            );
+            let text = self.status.clone();
+            self.post_warning_once(automation, &text);
         }
-
-        if (request.auto_select || request.override_item_id == 0)
-            && let Some(worn) = &wielded
-            && Self::mode_for(worn) == request.wanted
-        {
-            primary = worn.object_id;
-        }
-
-        // Otherwise the first wand on the Items page.
-        if primary == 0 {
-            match find_first_profiled_wand(automation, turn.combat, items) {
-                Some((object_id, _)) => primary = object_id,
-                None => {
-                    self.post_no_wand_notice_and_stop(automation);
-                    return false;
-                }
-            }
-        }
+        let Some(primary) = picked.object_id else {
+            self.post_no_wand_notice_and_stop(automation);
+            return false;
+        };
 
         let secondary = request
             .secondary_item_id
@@ -721,6 +701,47 @@ impl CombatModeGate {
         }
         self.stop_requests.push(NO_WAND_NOTICE.to_owned());
     }
+}
+
+/// What the gate readies for a request.
+pub(crate) struct Primary<'i> {
+    /// The item, none when it takes a wand and there is none to take.
+    pub(crate) object_id: Option<u32>,
+    /// The item asked for, when the character cannot wield it now.
+    pub(crate) refused: Option<&'i EquipmentItem>,
+}
+
+/// The item the gate readies: the one asked for while it can be wielded;
+/// the one in hand, when the gate may choose and it gives the stance; else
+/// the first wand on the Items page.
+pub(crate) fn primary_for<'i>(
+    automation: &mut dyn Automation,
+    combat: &CombatSettings,
+    items: &'i [EquipmentItem],
+    worn: Option<&EquipmentItem>,
+    request: &Prepare<'_>,
+) -> Primary<'i> {
+    let mut primary = request.override_item_id;
+    let mut refused = None;
+    if primary != 0 {
+        let requested = find_by_id(items, primary);
+        if !is_owned_known_object(automation, primary, requested) {
+            refused = requested;
+            primary = 0;
+        }
+    }
+    if (request.auto_select || request.override_item_id == 0)
+        && let Some(worn) = worn
+        && CombatModeGate::mode_for(worn) == request.wanted
+    {
+        primary = worn.object_id;
+    }
+    let object_id = if primary == 0 {
+        find_first_profiled_wand(automation, combat, items).map(|(object_id, _)| object_id)
+    } else {
+        Some(primary)
+    };
+    Primary { object_id, refused }
 }
 
 fn kind_for(item: &EquipmentItem) -> WeaponKind {

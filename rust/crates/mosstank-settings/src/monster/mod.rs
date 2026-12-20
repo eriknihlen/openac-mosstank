@@ -515,6 +515,11 @@ pub struct MonsterFactTable {
     database: VtankGameInfoDatabase,
 }
 
+/// Whether the client named a species at all.
+fn is_species_word(species_id: i32, word: &str) -> bool {
+    species_id > 0 && !casing::is_white_space_only(word)
+}
+
 impl MonsterFactTable {
     /// Facts from this database.
     #[must_use]
@@ -543,7 +548,7 @@ impl MonsterFactTable {
         let Some(word) = word else {
             return;
         };
-        if species_id <= 0 || casing::is_white_space_only(word) {
+        if !is_species_word(species_id, word) {
             return;
         }
         if self.species_words.get(&species_id).map(String::as_str) != Some(word) {
@@ -583,6 +588,17 @@ impl MonsterFactTable {
             .get(&species)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// [`Self::species`] as it will be once a monster of this name was met
+    /// and `species_id` and `word` learned from it.
+    #[must_use]
+    pub fn species_once_met(&self, monster_name: &str, species_id: i32, word: &str) -> String {
+        if is_species_word(species_id, word) && self.database.species_of(monster_name) == species_id
+        {
+            return word.to_owned();
+        }
+        self.species(monster_name)
     }
 
     /// The monster's maximum health, -1 when it is not listed.

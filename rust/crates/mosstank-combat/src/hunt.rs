@@ -136,6 +136,17 @@ pub fn role(hunt: Option<&HuntScope>, name: &str, distance: f64) -> HuntRole {
     }
 }
 
+/// The farthest off a creature of this name is fought, metres; none for one
+/// that is left alone.
+#[must_use]
+pub fn fought_from(hunt: Option<&HuntScope>, settings: &CombatSettings, name: &str) -> Option<f64> {
+    let far = attack_range(hunt, settings);
+    let near = hunt.map_or(far, |hunt| hunt.defend_meters.min(far));
+    [far, near]
+        .into_iter()
+        .find(|&distance| role(hunt, name, distance) != HuntRole::LeftAlone)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -201,7 +212,15 @@ mod tests {
         let hunt = hunt.only_defending();
         assert_eq!(role(Some(&hunt), "Drudge", 20.0), HuntRole::LeftAlone);
         assert_eq!(role(Some(&hunt), "Drudge", 4.0), HuntRole::Near);
+        let settings = CombatSettings::default();
+        let from = |hunt: &HuntScope, name: &str| fought_from(Some(hunt), &settings, name);
+        assert_eq!(from(&hunt, "Mosswart"), Some(5.0));
+        assert_eq!(fought_from(None, &settings, "Mosswart"), Some(5.0));
+        let seeking = HuntScope::new(&["drudge".to_owned()], Some(30.0), 4.0, true);
+        assert_eq!(from(&seeking, "Drudge"), Some(30.0));
+        assert_eq!(from(&seeking, "Mosswart"), Some(4.0));
         let peaceful = HuntScope::new(&["drudge".to_owned()], None, 0.0, true);
+        assert_eq!(from(&peaceful, "Mosswart"), None);
         assert_eq!(role(Some(&peaceful), "Mosswart", 0.0), HuntRole::LeftAlone);
         assert_eq!(role(None, "Mosswart", 90.0), HuntRole::Sought);
     }

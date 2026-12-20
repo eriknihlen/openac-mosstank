@@ -10,13 +10,14 @@ use ac_plugin_abi::calls;
 use ac_plugin_abi::combat::CombatTarget;
 use ac_plugin_abi::items::EquipmentItem;
 use ac_plugin_abi::magic::SpellInfo;
+use ac_plugin_abi::navigation::NavigationObject;
 use ac_plugin_abi::social::SelectionState;
 use ac_plugin_abi::world::{
     ItemProperties, ObjectChange, ObjectChangeKind, ObjectClass, SelectionChange, WeaponProfile,
     WorldObject, selection_source,
 };
 use common::World;
-use common::automation::{FakeAutomation, combat_target, equipment_item, skill};
+use common::automation::{FakeAutomation, combat_target, equipment_item, navigation_at, skill};
 use mosstank::MossTank;
 use mosstank::client::SessionClient;
 use mosstank_formats::gameinfo::FILE_NAME;
@@ -172,7 +173,7 @@ fn the_rule_the_weapon_and_why_are_said_in_plain_words() {
     assert_eq!(
         rows(&mut world, p),
         [
-            "Monster: Snow Tusker, by its own rule",
+            "Monster: Snow Tusker, by its own rule; out of reach now",
             "Debuffs: None",
             "Attack: Iron Fire Sword, fire, named by the rule",
         ]
@@ -197,7 +198,7 @@ fn a_weapon_picked_over_a_mode_takes_its_place_at_once() {
     select(&mut world, p, DRUDGE);
     assert_eq!(
         attack(&mut world, p),
-        "Attack: No usable attack spell: none of the wanted kind is known"
+        "Attack: None: it needs a wand, and none you carry is on the Items page; the macro stops"
     );
     world.act_text(p, "SetMonsterRuleWeapon", "Iron Fire Sword");
     assert_eq!(
@@ -320,6 +321,109 @@ fn caster() -> (World, MossTank) {
     (world, plugin)
 }
 
+/// What stands in the way of the attack is said instead of promising it.
+#[test]
+fn missing_ammunition_and_a_missing_wand_are_said() {
+    let (mut world, mut plugin) = fighter();
+    let p = &mut plugin;
+    let bow = 0x5000_0007;
+    let automation = world.automation();
+    automation
+        .item_entries
+        .push(ac_plugin_abi::items::InventoryItem {
+            valid_locations: 0x0040_0000,
+            ammo_type: 1,
+            ..common::item(bow, "Frost Bow", 0x100)
+        });
+    automation.equipment.push(EquipmentItem {
+        damage_type: 0x08,
+        ammo_type: 1,
+        weapon_type: 1,
+        ..equipment_item(bow, "Frost Bow", 0x100)
+    });
+    world.select_object(bow);
+    world.act(p, "AddSelectedItem");
+    world.act_text(p, "SetMonsterRuleWeapon", "Frost Bow");
+    select(&mut world, p, DRUDGE);
+    let attack = |world: &mut World, p: &mut MossTank| {
+        look(world, p);
+        rows(world, p).pop().unwrap()
+    };
+    assert_eq!(
+        attack(&mut world, p),
+        "Attack: Frost Bow, but no fire ammunition and an empty quiver"
+    );
+    let quiver = 0x5000_0008;
+    world.automation().equipment.push(EquipmentItem {
+        damage_type: 0x08,
+        valid_locations: 0x0080_0000,
+        equipped_location: 0x0080_0000,
+        stack_size: 20,
+        ..equipment_item(quiver, "Frost Arrow", 0x100)
+    });
+    assert_eq!(
+        attack(&mut world, p),
+        "Attack: Frost Bow, but no fire ammunition: it shoots the Frost Arrow in the quiver"
+    );
+
+    let (mut world, mut plugin) = caster();
+    let p = &mut plugin;
+    world.act(p, "ToggleMonsterRuleImperil");
+    world.act(p, "RemoveSelectedItem");
+    select(&mut world, p, DRUDGE);
+    assert_eq!(
+        rows(&mut world, p)[1..],
+        [
+            "Debuffs: Imperil needs a wand, and none you carry is on the Items page",
+            "Attack: None: the macro stops until you add a wand",
+        ]
+    );
+}
+
+/// The words the window learns of monsters far off stay its own: whether the
+/// fight walks up to one by a rule on its species does not depend on the
+/// window being open.
+#[test]
+fn the_window_teaches_the_fight_no_species() {
+    let walks = |open: bool| {
+        let here = navigation_at(0.0);
+        let mut there = here.position.clone();
+        there.north_south += 12.0 / 240.0;
+        let mut automation = FakeAutomation::default();
+        automation.hostile_targets = vec![monster(TUSKER, "Snow Tusker", (8, "Tusker"), 12.0)];
+        automation.navigation = here;
+        let (mut world, mut plugin) = enabled(automation);
+        let p = &mut plugin;
+        world.act_text(p, "SetMonsterExpressionDraft", "species==Tusker");
+        world.act(p, "AddMonsterRule");
+        // Everything else is left alone.
+        while world.ui_list(p, "MonsterPriorityColumn")[0] != "-1" {
+            world.act_int(p, "CycleMonsterPriorityAt", 0);
+        }
+        world.vt(p, "opt set EnableCombat true");
+        world.vt(p, "opt set ApproachDistance 0.25");
+        world.vt(p, "opt set EnableNav true");
+        world.set_reply::<calls::NavigationObject>(&Some(NavigationObject {
+            object_id: TUSKER,
+            name: "Snow Tusker".to_owned(),
+            position: there,
+            ..NavigationObject::default()
+        }));
+        if open {
+            world.act(p, "OpenMonsterRules");
+            select(&mut world, p, TUSKER);
+            assert_eq!(
+                rows(&mut world, p)[0],
+                "Monster: Snow Tusker, by the rule every Tusker; out of reach now"
+            );
+        }
+        world.vt(p, "start");
+        world.ticks(p, 360);
+        world.automation().movement_intents.len()
+    };
+    assert_eq!(walks(true), walks(false));
+}
+
 // ── The selection ───────────────────────────────────────────────────────
 
 #[test]
@@ -363,7 +467,7 @@ fn a_monster_the_bot_selected_does_not_take_the_rule_away() {
     assert_eq!(title(&mut world, p), "Everything else");
     assert_eq!(
         rows(&mut world, p)[0],
-        "Monster: Snow Tusker, by its own rule"
+        "Monster: Snow Tusker, by its own rule; out of reach now"
     );
     // The player clicks the same monster.
     world.send(p, changed(selection_source::MOUSE));

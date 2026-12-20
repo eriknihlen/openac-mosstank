@@ -136,7 +136,7 @@ impl Core {
     /// shell has).
     pub(crate) fn apply_game_info(&mut self, game_info: VtankGameInfoDatabase) {
         self.settings.combat.monster_facts = MonsterFactTable::new(game_info.clone());
-        self.panel.monster_rules.database_changed();
+        self.panel.monster_rules.database_changed(game_info.clone());
         let mut heal_kits = mosstank_dotnet::collections::IgnoreCaseStringMap::new();
         for kit in &game_info.heal_kits {
             heal_kits.insert(kit.name.clone(), kit.clone());

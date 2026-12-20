@@ -85,10 +85,31 @@ fn type_text(world: &mut World, plugin: &mut MossTank, text: &str) {
     world.act_text(plugin, "SetMonsterRulesDraft", text);
 }
 
-/// Types a text and presses Enter.
+/// Types a text and presses Enter; a moment goes by.
 fn enter(world: &mut World, plugin: &mut MossTank, text: &str) {
+    press_enter(world, plugin, text);
+    world.ticks(plugin, 20);
+}
+
+/// Types a text and presses Enter, as the client tells of it: the line, then
+/// that it emptied the box.
+fn press_enter(world: &mut World, plugin: &mut MossTank, text: &str) {
     type_text(world, plugin, text);
     world.act_text(plugin, "SubmitMonsterRulesDraft", text);
+    type_text(world, plugin, "");
+}
+
+/// What the client was told the box holds, each time that changed.
+fn told_of_the_box(world: &mut World, plugin: &mut MossTank, ticks: usize) -> Vec<String> {
+    let mut told = vec![world.ui_text(plugin, "MonsterRulesDraft")];
+    for _ in 0..ticks {
+        world.tick(plugin);
+        let text = world.ui_text(plugin, "MonsterRulesDraft");
+        if told.last() != Some(&text) {
+            told.push(text);
+        }
+    }
+    told
 }
 
 /// Types a text and presses the Add button.
@@ -291,6 +312,75 @@ fn enter_adds_an_expression_as_typed_and_shows_why_one_does_not_read() {
     assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "species==");
 }
 
+/// Enter on a text that cannot be added says so and puts the text back, by a
+/// change the client sees: empty first, as the client emptied the box, then
+/// the text as it was typed.
+#[test]
+fn enter_that_adds_nothing_says_why_and_puts_the_text_back() {
+    let (mut world, mut plugin) = opened("Corrector");
+    let p = &mut plugin;
+    press_enter(&mut world, p, "armored tu");
+    for (text, said) in [
+        (" zzqq ", "No monster matches \"zzqq\". Nothing was added."),
+        (
+            "armored tusker",
+            "Armored Tusker is already listed. Nothing was added.",
+        ),
+        (
+            "species==",
+            "Operand expected at offset 9; found ''. Nothing was added.",
+        ),
+    ] {
+        let before = specs(&mut world, p);
+        press_enter(&mut world, p, text);
+        assert_eq!(line(&mut world, p), said);
+        assert_eq!(told_of_the_box(&mut world, p, 30), ["", text]);
+        assert_eq!(line(&mut world, p), said, "and still says so");
+        assert_eq!(specs(&mut world, p), before);
+        // Enter again: the same once more.
+        world.act_text(p, "SubmitMonsterRulesDraft", text);
+        type_text(&mut world, p, "");
+        assert_eq!(told_of_the_box(&mut world, p, 30), ["", text]);
+        assert_eq!(line(&mut world, p), said);
+    }
+    // Typing on replaces the message.
+    type_text(&mut world, p, "snow");
+    assert!(line(&mut world, p).starts_with("Enter adds: Snow Tusker"));
+    // What was typed right after Enter stands.
+    press_enter(&mut world, p, "zzqq");
+    type_text(&mut world, p, "s");
+    assert_eq!(told_of_the_box(&mut world, p, 30), ["s"]);
+    // After Enter that adds, the box stays empty.
+    press_enter(&mut world, p, "snow");
+    assert_eq!(line(&mut world, p), "Added Snow Tusker.");
+    assert_eq!(told_of_the_box(&mut world, p, 30), [""]);
+    // And what the player deletes stays deleted.
+    press_enter(&mut world, p, "zzqq");
+    told_of_the_box(&mut world, p, 30);
+    type_text(&mut world, p, "");
+    assert_eq!(told_of_the_box(&mut world, p, 30), [""]);
+}
+
+/// A long text is shortened, so that the line has room for what matters.
+#[test]
+fn a_long_text_leaves_room_for_nothing_was_added() {
+    let (mut world, mut plugin) = opened("Longwinded");
+    let p = &mut plugin;
+    let long = format!("maxhp>{}", "1".repeat(80));
+    add_as_typed(&mut world, p, &long);
+    for text in ["q".repeat(120), long] {
+        enter(&mut world, p, &text);
+        let said = line(&mut world, p);
+        assert!(said.ends_with(". Nothing was added."), "{said}");
+        assert!(
+            said.contains('\u{2026}') && said.chars().count() < 100,
+            "{said}"
+        );
+        assert_eq!(world.ui_text(p, "MonsterRulesDraft"), text);
+        type_text(&mut world, p, "");
+    }
+}
+
 #[test]
 fn enter_adds_nothing_when_no_monster_matches_but_add_does() {
     let (mut world, mut plugin) = opened("Nobody");
@@ -300,7 +390,7 @@ fn enter_adds_nothing_when_no_monster_matches_but_add_does() {
     assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "Gromnie Hatchling");
     assert_eq!(
         line(&mut world, p),
-        "No monster matches. Add uses your text as typed."
+        "No monster matches \"Gromnie Hatchling\". Nothing was added."
     );
     world.act(p, "AddMonsterRulesDraft");
     assert_eq!(specs(&mut world, p), ["DEFAULT", "Gromnie Hatchling"]);
@@ -419,11 +509,16 @@ fn without_a_monster_list_enter_adds_nothing_and_add_still_works() {
     let mut plugin = world.enable();
     let p = &mut plugin;
     world.act(p, "OpenMonsterRules");
+    type_text(&mut world, p, "range>5");
+    assert_eq!(
+        line(&mut world, p),
+        "Monster list not downloaded yet. Add uses your text as typed."
+    );
     enter(&mut world, p, "range>5");
     assert_eq!(specs(&mut world, p), ["DEFAULT"]);
     assert_eq!(
         line(&mut world, p),
-        "Monster list not downloaded yet. Add uses your text as typed."
+        "The monster list is not downloaded yet. Nothing was added."
     );
     world.act(p, "AddMonsterRulesDraft");
     assert_eq!(specs(&mut world, p), ["DEFAULT", "range>5"]);
