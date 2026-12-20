@@ -189,3 +189,240 @@ fn logging_off_forgets_the_appraisals() {
     world.send(&mut plugin, Event::Logoff);
     assert_eq!(readied(&mut world, &mut plugin), WEAK);
 }
+
+// ---- Asking again for a weapon whose strength is not known. ----
+
+/// Blood Thirst: an own damage spell the effect tables lack.
+const UNREADABLE: u32 = 2486;
+
+/// The swordsman's client takes appraisal requests from here on. The mana
+/// refill, which appraises worn gear for its own ends, is off.
+fn appraising() -> (World, MossTank) {
+    let (mut world, mut plugin) = swordsman();
+    world.vt(&mut plugin, "opt set RefillWornMana false");
+    world.automation().appraises = true;
+    (world, plugin)
+}
+
+/// Both swords known, the strong one stronger, and nothing asked for.
+fn both_known() -> (World, MossTank) {
+    let (mut world, mut plugin) = appraising();
+    appraised(&mut world, &mut plugin, STRONG, 60, &[], false);
+    appraised(&mut world, &mut plugin, WEAK, 50, &[], false);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+    (world, plugin)
+}
+
+/// Half a minute passes: several times what any request waits.
+fn wait(world: &mut World, plugin: &mut MossTank) {
+    for _ in 0..100 {
+        world.with_tank(plugin, |tank, client| tank.on_tick(client, 0.3));
+    }
+}
+
+/// Time for one request to go out, and no more.
+fn wait_a_moment(world: &mut World, plugin: &mut MossTank) {
+    for _ in 0..9 {
+        world.with_tank(plugin, |tank, client| tank.on_tick(client, 0.3));
+    }
+}
+
+/// The appraisals asked for since the last look.
+fn asked(world: &mut World) -> Vec<u32> {
+    std::mem::take(&mut world.automation().identified)
+}
+
+/// The server sends the sword again, as it does when it is tinkered or
+/// imbued: the client tells of one gone and one come, and keeps the time of
+/// the last appraisal.
+fn recreated(world: &mut World, plugin: &mut MossTank, id: u32) {
+    for kind in [ObjectChangeKind::Released, ObjectChangeKind::Created] {
+        let current = (kind == ObjectChangeKind::Created).then(|| WorldObject {
+            object_id: id,
+            object_class: ObjectClass::MeleeWeapon,
+            is_owned: true,
+            last_id_time: 1,
+            ..WorldObject::default()
+        });
+        let change = ObjectChange {
+            object_id: id,
+            kind,
+            revision: 1,
+            changed_fields: kind.fields(),
+            current,
+        };
+        world.send(plugin, Event::ObjectChanged(change));
+    }
+}
+
+/// The client shows the sword in hand, or in the pack, before any event.
+fn shown_in_hand(world: &mut World, id: u32, on: bool) {
+    let location = if on { 0x0010_0000 } else { 0 };
+    let automation = world.automation();
+    for item in &mut automation.item_entries {
+        if item.object_id == id {
+            item.equipped_location = location;
+            item.wielder_id = u32::from(on);
+        }
+    }
+    for item in &mut automation.equipment {
+        if item.object_id == id {
+            item.equipped_location = location;
+            item.wielder_id = u32::from(on);
+        }
+    }
+}
+
+fn hold(world: &mut World, plugin: &mut MossTank, id: u32, on: bool) {
+    shown_in_hand(world, id, on);
+    placed(world, plugin, id, on);
+    if on {
+        mana_list_asks(world, plugin, id);
+    }
+}
+
+/// The Mag tab's mana list appraises what goes on, once. A request for the
+/// strength would come again every ten seconds, so it would still show.
+fn mana_list_asks(world: &mut World, plugin: &mut MossTank, id: u32) {
+    wait_a_moment(world, plugin);
+    assert_eq!(asked(world), [id]);
+}
+
+#[test]
+fn a_tinkered_sword_is_appraised_again_and_gets_its_strength_back() {
+    let (mut world, mut plugin) = both_known();
+    recreated(&mut world, &mut plugin, WEAK);
+    wait_a_moment(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), [WEAK]);
+    // Better than the strong one now.
+    appraised(&mut world, &mut plugin, WEAK, 70, &[], false);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+    // It is the last listed, which the ladder takes anyway; so the other
+    // is tinkered past it too.
+    assert_eq!(readied(&mut world, &mut plugin), WEAK);
+    recreated(&mut world, &mut plugin, STRONG);
+    wait_a_moment(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), [STRONG]);
+    appraised(&mut world, &mut plugin, STRONG, 80, &[], false);
+    assert_eq!(readied(&mut world, &mut plugin), STRONG);
+}
+
+#[test]
+fn an_answer_that_stays_unreadable_is_not_asked_for_again() {
+    let (mut world, mut plugin) = both_known();
+    recreated(&mut world, &mut plugin, STRONG);
+    wait_a_moment(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), [STRONG]);
+    appraised(&mut world, &mut plugin, STRONG, 60, &[UNREADABLE], false);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+    // The next occasion is worth one more.
+    hold(&mut world, &mut plugin, STRONG, true);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+    hold(&mut world, &mut plugin, STRONG, false);
+    wait_a_moment(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), [STRONG]);
+    appraised(&mut world, &mut plugin, STRONG, 60, &[UNREADABLE], false);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+}
+
+/// The server's refusal is an answer too.
+#[test]
+fn a_refused_appraisal_is_not_asked_for_again() {
+    let (mut world, mut plugin) = both_known();
+    recreated(&mut world, &mut plugin, STRONG);
+    wait_a_moment(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), [STRONG]);
+    world.automation().unappraisable.insert(STRONG);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+}
+
+/// Logged in with the sword in hand, under an aura its appraisal does not
+/// explain.
+#[test]
+fn a_sword_unreadable_in_hand_is_appraised_when_it_comes_off() {
+    let (mut world, mut plugin) = appraising();
+    world
+        .automation()
+        .active_enchantments
+        .push(common::automation::active(BLOOD_DRINKER_VI, 154, 6, 600.0));
+    appraised(&mut world, &mut plugin, WEAK, 50, &[], false);
+    hold(&mut world, &mut plugin, STRONG, true);
+    appraised(&mut world, &mut plugin, STRONG, 80, &[], true);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+    hold(&mut world, &mut plugin, STRONG, false);
+    wait_a_moment(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), [STRONG]);
+    appraised(&mut world, &mut plugin, STRONG, 60, &[], false);
+    assert_eq!(readied(&mut world, &mut plugin), STRONG);
+}
+
+/// The plugin was enabled after the client had appraised the swords.
+#[test]
+fn swords_appraised_before_the_plugin_started_are_appraised_once_one_at_a_time() {
+    let (mut world, mut plugin) = appraising();
+    wait_a_moment(&mut world, &mut plugin);
+    let first = asked(&mut world);
+    assert_eq!(first.len(), 1, "{first:?}");
+    appraised(&mut world, &mut plugin, first[0], 60, &[], false);
+    wait_a_moment(&mut world, &mut plugin);
+    let second = asked(&mut world);
+    assert_eq!(second.len(), 1, "{second:?}");
+    assert_ne!(second, first);
+    appraised(&mut world, &mut plugin, second[0], 50, &[], false);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+    assert_eq!(readied(&mut world, &mut plugin), first[0]);
+}
+
+#[test]
+fn nothing_is_asked_for_while_the_switch_is_off() {
+    let (mut world, mut plugin) = swordsman();
+    world.act(&mut plugin, "ToggleWeaponByDamage");
+    world.automation().appraises = true;
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+    world.act(&mut plugin, "ToggleWeaponByDamage");
+    wait_a_moment(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world).len(), 1);
+}
+
+/// The pack's appraisal and the wield reach the plugin together: the client
+/// already shows the sword in hand, so the answer is read as one from there
+/// and the aura that runs is not explained by it. It comes right by itself
+/// when the sword comes off.
+#[test]
+fn an_appraisal_that_arrives_with_the_wield_comes_right_when_the_sword_comes_off() {
+    let (mut world, mut plugin) = appraising();
+    world
+        .automation()
+        .active_enchantments
+        .push(common::automation::active(BLOOD_DRINKER_VI, 154, 6, 600.0));
+    appraised(&mut world, &mut plugin, WEAK, 50, &[], false);
+    shown_in_hand(&mut world, STRONG, true);
+    appraised(&mut world, &mut plugin, STRONG, 60, &[], true);
+    placed(&mut world, &mut plugin, STRONG, true);
+    mana_list_asks(&mut world, &mut plugin, STRONG);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+
+    hold(&mut world, &mut plugin, STRONG, false);
+    wait_a_moment(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), [STRONG]);
+    appraised(&mut world, &mut plugin, STRONG, 60, &[], false);
+    assert_eq!(readied(&mut world, &mut plugin), STRONG);
+
+    // One known before it loses nothing to such an answer.
+    shown_in_hand(&mut world, STRONG, true);
+    appraised(&mut world, &mut plugin, STRONG, 60, &[], true);
+    placed(&mut world, &mut plugin, STRONG, true);
+    hold(&mut world, &mut plugin, STRONG, false);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
+}
