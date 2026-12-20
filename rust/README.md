@@ -118,19 +118,24 @@ Beside each weapon the Items page shows what the automatic choice goes by:
   a thrown one of a throw, for a bow, crossbow or atlatl its missile damage, and
   for a caster what it adds to spells against monsters (`+12%`). Only weapons
   of one skill are compared. `?` means it is not known: the weapon is not
-  appraised yet, or a spell on it changes the damage by an amount MossTank has
-  no number for.
+  appraised yet; a spell on it changes the damage by an amount MossTank has no
+  number for; or it was in hand and already appraised when the plugin was
+  enabled, and then the number comes once it is put away.
 - **Special**: the slayer and its species, the rend or the cleaving, and what
   else it is rated by (armor rending, critical strike, crippling blow, armor
   cleaving, crushing blow, biting strike).
 
-Below the list, **No weapon for:** names the elements none of these weapons can
-strike with. Only those the automatic choice may put in the main hand count (a
-click on Hands changes that), and a launcher counts for the elements it has
-ammunition for or can have some made, by the fight's own test. A wand counts
-only for a war mage with nothing else listed that strikes, since the fight never
-picks one otherwise; a void or drain mage's spells have no element to miss, so
-nothing is said. It says `Checking weapons...` until all of them are appraised.
+Below the list, **No weapon for:** names the elements a monster rule set to
+them would not strike with, by the fight's own choice of weapon and ammunition.
+Only the weapons the automatic choice may put in the main hand count (a click on
+Hands changes that). When none of them has the element, the fight takes a
+launcher, the last one listed, and shoots what ammunition of the element you
+have or can have made, also from a bow with an element of its own: a Fire Bow
+with lightning arrows covers Lightning. A wand counts only for a war mage with
+nothing else listed that strikes, since the fight never picks one otherwise; it
+then covers every element, as the spell is of the one the rule asks for. A void
+or drain mage's spells have no element to miss, so nothing is said. It says
+`Checking weapons...` until all of them are appraised.
 
 ## The Monster Rules window
 

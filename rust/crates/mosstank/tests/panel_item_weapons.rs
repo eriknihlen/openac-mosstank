@@ -358,6 +358,31 @@ fn an_item_listed_by_name_shows_the_one_carried() {
     assert_eq!(row(&mut world, p, "Fire Sword"), ["Fire", "45.0", ""]);
 }
 
+/// One in hand that was appraised before the plugin was enabled is not
+/// appraised again in the hand, where auras are on it: its number comes once
+/// it is put away.
+#[test]
+fn a_weapon_in_hand_when_the_plugin_was_enabled_waits_to_be_put_away() {
+    let (mut world, mut plugin) = armed();
+    let p = &mut plugin;
+    world.vt(p, "opt set RefillWornMana false");
+    let hold = |world: &mut World, slot: u32| {
+        known(world, SWORD, |sword| sword.equipped_location = slot);
+        let entries = &mut world.automation().item_entries;
+        let sword = entries.iter_mut().find(|item| item.object_id == SWORD);
+        sword.unwrap().equipped_location = slot;
+    };
+    hold(&mut world, 0x0010_0000);
+    world.automation().identified.clear();
+    world.automation().appraises = true;
+    look(&mut world, p);
+    assert_eq!(row(&mut world, p, "Fire Sword"), ["Fire", "?", ""]);
+    assert!(!world.automation().identified.contains(&SWORD));
+    hold(&mut world, 0);
+    look(&mut world, p);
+    assert!(world.automation().identified.contains(&SWORD));
+}
+
 /// The page shows the number whether or not the choice uses it.
 #[test]
 fn the_page_asks_for_a_strength_it_lacks_also_with_the_choice_off() {

@@ -8,13 +8,14 @@ use std::cell::Cell;
 
 use ac_plugin_abi::character::Training;
 use ac_plugin_abi::items::EquipmentItem;
+use ac_plugin_abi::magic::SpellInfo;
 use common::{
     FakeAutomation, Fight, Gear, equipment, inventory_item, missile_skill, only_rule, peaceful,
     rule_with, skill, target, wand,
 };
 use mosstank_automation::Automation;
 use mosstank_combat::controller::{
-    AmmunitionCrafting, CoverageSearch, ElementCoverage, ForeseenAttack, Look,
+    AmmunitionCrafting, CoverageSearch, ElementCoverage, ForeseenAttack, ForeseenSpell, Look,
 };
 use mosstank_data::damage::MonsterDamageType as Element;
 use mosstank_formats::gameinfo::VtankGameInfoDatabase;
@@ -42,10 +43,12 @@ const LIFE: u32 = 33;
 fn database() -> VtankGameInfoDatabase {
     let text = mosstank_formats::fixtures::read_vtank("gameinfodb-excerpt.ugd");
     let mut document = VtankDatabase::parse(&text).unwrap();
-    let mut fire_arrow = vec![VtankCell::string("Deadly Fire Arrow")];
-    fire_arrow.extend([5, 230, 6, 20, 0, 0, 0].map(VtankCell::int));
     let arrows = document.find_mut("AmmunitionOptions").unwrap();
-    arrows.rows.push(VtankRow { cells: fire_arrow });
+    for (name, element) in [("Deadly Fire Arrow", 6), ("Deadly Lightning Arrow", 4)] {
+        let mut cells = vec![VtankCell::string(name)];
+        cells.extend([5, 230, element, 20, 0, 0, 0].map(VtankCell::int));
+        arrows.rows.push(VtankRow { cells });
+    }
     let weak = document.find_mut("MonsterDamageOverrides").unwrap();
     for (element, number) in ELEMENTS {
         weak.rows.push(VtankRow {
@@ -60,6 +63,34 @@ fn database() -> VtankGameInfoDatabase {
 
 fn bow(id: u32, name: &'static str, damage_type: i32) -> Gear {
     Gear::new(id, name, damage_type).item_type(0x100).ammo(1, 1)
+}
+
+/// A war spell of each element.
+fn bolts() -> Vec<SpellInfo> {
+    [
+        "Whirling Blade VI",
+        "Force Bolt VI",
+        "Shock Wave VI",
+        "Frost Bolt VI",
+        "Flame Bolt VI",
+        "Acid Stream VI",
+        "Lightning Bolt VI",
+    ]
+    .into_iter()
+    .zip(900..)
+    .map(|(name, spell_id)| SpellInfo {
+        spell_id,
+        name: name.to_owned(),
+        family: spell_id,
+        tier: 6,
+        difficulty: 200,
+        school: WAR,
+        base_range_constant: 80.0,
+        is_offensive: true,
+        is_projectile: true,
+        ..SpellInfo::default()
+    })
+    .collect()
 }
 
 /// A character with this gear, all of it on the Items page, and these
@@ -88,6 +119,11 @@ fn fighter(gear: Vec<EquipmentItem>, trained: &[u32]) -> Fight {
             .map(|id| skill(*id, "Magic", Training::Trained, 300)),
     );
     let surface = FakeAutomation {
+        known_attack_spells: if trained.contains(&WAR) {
+            bolts()
+        } else {
+            Vec::new()
+        },
         combat_snapshot: peaceful(),
         equipment_items: gear,
         character_skills: skills,
@@ -134,16 +170,19 @@ fn all_but(covered: &[Element]) -> Vec<Element> {
         .collect()
 }
 
-/// The elements the fight does not strike with against a monster weak to
-/// that element alone.
+/// The elements the fight does not strike with by a rule on that element.
+/// Prismatic ammunition does for any.
 fn not_struck_with(fight: &mut Fight) -> Vec<Element> {
     fight.controller.warm_spell_catalogs(&mut fight.surface);
-    let actions = fight.settings.rules[0].actions().clone();
     ELEMENTS
         .iter()
         .map(|(element, _)| *element)
         .filter(|wanted| {
-            let monster = target(10, &format!("Weak to {wanted:?}"), 4.0, 0.0);
+            let monster = target(10, "Nobody", 4.0, 0.0);
+            let actions = MonsterRuleActions {
+                damage_type: *wanted,
+                ..fight.settings.rules[0].actions().clone()
+            };
             let seen = fight
                 .controller
                 .foresee(
@@ -156,7 +195,11 @@ fn not_struck_with(fight: &mut Fight) -> Vec<Element> {
                     &monster,
                 )
                 .expect("the spells are sorted");
-            !matches!(seen.attack, ForeseenAttack::With { element, .. } if element == *wanted)
+            !matches!(seen.attack, ForeseenAttack::With {
+                element,
+                spell: None | Some(ForeseenSpell::Cast(_)),
+                ..
+            } if element == *wanted || element == Element::Prismatic)
         })
         .collect()
 }
@@ -259,16 +302,15 @@ fn a_wand_covers_nothing_beside_a_weapon_that_strikes() {
     assert_eq!(missing(&mut fight), all_but(&[Element::Fire]));
 }
 
-/// A war mage's spell takes the wand's element; a plain wand leaves it to
-/// the monster.
+/// A war mage casts the element the rule asks for, whatever the wand's own.
 #[test]
-fn a_war_mages_wands_cover_their_elements_and_a_plain_one_covers_all() {
+fn a_war_mage_with_any_wand_misses_none() {
     let fire = Gear {
         damage_type: 0x10,
         ..wand(1, "Fire Wand")
     };
     let mut fight = fighter(built(vec![fire]), &[WAR]);
-    assert_eq!(missing(&mut fight), all_but(&[Element::Fire]));
+    assert_eq!(missing(&mut fight), []);
     let mut fight = fighter(built(vec![wand(1, "Plain Wand")]), &[WAR]);
     assert_eq!(missing(&mut fight), []);
 }
@@ -373,6 +415,83 @@ fn what_is_missing_is_what_the_fight_cannot_strike_with() {
         arrows(&mut fight, &["Deadly Fire Arrow"]);
         assert_eq!(missing(&mut fight), not_struck_with(&mut fight), "{case}");
     }
+}
+
+/// A bow with an element of its own shoots other arrows too, when a rule asks
+/// for their element and nothing better is listed.
+#[test]
+fn an_elemental_bow_covers_what_it_has_arrows_of() {
+    let mut fight = fighter(built(vec![bow(1, "Fire Bow", 0x10)]), &[]);
+    arrows(&mut fight, &["Deadly Lightning Arrow"]);
+    assert_eq!(not_struck_with(&mut fight), all_but(&[Element::Electric]));
+    assert_eq!(missing(&mut fight), all_but(&[Element::Electric]));
+    // The fight takes the last of several launchers, so the arrows of the
+    // others do not count.
+    let crossbow = Gear::new(2, "Crossbow", 0).item_type(0x100).ammo(2, 1);
+    let mut fight = fighter(built(vec![bow(1, "Fire Bow", 0x10), crossbow]), &[]);
+    arrows(&mut fight, &["Deadly Lightning Arrow"]);
+    assert_eq!(not_struck_with(&mut fight), all_but(&[]));
+    assert_eq!(missing(&mut fight), all_but(&[]));
+}
+
+/// Any weapons and any arrows: the line says what the fight does.
+#[test]
+fn the_line_and_the_fight_agree_on_any_weapons() {
+    const DAMAGES: [i32; 8] = [0, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40];
+    const IMBUES: [i32; 7] = [0, 0, 0, 0x4, 0x1, 0x200, 0x80];
+    let options = database().ammunition_options;
+    let (mut gaps, mut covered) = (0, 0);
+    for seed in 1..=1500_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut roll = |sides: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).unwrap() % sides
+        };
+        let gear: Vec<EquipmentItem> = (1..=roll(6))
+            .zip(1_u32..)
+            .map(|(_, id)| {
+                let damage = DAMAGES[roll(8)];
+                let kind = roll(6);
+                let item = match kind {
+                    0..=2 => {
+                        let ammunition = [1, 2, 4][kind];
+                        Gear::new(id, "Launcher", damage)
+                            .item_type(0x100)
+                            .ammo(ammunition, 1)
+                    }
+                    3 => Gear {
+                        damage_type: damage,
+                        ..wand(id, "Wand")
+                    },
+                    _ => equipment(id, "Sword", damage),
+                };
+                EquipmentItem {
+                    imbued_effect: IMBUES[roll(7)],
+                    ..item.build()
+                }
+            })
+            .collect();
+        let trained = [&[][..], &[WAR], &[WAR]][roll(3)];
+        let mut fight = fighter(gear, trained);
+        let names: Vec<&str> = (0..roll(5))
+            .map(|_| options[roll(options.len())].name.as_str())
+            .collect();
+        arrows(&mut fight, &names);
+        if roll(3) == 0 {
+            fight.settings.item_use_specifiers.insert(1, 2);
+        }
+        let Some(ElementCoverage::Missing(said)) = coverage(&mut fight) else {
+            panic!("{seed}");
+        };
+        let done = not_struck_with(&mut fight);
+        let gear = &fight.surface.equipment_items;
+        assert_eq!(said, done, "{seed}: {trained:?} {names:?} {gear:#?}");
+        gaps += said.len();
+        covered += ELEMENTS.len() - said.len();
+    }
+    assert!(gaps > 1000 && covered > 1000, "{gaps} {covered}");
 }
 
 /// What changed while the answer was worked out counts in the next one.

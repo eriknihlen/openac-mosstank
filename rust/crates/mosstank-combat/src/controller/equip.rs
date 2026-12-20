@@ -841,7 +841,7 @@ impl Decision<'_> {
         );
         self.pass.ammunition_answers = answers.into_inner();
         self.pass.crafting_looks = looks.get();
-        self.pass.looks_ran_out = ran_out.get();
+        self.pass.looks_ran_out |= ran_out.get();
         if asked_crafting.get() {
             self.pass.asked_crafting();
         }
