@@ -1,4 +1,4 @@
-//! MossTank's sixteen windows as the client holds them (`MossTankPlugin`'s
+//! MossTank's seventeen windows as the client holds them (`MossTankPlugin`'s
 //! `AddPanel` calls): each one's markup, registered with the bindings the
 //! markup names, and the values pushed to it from the shell
 //! ([`crate::tank::Tank::ui_value`]).
@@ -51,10 +51,16 @@ pub const INVENTORY_ICON_SURFACE_ID: u32 = 0x0600_1BAF;
 /// Its initials when the art is missing.
 pub const INVENTORY_ICON_TEXT: &str = "IN";
 
-/// The sixteen windows: the C#'s twelve in its registration order, then the
+/// The Monster Rules window's dock button: the game's Skull Mask icon (a
+/// portal.dat render surface).
+pub const MONSTER_RULES_ICON_SURFACE_ID: u32 = 0x0600_1E31;
+/// Its initials when the art is missing.
+pub const MONSTER_RULES_ICON_TEXT: &str = "MR";
+
+/// The seventeen windows: the C#'s twelve in its registration order, then the
 /// Comps HUD's Edit items window, the Mag tab's Inventory window and its
-/// filters window, and the experience meters.
-pub const WINDOWS: [WindowSpec; 16] = [
+/// filters window, the experience meters, and the Monster Rules window.
+pub const WINDOWS: [WindowSpec; 17] = [
     WindowSpec {
         id: "main",
         title: "MossTank",
@@ -183,6 +189,14 @@ pub const WINDOWS: [WindowSpec; 16] = [
         on_shelf: false,
         icon: None,
     },
+    WindowSpec {
+        id: "monster-rules",
+        title: "MossTank Monster Rules",
+        markup: markup!("mosstank-monster-rules.xml"),
+        start_visible: false,
+        on_shelf: true,
+        icon: Some((MONSTER_RULES_ICON_SURFACE_ID, MONSTER_RULES_ICON_TEXT)),
+    },
 ];
 
 /// The panel spec the client registers for a window.
@@ -224,14 +238,14 @@ pub fn spec(window: &WindowSpec) -> Result<(PanelSpec, Vec<(String, TypedBinding
 pub const PUSH_INTERVAL_SECONDS: f64 = 0.1;
 
 /// Values drawn only inside one shown part of a window (a page of the main
-/// window, an editor window, the Inventory window while the client shows
-/// it, a tab of the Inventory filters window): the C# windows read a
+/// window, an editor window, the Inventory or Monster Rules window while the
+/// client shows it, a tab of the Inventory filters window): the C# windows read a
 /// property only to draw it, so these are worked
 /// out and pushed only while that part is shown (and once at the start),
 /// the costly grids and pickers among them
 /// (register UI-1). A test holds each to the markup: every use of the
 /// value sits inside the part.
-pub const SHOWN_ONLY_WITH: [(&str, &str); 86] = [
+pub const SHOWN_ONLY_WITH: [(&str, &str); 127] = [
     ("MacroProfileNames", "ProfilesVisible"),
     ("RouteProfileNames", "ProfilesVisible"),
     ("SelectedRouteProfile", "ProfilesVisible"),
@@ -318,6 +332,47 @@ pub const SHOWN_ONLY_WITH: [(&str, &str); 86] = [
     ("LuminancePerHourFiveMinutes", "ExperienceVisible"),
     ("ExperienceRunTime", "ExperienceVisible"),
     ("LevelEta", "ExperienceVisible"),
+    ("MonsterRulesGhostText", "MonsterRulesShown"),
+    ("MonsterRulesDraft", "MonsterRulesShown"),
+    ("MonsterRulesNearbyNames", "MonsterRulesShown"),
+    ("MonsterRulesNearbyCaption", "MonsterRulesShown"),
+    ("MonsterRulesHasNearby", "MonsterRulesShown"),
+    ("MonsterRulesSuggestionText", "MonsterRulesShown"),
+    ("MonsterRulesAlsoText", "MonsterRulesShown"),
+    ("SelectedMonsterRulesRow", "MonsterRulesShown"),
+    ("MonsterRulesMenuEnabled", "MonsterRulesShown"),
+    ("MonsterRulesMarks", "MonsterRulesShown"),
+    ("MonsterRulesNameColors", "MonsterRulesShown"),
+    ("MonsterRulesNames", "MonsterRulesShown"),
+    ("MonsterRulesDamages", "MonsterRulesShown"),
+    ("MonsterRuleTitle", "MonsterRulesShown"),
+    ("MonsterRulePriorityNames", "MonsterRulesShown"),
+    ("MonsterRulePriority", "MonsterRulesShown"),
+    ("MonsterRuleNote", "MonsterRulesShown"),
+    ("MonsterRuleNoteColor", "MonsterRulesShown"),
+    ("MonsterRuleAttack", "MonsterRulesShown"),
+    ("MonsterRuleStreak", "MonsterRulesShown"),
+    ("MonsterRuleRing", "MonsterRulesShown"),
+    ("MonsterRuleDamageNames", "MonsterRulesShown"),
+    ("MonsterRuleDamage", "MonsterRulesShown"),
+    ("MonsterRuleEquipmentNames", "MonsterRulesShown"),
+    ("MonsterRuleWeapon", "MonsterRulesShown"),
+    ("MonsterRuleOffhand", "MonsterRulesShown"),
+    ("MonsterRulePetDamageNames", "MonsterRulesShown"),
+    ("MonsterRulePetDamage", "MonsterRulesShown"),
+    ("MonsterRuleImperil", "MonsterRulesShown"),
+    ("MonsterRuleVulnerability", "MonsterRulesShown"),
+    ("MonsterRuleYield", "MonsterRulesShown"),
+    ("MonsterRuleFester", "MonsterRulesShown"),
+    ("MonsterRuleBroadside", "MonsterRulesShown"),
+    ("MonsterRuleGravityWell", "MonsterRulesShown"),
+    ("MonsterRuleExtraVulnerabilityNames", "MonsterRulesShown"),
+    ("MonsterRuleExtraVulnerability", "MonsterRulesShown"),
+    ("MonsterRuleWeakening", "MonsterRulesShown"),
+    ("MonsterRuleFestering", "MonsterRulesShown"),
+    ("MonsterRuleCorruption", "MonsterRulesShown"),
+    ("MonsterRuleDestructive", "MonsterRulesShown"),
+    ("MonsterRuleCorrosion", "MonsterRulesShown"),
 ];
 
 /// The value a binding of `kind` has before anything is worked out for it:

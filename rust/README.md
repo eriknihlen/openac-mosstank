@@ -102,6 +102,33 @@ MossTank has no number for), VTank's pick stays. **Prefer the stronger of
 equal weapons** on the Items page, or `/vt opt set WeaponByDamage false`,
 switches it off (`docs/divergences.md`, COMBAT-10).
 
+## The Monster Rules window
+
+The rules of the Monsters page, for people who would rather not read its
+grid. **Open editor** on that page opens it, and so does its own button on the
+dock; it stays open when the main window is closed. Both show the same rules
+of the same profile, so a change in one shows in the other.
+
+- **The box completes a monster's name** from the game database: the rest of
+  the name in grey, and below it what Enter adds, with the monster's health and
+  the elements it is weakest to. Up and Down choose another match; monsters
+  near you come first. Once you have met a species, its word is offered as a
+  rule for all of it (`every Tusker`). An expression such as
+  `species==Tusker && range<10` is added as typed. **Add** always takes the
+  text as typed.
+- **Add selected** takes the monster selected in the world, and the **Nearby**
+  menu lists the monsters about that no rule names, nearest first.
+- **The list** shows the rules in the order they are tried. The rule for
+  everything else stands last, because it is used only when nothing else
+  matches; its place in the profile does not change. A rule that an earlier
+  one always takes the monster from is red, marked `!`, and a name the game
+  database does not have is marked `?`; select it to read why.
+- A click only selects a rule. **Right-click** one to delete it, or to move it
+  up or down; **Undo delete** puts the last one deleted back in its place,
+  until the profile changes or you log out.
+- On the right, the selected rule in words: switches for what it casts, menus
+  for its priority, element, weapon, off hand and pet.
+
 ## The UB looter
 
 A port of UtilityBelt's looter: it takes what the **active loot profile**

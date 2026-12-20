@@ -1,5 +1,5 @@
-//! The windows' markup, read as the C# tests read it: the same fifteen files
-//! the plugin registers, checked for the layout and binding rules the C#
+//! The windows' markup, read as the C# tests read it: the same files the
+//! plugin registers, checked for the layout and binding rules the C#
 //! markup contract holds them to.
 
 use mosstank::panel::{WINDOWS, schema};
@@ -24,6 +24,7 @@ fn markup(file: &str) -> &'static str {
         "mosstank-comps-hud.xml" => "comps-hud",
         "mosstank-inventory.xml" => "inventory",
         "mosstank-inventory-filters.xml" => "inventory-filters",
+        "mosstank-monster-rules.xml" => "monster-rules",
         other => panic!("no window reads {other}"),
     };
     WINDOWS
@@ -34,7 +35,7 @@ fn markup(file: &str) -> &'static str {
 }
 
 /// Every markup file, by its file name.
-const FILES: [&str; 15] = [
+const FILES: [&str; 16] = [
     "mosstank-action-history.xml",
     "mosstank-advanced.xml",
     "mosstank-buffpicker.xml",
@@ -43,6 +44,7 @@ const FILES: [&str; 15] = [
     "mosstank-inventory-filters.xml",
     "mosstank-loot-editor.xml",
     "mosstank-metaeditor.xml",
+    "mosstank-monster-rules.xml",
     "mosstank-remote.xml",
     "mosstank-ub-clients.xml",
     "mosstank-ub-color.xml",
@@ -674,6 +676,7 @@ fn secondary_windows_fit_their_own_bounds_and_every_binding_resolves() {
         ("mosstank-comps-hud.xml", 540.0, 316.0),
         ("mosstank-inventory.xml", 780.0, 480.0),
         ("mosstank-inventory-filters.xml", 460.0, 400.0),
+        ("mosstank-monster-rules.xml", 740.0, 480.0),
     ];
     for file in FILES.iter().filter(|file| **file != "mosstank.xml") {
         let (_, width, height) = bounds
@@ -1715,4 +1718,127 @@ fn the_filters_window_opens_and_closes_and_the_inventory_refreshes() {
         .collect();
     assert_eq!(close.len(), 1);
     assert_eq!(text(close[0]), "Close");
+}
+
+// The Monsters page keeps its grid and gains one button, in the free space
+// beside Add Sel.
+#[test]
+fn the_monsters_page_has_a_button_for_the_monster_rules_window() {
+    let document = document("mosstank.xml");
+    let group = page(document.root_element(), "MonstersVisible");
+    let button = only(group, "button", "onclick", "{OpenMonsterRules}");
+    assert_eq!(text(button), "Open editor");
+    let add_selected = only(group, "button", "text", "Add Sel");
+    for edge in ["y", "h", "anchor"] {
+        assert_eq!(attr(button, edge), attr(add_selected, edge), "{edge}");
+    }
+    assert!(number(button, "x") >= number(add_selected, "x") + number(add_selected, "w"));
+}
+
+// The box of the Monster Rules window: Enter, Up and Down reach the plugin,
+// and the grey text lies under the field's transparent background, at the
+// field's own place and its 4 px text inset.
+#[test]
+fn the_monster_rules_box_shows_the_grey_text_under_the_field() {
+    let document = document("mosstank-monster-rules.xml");
+    let field = descendants_named(document.root_element(), "field")
+        .next()
+        .unwrap();
+    for (attribute, handler) in [
+        ("onchange", "{SetMonsterRulesDraft}"),
+        ("onsubmit", "{SubmitMonsterRulesDraft}"),
+        ("onup", "{PreviousMonsterSuggestion}"),
+        ("ondown", "{NextMonsterSuggestion}"),
+        ("background", "#00000000"),
+    ] {
+        assert_eq!(attr(field, attribute), Some(handler));
+    }
+    let well = field.parent_element().unwrap();
+    let box_ = well.parent_element().unwrap();
+    let layers: Vec<_> = elements(box_).collect();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[1], well, "the field is drawn over the grey text");
+    let under = layers[0];
+    assert_eq!(
+        text(elements(under).next().unwrap()),
+        "{MonsterRulesGhostText}"
+    );
+    assert_eq!(attr(under, "padding"), Some("0 4"));
+    for edge in ["x", "y"] {
+        assert_eq!(
+            number(under, edge),
+            number(well, edge) + number(field, edge)
+        );
+    }
+    for size in ["w", "h"] {
+        assert_eq!(number(under, size), number(field, size));
+    }
+}
+
+// Every rule control is a switch or a menu with a label, in two columns
+// that line up, and everything shown can be named by its tooltip.
+#[test]
+fn the_monster_rules_controls_line_up_and_have_tooltips() {
+    let document = document("mosstank-monster-rules.xml");
+    let root = document.root_element();
+    let switches: Vec<_> = descendants_named(root, "toggle").collect();
+    assert_eq!(switches.len(), 14);
+    let mut lefts: Vec<f32> = switches.iter().map(|toggle| number(*toggle, "x")).collect();
+    lefts.sort_by(f32::total_cmp);
+    lefts.dedup();
+    assert_eq!(lefts.len(), 3, "three columns of switches");
+    let details = switches[0].parent_element().unwrap();
+    let menus: Vec<_> = named(details, "menu")
+        .filter(|menu| attr(*menu, "selected") != Some("{MonsterRulePriority}"))
+        .collect();
+    assert_eq!(menus.len(), 5);
+    for menu in &menus {
+        assert_eq!(number(*menu, "x"), number(menus[0], "x"));
+        assert_eq!(number(*menu, "w"), number(menus[0], "w"));
+        let label = named(details, "group").find(|row| {
+            number(*row, "y") == number(*menu, "y") && number(*row, "h") == number(*menu, "h")
+        });
+        assert!(
+            label.is_some(),
+            "{:?} has no label",
+            attr(*menu, "selected")
+        );
+    }
+    for control in root
+        .descendants()
+        .filter(|node| ["toggle", "menu", "button", "field", "list"].contains(&name(*node)))
+    {
+        assert!(
+            attr(control, "tooltip").is_some_and(|tooltip| !tooltip.trim().is_empty()),
+            "<{}> {:?}",
+            name(control),
+            text(control)
+        );
+    }
+}
+
+// The list's right-click menu: the entries in the order the plugin reads
+// them by, told where it opened.
+#[test]
+fn the_monster_rules_list_has_its_right_click_menu() {
+    let document = document("mosstank-monster-rules.xml");
+    let list = only(
+        document.root_element(),
+        "list",
+        "onchange",
+        "{SelectMonsterRulesRow}",
+    );
+    let entries = "Delete|Undo delete|-|Move up|Move down";
+    let menu = only(list, "contextmenu", "items", entries);
+    assert_eq!(attr(menu, "onselect"), Some("{PickMonsterRulesMenu}"));
+    assert_eq!(attr(menu, "onopen"), Some("{OpenMonsterRulesMenu}"));
+    let kinds = kinds("mosstank-monster-rules.xml");
+    assert_eq!(
+        kind(&kinds, "PickMonsterRulesMenu"),
+        TypedBindingKind::IntAction
+    );
+    assert_eq!(
+        kind(&kinds, "MonsterRulesMenuEnabled"),
+        TypedBindingKind::BoolList
+    );
 }

@@ -15,6 +15,7 @@ pub(crate) mod listings;
 mod mag;
 mod mag_filters;
 mod meta_tab;
+pub(crate) mod monster_rules;
 pub(crate) mod monsters;
 mod profiles_tab;
 mod route;
@@ -58,6 +59,8 @@ pub(crate) struct PanelState {
     pub(crate) monster_expression_draft: String,
     pub(crate) monster_editor_notice: String,
     pub(crate) monster_list_selected_row: i32,
+    /// The Monster Rules window's own state.
+    pub(crate) monster_rules: monster_rules::MonsterRulesState,
     pub(crate) items: items::ItemRows,
     pub(crate) selected_item_row: i32,
     pub(crate) selected_consumable_row: i32,
@@ -109,6 +112,7 @@ impl Default for PanelState {
             monster_editor_notice: "Add a monster name or expression, or select one in the world."
                 .to_owned(),
             monster_list_selected_row: 0,
+            monster_rules: monster_rules::MonsterRulesState::default(),
             items: items::ItemRows::default(),
             selected_item_row: 0,
             selected_consumable_row: 0,
@@ -233,6 +237,7 @@ impl TankCx<'_> {
         chrome::value(self, name)
             .or_else(|| profiles_tab::value(self, name))
             .or_else(|| monsters::value(self, name))
+            .or_else(|| monster_rules::value(self, name))
             .or_else(|| items::value(self, name))
             .or_else(|| route::value(self, name))
             .or_else(|| meta_tab::value(self, name))
@@ -256,6 +261,7 @@ impl TankCx<'_> {
         chrome::act(self, name, arg)
             || profiles_tab::act(self, name, arg)
             || monsters::act(self, name, arg)
+            || monster_rules::act(self, name, arg)
             || items::act(self, name, arg)
             || route::act(self, name, arg)
             || meta_tab::act(self, name, arg)
@@ -283,6 +289,7 @@ impl TankCx<'_> {
     /// `Refresh*` calls).
     pub(crate) fn refresh_editors(&mut self) {
         monsters::ensure_default_monster_rule(self);
+        self.core.panel.monster_rules.profile_changed();
         self.refresh_item_editors();
         self.refresh_loot_editor(false);
         self.refresh_route_editor();

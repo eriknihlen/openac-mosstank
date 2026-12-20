@@ -93,6 +93,7 @@ impl Tank {
                 cx.handle_session_ended();
             }
             cx.core.automation_was_available = false;
+            cx.core.panel.monster_rules.session_ended();
             cx.refresh_display_bindings(elapsed_seconds);
             cx.core.write_out(cx.client);
             return;
@@ -113,6 +114,7 @@ impl Tank {
             commands.tools_mut().nametags.scanned_last_frame() > HEAVY_SCAN_OBJECTS
         });
         cx.core.heavy_frame |= crowded;
+        cx.look_for_nearby_monsters(elapsed_seconds);
         cx.tick_display_tools(elapsed_seconds);
         cx.tick_dungeon_map(elapsed_seconds);
         cx.update_nav_lines();

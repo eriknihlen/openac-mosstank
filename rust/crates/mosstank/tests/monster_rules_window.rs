@@ -1,0 +1,976 @@
+//! The Monster Rules window, driven through its bindings: the box that
+//! completes a monster's name, the list and the chosen rule. New behaviour
+//! (owner, 2026-12-20), not a port.
+
+mod common;
+
+use ac_plugin_abi::Event;
+use ac_plugin_abi::calls;
+use ac_plugin_abi::combat::CombatTarget;
+use ac_plugin_abi::net::{HttpReply, NetEvent};
+use ac_plugin_abi::ui::{Color, ThemeInfo, ThemePalette};
+use common::{World, item};
+use mosstank::MossTank;
+use mosstank_formats::gameinfo::FILE_NAME;
+
+/// A game database with these monsters (name, species, health), what hurts
+/// a Tusker (8) as a species, and Snow Tuskers on their own.
+fn database(monsters: &[(&str, i32, i32)]) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!(
+        "5\nDBVersion\n1\nVersionInt\nn\n1\ni\n9\n\
+         DBLastUpdateTime\n2\nZero\nTime\nn\nn\n1\ni\n0\ni\n7\n\
+         MonsterDamageOverrides\n2\nMonster\nDamageString\ny\nn\n1\ns\nSnow Tusker\ns\n6;4;3;0\n\
+         SpeciesDamages\n2\nSpecies\nDamageString\ny\nn\n1\ni\n8\ns\n5;1\n\
+         SpeciesMembers\n3\nMonster\nSpecies\nMaximumHealth\ny\nn\nn\n{}\n",
+        monsters.len()
+    );
+    for (name, species, health) in monsters {
+        let _ = write!(text, "s\n{name}\ni\n{species}\ni\n{health}\n");
+    }
+    text
+}
+
+/// Longer than the box has room for.
+const LONG_NAME: &str = "Grand Exarch of the Everlasting Northern Wastes Garrison";
+
+const MONSTERS: [(&str, i32, i32); 10] = [
+    (LONG_NAME, 31, 900),
+    ("Armored Tusker", 8, 435),
+    ("Snow Tusker", 8, 2215),
+    ("Tusker Guard", 8, 400),
+    ("Tusker Slave", 8, 400),
+    ("Olthoi Slasher", 1, 2000),
+    ("Olthoi Ripper", 1, 0),
+    ("Mu-miyah Lord", 39, 100),
+    ("Emote Test Drudge 2", 3, 50),
+    ("Ice Golem (NEW)", 13, 80),
+];
+
+/// The window open on a fresh character, with the game database.
+fn opened(name: &str) -> (World, MossTank) {
+    let mut world = World::with_character(name);
+    world.profiles.insert(FILE_NAME, &database(&MONSTERS));
+    let mut plugin = world.enable();
+    world.act(&mut plugin, "OpenMonsterRules");
+    (world, plugin)
+}
+
+/// The monsters near the character, each with its species and distance, as
+/// the window reads them.
+fn near(world: &mut World, plugin: &mut MossTank, monsters: &[(&str, i32, &str, f32)]) {
+    let targets: Vec<CombatTarget> = monsters
+        .iter()
+        .zip(30..)
+        .map(
+            |(&(name, species_id, species_name, distance), object_id)| CombatTarget {
+                object_id,
+                name: name.to_owned(),
+                species_id,
+                species_name: species_name.to_owned(),
+                weenie_class_id: 700,
+                distance,
+                is_health_known: true,
+                health_fraction: 1.0,
+                ..CombatTarget::default()
+            },
+        )
+        .collect();
+    world.set_reply::<calls::CombatHostileTargets>(&targets);
+    world.ticks(plugin, 60);
+}
+
+fn type_text(world: &mut World, plugin: &mut MossTank, text: &str) {
+    world.act_text(plugin, "SetMonsterRulesDraft", text);
+}
+
+/// Types a text and presses Enter.
+fn enter(world: &mut World, plugin: &mut MossTank, text: &str) {
+    type_text(world, plugin, text);
+    world.act_text(plugin, "SubmitMonsterRulesDraft", text);
+}
+
+/// Types a text and presses the Add button.
+fn add_as_typed(world: &mut World, plugin: &mut MossTank, text: &str) {
+    type_text(world, plugin, text);
+    world.act(plugin, "AddMonsterRulesDraft");
+}
+
+fn line(world: &mut World, plugin: &mut MossTank) -> String {
+    world.ui_text(plugin, "MonsterRulesSuggestionText")
+}
+
+/// The rules as the Monsters page lists them: their specs, in order.
+fn specs(world: &mut World, plugin: &mut MossTank) -> Vec<String> {
+    world.ui_list(plugin, "MonsterNameColumn")
+}
+
+/// The rules as the window lists them.
+fn shown(world: &mut World, plugin: &mut MossTank) -> Vec<String> {
+    world.ui_list(plugin, "MonsterRulesNames")
+}
+
+/// Right-clicks a row and picks an entry, as the client does: the row is
+/// chosen, the menu hears where it opened, then what was picked.
+fn right_click(world: &mut World, plugin: &mut MossTank, row: i32, entry: i32) {
+    if row >= 0 {
+        world.act_int(plugin, "SelectMonsterRulesRow", row);
+    }
+    world.act_int(plugin, "OpenMonsterRulesMenu", row);
+    world.act_int(plugin, "PickMonsterRulesMenu", entry);
+}
+
+const DELETE: i32 = 0;
+const UNDO: i32 = 1;
+const MOVE_UP: i32 = 3;
+const MOVE_DOWN: i32 = 4;
+
+#[test]
+fn the_monsters_page_opens_the_window() {
+    let mut world = World::with_character("Opener");
+    let mut plugin = world.enable();
+    assert!(!world.ui_bool(&mut plugin, "MonsterRulesShown"));
+    world.act(&mut plugin, "OpenMonsterRules");
+    assert!(world.ui_bool(&mut plugin, "MonsterRulesShown"));
+}
+
+// ── The box ─────────────────────────────────────────────────────────────
+
+#[test]
+fn typing_chooses_the_first_match_and_says_what_enter_adds() {
+    let (mut world, mut plugin) = opened("Typist");
+    let p = &mut plugin;
+    type_text(&mut world, p, "armored tu");
+    assert_eq!(
+        line(&mut world, p),
+        "Enter adds: Armored Tusker \u{B7} 435 health \u{B7} weak to cold, bludgeon"
+    );
+    assert_eq!(
+        world.ui_text(p, "MonsterRulesGhostText"),
+        "armored tusker",
+        "the typed letters as typed, then the rest"
+    );
+    assert_eq!(world.ui_text(p, "MonsterRulesAlsoText"), "");
+
+    // The monster's own elements, the first three; the species once met.
+    near(&mut world, p, &[("Drudge", 8, "Tusker", 9.0)]);
+    type_text(&mut world, p, "snow");
+    assert_eq!(
+        line(&mut world, p),
+        "Enter adds: Snow Tusker \u{B7} Tusker \u{B7} 2,215 health \u{B7} weak to fire, lightning, acid"
+    );
+    // Grey text only for a name the box has room for; Enter adds it still.
+    type_text(&mut world, p, "grand");
+    assert_eq!(world.ui_text(p, "MonsterRulesGhostText"), "");
+    assert_eq!(
+        line(&mut world, p),
+        format!("Enter adds: {LONG_NAME} \u{B7} 900 health")
+    );
+    // What the database does not have is left out.
+    type_text(&mut world, p, "olthoi r");
+    assert_eq!(line(&mut world, p), "Enter adds: Olthoi Ripper");
+}
+
+#[test]
+fn up_and_down_choose_a_match_and_stop_at_the_ends() {
+    let (mut world, mut plugin) = opened("Stepper");
+    let p = &mut plugin;
+    type_text(&mut world, p, "tusker");
+    let chosen = |world: &mut World, p: &mut MossTank| {
+        let line = line(world, p);
+        let name = line.strip_prefix("Enter adds: ").unwrap().to_owned();
+        name.split(" \u{B7} ").next().unwrap().to_owned()
+    };
+    assert_eq!(chosen(&mut world, p), "Tusker Guard");
+    assert_eq!(
+        world.ui_text(p, "MonsterRulesAlsoText"),
+        "Also: Tusker Slave \u{B7} Snow Tusker \u{B7} Armored Tusker"
+    );
+    world.act(p, "PreviousMonsterSuggestion");
+    assert_eq!(chosen(&mut world, p), "Tusker Guard");
+    for expected in [
+        "Tusker Slave",
+        "Snow Tusker",
+        "Armored Tusker",
+        "Armored Tusker",
+    ] {
+        world.act(p, "NextMonsterSuggestion");
+        assert_eq!(chosen(&mut world, p), expected);
+    }
+    assert_eq!(
+        world.ui_text(p, "MonsterRulesGhostText"),
+        "",
+        "the name does not start with the text"
+    );
+    world.act(p, "PreviousMonsterSuggestion");
+    assert_eq!(chosen(&mut world, p), "Snow Tusker");
+    world.act_text(p, "SubmitMonsterRulesDraft", "tusker");
+    assert_eq!(specs(&mut world, p), ["DEFAULT", "Snow Tusker"]);
+    // Typing starts over at the first match.
+    type_text(&mut world, p, "tusker ");
+    assert_eq!(chosen(&mut world, p), "Tusker Guard");
+}
+
+#[test]
+fn enter_adds_the_match_shown_and_empties_the_box() {
+    let (mut world, mut plugin) = opened("Enterer");
+    let p = &mut plugin;
+    enter(&mut world, p, "armored tu");
+    assert_eq!(specs(&mut world, p), ["DEFAULT", "Armored Tusker"]);
+    assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "");
+    assert_eq!(world.ui_text(p, "MonsterRulesGhostText"), "");
+    assert_eq!(line(&mut world, p), "Added Armored Tusker.");
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Armored Tusker");
+    assert_eq!(world.ui_int(p, "SelectedMonsterRulesRow"), 0);
+    world.disable(p);
+    let mut again = world.enable();
+    assert_eq!(
+        specs(&mut world, &mut again),
+        ["<DEFAULT>", "Armored Tusker"],
+        "saved"
+    );
+}
+
+#[test]
+fn a_name_with_a_hyphen_a_digit_or_a_bracket_is_added_safely() {
+    let (mut world, mut plugin) = opened("Escaper");
+    let p = &mut plugin;
+    for text in ["mu-miyah l", "emote", "ice golem"] {
+        enter(&mut world, p, text);
+    }
+    assert_eq!(
+        specs(&mut world, p),
+        [
+            "DEFAULT",
+            "Mu\\-miyah Lord",
+            "Emote Test Drudge \\2",
+            "Ice Golem \\(NEW\\)"
+        ]
+    );
+    assert_eq!(
+        shown(&mut world, p),
+        [
+            "Mu-miyah Lord",
+            "Emote Test Drudge 2",
+            "Ice Golem (NEW)",
+            "Everything else"
+        ]
+    );
+    assert_eq!(line(&mut world, p), "Added Ice Golem (NEW).");
+}
+
+#[test]
+fn enter_adds_an_expression_as_typed_and_shows_why_one_does_not_read() {
+    let (mut world, mut plugin) = opened("Expresser");
+    let p = &mut plugin;
+    type_text(&mut world, p, "species==gromnie && range<10");
+    assert_eq!(line(&mut world, p), "Enter adds this expression as typed.");
+    enter(&mut world, p, "species==gromnie && range<10");
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "species==gromnie && range<10"]
+    );
+    type_text(&mut world, p, "species==");
+    assert_eq!(
+        line(&mut world, p),
+        "Operand expected at offset 9; found ''."
+    );
+    enter(&mut world, p, "species==");
+    assert_eq!(specs(&mut world, p).len(), 2);
+    assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "species==");
+}
+
+#[test]
+fn enter_adds_nothing_when_no_monster_matches_but_add_does() {
+    let (mut world, mut plugin) = opened("Nobody");
+    let p = &mut plugin;
+    enter(&mut world, p, "Gromnie Hatchling");
+    assert_eq!(specs(&mut world, p), ["DEFAULT"]);
+    assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "Gromnie Hatchling");
+    assert_eq!(
+        line(&mut world, p),
+        "No monster matches. Add uses your text as typed."
+    );
+    world.act(p, "AddMonsterRulesDraft");
+    assert_eq!(specs(&mut world, p), ["DEFAULT", "Gromnie Hatchling"]);
+    assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "");
+}
+
+#[test]
+fn add_takes_the_text_as_typed_even_when_a_monster_matches() {
+    let (mut world, mut plugin) = opened("Literal");
+    let p = &mut plugin;
+    add_as_typed(&mut world, p, " tusker ");
+    assert_eq!(specs(&mut world, p), ["DEFAULT", "tusker"]);
+    // A text that does not read stays, with the reason.
+    add_as_typed(&mut world, p, "Emote Test Drudge 2");
+    assert_eq!(specs(&mut world, p).len(), 2);
+    assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "Emote Test Drudge 2");
+    assert!(line(&mut world, p).contains("Unexpected token '2'"));
+    // Until the text changes.
+    type_text(&mut world, p, "Emote Test");
+    assert!(line(&mut world, p).starts_with("Enter adds: Emote Test Drudge 2"));
+}
+
+#[test]
+fn add_with_an_empty_box_and_add_selected_take_the_monster_selected() {
+    let (mut world, mut plugin) = opened("Selector");
+    let p = &mut plugin;
+    world.act(p, "AddMonsterRulesDraft");
+    assert_eq!(line(&mut world, p), "Select a monster in the world first.");
+    near(
+        &mut world,
+        p,
+        &[
+            ("Mu-miyah Lord", 39, "Mumiyah", 4.0),
+            ("Olthoi Ripper", 1, "Olthoi", 5.0),
+        ],
+    );
+    world.select_object(30);
+    world.act(p, "AddMonsterRulesDraft");
+    world.select_object(31);
+    type_text(&mut world, p, "snow");
+    world.act(p, "AddSelectedToMonsterRules");
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "Mu\\-miyah Lord", "Olthoi Ripper"]
+    );
+    assert_eq!(line(&mut world, p), "Added Olthoi Ripper.");
+    assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "snow");
+}
+
+#[test]
+fn a_monster_already_listed_is_said_to_be_and_not_added() {
+    let (mut world, mut plugin) = opened("Twice");
+    let p = &mut plugin;
+    // Spelled without the escapes the box writes.
+    world.act_text(p, "SetMonsterExpressionDraft", "mu-miyah lord");
+    world.act(p, "AddMonsterRule");
+    type_text(&mut world, p, "mu-miyah");
+    assert_eq!(line(&mut world, p), "Mu-miyah Lord is already listed.");
+    enter(&mut world, p, "mu-miyah");
+    assert_eq!(specs(&mut world, p), ["DEFAULT", "mu-miyah lord"]);
+    assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "mu-miyah");
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleTitle"),
+        "mu-miyah lord",
+        "the rule that lists it is chosen"
+    );
+    add_as_typed(&mut world, p, "default");
+    assert_eq!(line(&mut world, p), "Everything else is already listed.");
+}
+
+#[test]
+fn a_species_met_is_offered_as_the_second_match() {
+    let (mut world, mut plugin) = opened("Species");
+    let p = &mut plugin;
+    type_text(&mut world, p, "tus");
+    assert!(
+        !world
+            .ui_text(p, "MonsterRulesAlsoText")
+            .contains("every Tusker"),
+        "no word is guessed"
+    );
+    near(&mut world, p, &[("Snow Tusker", 8, "Tusker", 9.0)]);
+    assert!(
+        world
+            .ui_text(p, "MonsterRulesAlsoText")
+            .starts_with("Also: every Tusker")
+    );
+    world.act(p, "NextMonsterSuggestion");
+    assert_eq!(
+        line(&mut world, p),
+        "Enter adds: every Tusker \u{B7} weak to cold, bludgeon"
+    );
+    world.act_text(p, "SubmitMonsterRulesDraft", "tus");
+    assert_eq!(specs(&mut world, p), ["DEFAULT", "species==Tusker"]);
+    assert_eq!(shown(&mut world, p), ["every Tusker", "Everything else"]);
+}
+
+#[test]
+fn the_monsters_near_come_first_and_do_not_change_the_choice_made() {
+    let (mut world, mut plugin) = opened("Neighbour");
+    let p = &mut plugin;
+    type_text(&mut world, p, "tusker");
+    assert!(line(&mut world, p).starts_with("Enter adds: Tusker Guard"));
+    near(&mut world, p, &[("Tusker Slave", 0, "", 9.0)]);
+    assert!(
+        line(&mut world, p).starts_with("Enter adds: Tusker Guard"),
+        "what Enter adds does not change under the player"
+    );
+    type_text(&mut world, p, "tuske");
+    assert!(line(&mut world, p).starts_with("Enter adds: Tusker Slave"));
+}
+
+#[test]
+fn without_a_monster_list_enter_adds_nothing_and_add_still_works() {
+    let mut world = World::with_character("Offline");
+    let mut plugin = world.enable();
+    let p = &mut plugin;
+    world.act(p, "OpenMonsterRules");
+    enter(&mut world, p, "range>5");
+    assert_eq!(specs(&mut world, p), ["DEFAULT"]);
+    assert_eq!(
+        line(&mut world, p),
+        "Monster list not downloaded yet. Add uses your text as typed."
+    );
+    world.act(p, "AddMonsterRulesDraft");
+    assert_eq!(specs(&mut world, p), ["DEFAULT", "range>5"]);
+    add_as_typed(&mut world, p, "No Such Monster");
+    assert_eq!(world.ui_list(p, "MonsterRulesMarks"), ["", "", ""]);
+}
+
+#[test]
+fn a_database_downloaded_meanwhile_is_searched() {
+    let mut world = World::with_character("Updater");
+    world.fake.clock.utc_unix_ms = 1_790_000_000_000;
+    world.set_reply::<calls::NetHttpRequest>(&Ok(41));
+    let before = [MONSTERS[3]];
+    world.profiles.insert(FILE_NAME, &database(&before));
+    let mut plugin = world.enable();
+    let p = &mut plugin;
+    add_as_typed(&mut world, p, "Olthoi Ripper");
+    type_text(&mut world, p, "tusker");
+    assert!(line(&mut world, p).starts_with("Enter adds: Tusker Guard"));
+    assert_eq!(world.ui_list(p, "MonsterRulesMarks"), ["?", ""]);
+
+    world.ticks(p, 5);
+    let after = [("Olthoi Ripper", 1, 10), ("Tusker Redeemer", 8, 250)];
+    let downloaded = database(&after).replace("\ni\n7\n", "\ni\n8\n");
+    world.send(
+        p,
+        Event::Net(NetEvent::HttpCompleted(HttpReply {
+            handle: 41,
+            status: 200,
+            reason: "OK".to_owned(),
+            body: downloaded.into_bytes(),
+            ..HttpReply::default()
+        })),
+    );
+    world.ticks(p, 30);
+    assert!(line(&mut world, p).starts_with("Enter adds: Tusker Redeemer"));
+    assert_eq!(world.ui_list(p, "MonsterRulesMarks"), ["", ""]);
+}
+
+#[test]
+fn the_nearby_menu_lists_the_unlisted_nearest_first_and_adds_one() {
+    let (mut world, mut plugin) = opened("Scout");
+    let p = &mut plugin;
+    assert_eq!(world.ui_text(p, "MonsterRulesNearbyCaption"), "None nearby");
+    assert!(!world.ui_bool(p, "MonsterRulesHasNearby"));
+    add_as_typed(&mut world, p, "olthoi slasher");
+    add_as_typed(&mut world, p, "species==Tusker");
+    near(
+        &mut world,
+        p,
+        &[
+            ("Mu-miyah Lord", 39, "Mumiyah", 4.0),
+            ("Snow Tusker", 8, "Tusker", 9.0),
+            ("Olthoi Slasher", 1, "Olthoi", 2.0),
+            ("Snow Tusker", 8, "Tusker", 3.0),
+        ],
+    );
+    assert_eq!(
+        world.ui_list(p, "MonsterRulesNearbyNames"),
+        ["Snow Tusker", "Mu-miyah Lord"],
+        "only a plain name lists a monster"
+    );
+    assert_eq!(world.ui_text(p, "MonsterRulesNearbyCaption"), "Nearby (2)");
+    world.act_text(p, "AddNearbyToMonsterRules", "Mu-miyah Lord");
+    assert_eq!(specs(&mut world, p).last().unwrap(), "Mu\\-miyah Lord");
+    assert_eq!(world.ui_list(p, "MonsterRulesNearbyNames"), ["Snow Tusker"]);
+}
+
+#[test]
+fn the_nearby_are_read_only_while_the_window_is_shown_and_twice_a_second() {
+    let mut world = World::with_character("Watcher");
+    let mut plugin = world.enable();
+    let reads = |world: &World| world.requests::<calls::CombatHostileTargets>().len();
+    // A tick of a test is a sixtieth of a second.
+    world.ticks(&mut plugin, 120);
+    assert_eq!(reads(&world), 0, "hidden");
+    world.act(&mut plugin, "OpenMonsterRules");
+    world.ticks(&mut plugin, 120);
+    assert!((3..=4).contains(&reads(&world)), "{} shown", reads(&world));
+}
+
+// ── The list ────────────────────────────────────────────────────────────
+
+/// Four rules, DEFAULT first in the file.
+fn listed(name: &str) -> (World, MossTank) {
+    let (mut world, mut plugin) = opened(name);
+    for spec in ["Snow Tusker", "Olthoi Ripper", "Tusker Guard"] {
+        add_as_typed(&mut world, &mut plugin, spec);
+    }
+    (world, plugin)
+}
+
+#[test]
+fn default_is_shown_last_and_stays_where_it_is() {
+    let (mut world, mut plugin) = listed("Lister");
+    let p = &mut plugin;
+    assert_eq!(
+        shown(&mut world, p),
+        [
+            "Snow Tusker",
+            "Olthoi Ripper",
+            "Tusker Guard",
+            "Everything else"
+        ]
+    );
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "Snow Tusker", "Olthoi Ripper", "Tusker Guard"]
+    );
+    // A click chooses the rule shown there, and only chooses it.
+    world.act_int(p, "SelectMonsterRulesRow", 3);
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Everything else");
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleNote"),
+        "Used for every monster no other rule matches."
+    );
+    world.act_int(p, "SelectMonsterRulesRow", 1);
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Olthoi Ripper");
+    world.act_text(p, "SetMonsterRuleDamage", "Fire");
+    assert_eq!(
+        world.ui_list(p, "MonsterRulesDamages"),
+        ["Automatic", "Fire", "Automatic", "Automatic"]
+    );
+    assert_eq!(
+        world.ui_list(p, "MonsterDamageColumn"),
+        ["Auto", "Auto", "Fire", "Auto"]
+    );
+    assert_eq!(specs(&mut world, p).len(), 4);
+}
+
+#[test]
+fn delete_is_undone_at_its_place_once() {
+    let (mut world, mut plugin) = listed("Deleter");
+    let p = &mut plugin;
+    let can_undo =
+        |world: &mut World, p: &mut MossTank| world.ui_bools(p, "MonsterRulesMenuEnabled")[1];
+    assert!(!can_undo(&mut world, p));
+    world.act_int(p, "SelectMonsterRulesRow", 1);
+    world.act_text(p, "SetMonsterRuleDamage", "Fire");
+    right_click(&mut world, p, 1, DELETE);
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "Snow Tusker", "Tusker Guard"]
+    );
+    assert_eq!(
+        line(&mut world, p),
+        "Deleted Olthoi Ripper. Right-click the list to undo."
+    );
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleTitle"),
+        "Tusker Guard",
+        "the rule now in its place is chosen"
+    );
+    assert!(can_undo(&mut world, p));
+    // The empty part of the list has no rule, and still undoes.
+    right_click(&mut world, p, -1, UNDO);
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "Snow Tusker", "Olthoi Ripper", "Tusker Guard"]
+    );
+    assert_eq!(
+        world.ui_list(p, "MonsterDamageColumn")[2],
+        "Fire",
+        "with what it did"
+    );
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Olthoi Ripper");
+    assert!(!can_undo(&mut world, p));
+    right_click(&mut world, p, 0, UNDO);
+    assert_eq!(specs(&mut world, p).len(), 4);
+    // Nothing is deleted from the empty part.
+    right_click(&mut world, p, -1, DELETE);
+    assert_eq!(specs(&mut world, p).len(), 4);
+    assert_eq!(
+        line(&mut world, p),
+        "Right-click a rule to delete or move it."
+    );
+}
+
+#[test]
+fn undo_ends_when_the_profile_changes_or_the_session_ends() {
+    let (mut world, mut plugin) = listed("Changer");
+    let p = &mut plugin;
+    right_click(&mut world, p, 0, DELETE);
+    world.act(p, "ClearProfile");
+    assert!(!world.ui_bools(p, "MonsterRulesMenuEnabled")[1]);
+    right_click(&mut world, p, 0, UNDO);
+    assert!(!shown(&mut world, p).contains(&"Snow Tusker".to_owned()));
+
+    let (mut world, mut plugin) = listed("Leaver");
+    let p = &mut plugin;
+    world.ticks(p, 2);
+    right_click(&mut world, p, 0, DELETE);
+    world.fake.character = None;
+    world.ticks(p, 2);
+    assert!(!world.ui_bools(p, "MonsterRulesMenuEnabled")[1]);
+}
+
+#[test]
+fn undo_does_not_list_a_rule_added_again_twice() {
+    let (mut world, mut plugin) = listed("Again");
+    let p = &mut plugin;
+    right_click(&mut world, p, 0, DELETE);
+    enter(&mut world, p, "snow tusker");
+    right_click(&mut world, p, 0, UNDO);
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "Olthoi Ripper", "Tusker Guard", "Snow Tusker"]
+    );
+    assert_eq!(line(&mut world, p), "Snow Tusker is already listed.");
+}
+
+#[test]
+fn rules_move_among_themselves_and_everything_else_does_not() {
+    let (mut world, mut plugin) = listed("Mover");
+    let p = &mut plugin;
+    right_click(&mut world, p, 2, MOVE_UP);
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "Snow Tusker", "Tusker Guard", "Olthoi Ripper"]
+    );
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleTitle"),
+        "Tusker Guard",
+        "the choice goes with the rule"
+    );
+    right_click(&mut world, p, 0, MOVE_DOWN);
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "Tusker Guard", "Snow Tusker", "Olthoi Ripper"]
+    );
+    let before = specs(&mut world, p);
+    for (row, entry, said) in [
+        (0, MOVE_UP, "Tusker Guard is already first."),
+        (2, MOVE_DOWN, "Olthoi Ripper is already last."),
+        (3, MOVE_UP, "Everything else is always last."),
+        (3, MOVE_DOWN, "Everything else is always last."),
+        (3, DELETE, "Everything else cannot be deleted."),
+    ] {
+        right_click(&mut world, p, row, entry);
+        assert_eq!(line(&mut world, p), said);
+        assert_eq!(specs(&mut world, p), before, "{said}");
+    }
+}
+
+// A profile whose DEFAULT row stands between two rules.
+#[test]
+fn rules_move_past_a_default_row_that_keeps_its_place() {
+    let mut database = mosstank_settings::defaults::create();
+    let table = database.find_mut("MyMonsters").unwrap();
+    let default = table.rows[0].clone();
+    let named = |name: &str| {
+        let mut row = default.clone();
+        row.cells[0] = mosstank_formats::usd::VtankCell::string(name);
+        row
+    };
+    table.rows = vec![
+        named("Snow Tusker"),
+        default.clone(),
+        named("Olthoi Ripper"),
+    ];
+    let mut world = World::with_character("Between");
+    world
+        .profiles
+        .insert("mosstank/profiles/Between.usd", &database.render());
+    let mut plugin = world.enable();
+    let p = &mut plugin;
+    world.vt(p, "settings load Between");
+    world.ticks(p, 5);
+    assert_eq!(
+        specs(&mut world, p),
+        ["Snow Tusker", "<DEFAULT>", "Olthoi Ripper"]
+    );
+    assert_eq!(
+        shown(&mut world, p),
+        ["Snow Tusker", "Olthoi Ripper", "Everything else"]
+    );
+    right_click(&mut world, p, 0, MOVE_DOWN);
+    assert_eq!(
+        specs(&mut world, p),
+        ["Olthoi Ripper", "<DEFAULT>", "Snow Tusker"]
+    );
+    right_click(&mut world, p, 1, DELETE);
+    assert_eq!(specs(&mut world, p), ["Olthoi Ripper", "<DEFAULT>"]);
+    right_click(&mut world, p, 0, UNDO);
+    assert_eq!(
+        specs(&mut world, p),
+        ["Olthoi Ripper", "<DEFAULT>", "Snow Tusker"]
+    );
+}
+
+#[test]
+fn an_edit_in_either_window_shows_in_the_other() {
+    let (mut world, mut plugin) = listed("Both");
+    let p = &mut plugin;
+    world.act_int(p, "SelectMonsterRulesRow", 1);
+    world.act(p, "ToggleMonsterRuleImperil");
+    assert_eq!(
+        world.ui_bools(p, "MonsterImperilColumn"),
+        [false, false, true, false]
+    );
+    world.act_int(p, "CycleMonsterPriorityAt", 2);
+    assert_eq!(world.ui_text(p, "MonsterRulePriority"), "2");
+    // The page's click on a name deletes; the choice stays on its rule.
+    world.act_int(p, "DeleteMonsterRuleAt", 1);
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Olthoi Ripper");
+    assert_eq!(world.ui_int(p, "SelectedMonsterRulesRow"), 0);
+    world.act_int(p, "MoveMonsterRuleDownAt", 1);
+    assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Olthoi Ripper");
+    assert_eq!(world.ui_int(p, "SelectedMonsterRulesRow"), 1);
+    world.act_text(p, "SetMonsterExpressionDraft", "drudge");
+    world.act(p, "AddMonsterRule");
+    assert_eq!(
+        shown(&mut world, p),
+        ["Tusker Guard", "Olthoi Ripper", "drudge", "Everything else"]
+    );
+}
+
+// ── The chosen rule ─────────────────────────────────────────────────────
+
+#[test]
+fn every_switch_turns_its_own_column_on_and_off() {
+    let (mut world, mut plugin) = listed("Switcher");
+    let p = &mut plugin;
+    world.act_int(p, "SelectMonsterRulesRow", 1);
+    for name in [
+        "Attack",
+        "Streak",
+        "Ring",
+        "Imperil",
+        "Vulnerability",
+        "Yield",
+        "Fester",
+        "Broadside",
+        "GravityWell",
+        "Weakening",
+        "Festering",
+        "Corruption",
+        "Destructive",
+        "Corrosion",
+    ] {
+        let column = format!("Monster{name}Column");
+        let (value, toggle) = (
+            format!("MonsterRule{name}"),
+            format!("ToggleMonsterRule{name}"),
+        );
+        let before = world.ui_bools(p, &column);
+        assert_eq!(world.ui_bool(p, &value), before[2], "{name}");
+        world.act(p, &toggle);
+        let mut expected = before.clone();
+        expected[2] = !before[2];
+        assert_eq!(world.ui_bools(p, &column), expected, "{name}");
+        assert_eq!(world.ui_bool(p, &value), expected[2], "{name}");
+        world.act(p, &toggle);
+        assert_eq!(world.ui_bools(p, &column), before, "{name}");
+    }
+}
+
+#[test]
+fn the_menus_offer_what_the_grid_cycles_through_in_words() {
+    let (mut world, mut plugin) = listed("Menus");
+    let p = &mut plugin;
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    for (value, names, set, column, cycle) in [
+        (
+            "MonsterRuleDamage",
+            "MonsterRuleDamageNames",
+            "SetMonsterRuleDamage",
+            "MonsterDamageColumn",
+            "CycleMonsterDamageAt",
+        ),
+        (
+            "MonsterRuleExtraVulnerability",
+            "MonsterRuleExtraVulnerabilityNames",
+            "SetMonsterRuleExtraVulnerability",
+            "MonsterExtraVulnColumn",
+            "CycleMonsterExtraVulnerabilityAt",
+        ),
+        (
+            "MonsterRulePetDamage",
+            "MonsterRulePetDamageNames",
+            "SetMonsterRulePetDamage",
+            "MonsterPetDamageColumn",
+            "CycleMonsterPetDamageAt",
+        ),
+        (
+            "MonsterRulePriority",
+            "MonsterRulePriorityNames",
+            "SetMonsterRulePriority",
+            "MonsterPriorityColumn",
+            "CycleMonsterPriorityAt",
+        ),
+    ] {
+        let offered = world.ui_list(p, names);
+        // Every value the cell cycles through is one of the menu's.
+        let mut cycled = Vec::new();
+        for _ in 0..offered.len() {
+            cycled.push((world.ui_list(p, column)[1].clone(), world.ui_text(p, value)));
+            world.act_int(p, cycle, 1);
+        }
+        assert_eq!(cycled[0].0, world.ui_list(p, column)[1], "{column}");
+        for (cell, words) in &cycled {
+            assert!(offered.contains(words), "{column}: {words}");
+            // And picking it sets the cell.
+            world.act_text(p, set, words);
+            assert_eq!(&world.ui_list(p, column)[1], cell, "{set} {words}");
+            assert_eq!(&world.ui_text(p, value), words);
+        }
+        world.act_text(p, set, "nothing it offers");
+        assert_eq!(world.ui_list(p, column)[1], cycled.last().unwrap().0);
+    }
+}
+
+#[test]
+fn the_weapon_and_off_hand_menus_offer_the_items_page() {
+    let (mut world, mut plugin) = listed("Armed");
+    let p = &mut plugin;
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    assert_eq!(
+        world.ui_list(p, "MonsterRuleEquipmentNames"),
+        ["Automatic"],
+        "an empty Items page"
+    );
+    world.own_items(vec![
+        item(10, "Fire Sword", 1),
+        item(11, "Fire Sword", 1),
+        item(12, "Ice Axe", 1),
+    ]);
+    for id in [10, 11, 12] {
+        world.select_object(id);
+        world.act(p, "AddSelectedItem");
+    }
+    let offered = world.ui_list(p, "MonsterRuleEquipmentNames");
+    assert_eq!(
+        offered,
+        ["Automatic", "Fire Sword", "Fire Sword (2)", "Ice Axe"],
+        "two items of one name can be told apart"
+    );
+    assert_eq!(world.ui_text(p, "MonsterRuleWeapon"), "Automatic");
+    world.act_text(p, "SetMonsterRuleWeapon", "Ice Axe");
+    world.act_text(p, "SetMonsterRuleOffhand", "Fire Sword (2)");
+    assert_eq!(world.ui_text(p, "MonsterRuleWeapon"), "Ice Axe");
+    assert_eq!(world.ui_text(p, "MonsterRuleOffhand"), "Fire Sword (2)");
+    assert_eq!(world.ui_list(p, "MonsterWeaponColumn")[1], "Ice Axe");
+    assert_eq!(world.ui_list(p, "MonsterOffhandColumn")[1], "Fire Sword");
+    world.act_text(p, "SetMonsterRuleWeapon", "Automatic");
+    assert_eq!(world.ui_list(p, "MonsterWeaponColumn")[1], "<AUTO>");
+}
+
+#[test]
+fn a_rule_never_used_is_red_and_names_the_rule_that_hides_it() {
+    let (mut world, mut plugin) = opened("Hidden");
+    let p = &mut plugin;
+    near(&mut world, p, &[("Olthoi Ripper", 1, "Olthoi", 9.0)]);
+    for spec in [
+        "species==Tusker && range<5",
+        "species==olthoi",
+        "Olthoi Slasher",
+        "Snow Tusker",
+    ] {
+        add_as_typed(&mut world, p, spec);
+    }
+    assert_eq!(
+        world.ui_list(p, "MonsterRulesMarks"),
+        ["", "", "!", "", ""],
+        "a rule that reads the range is never blamed"
+    );
+    let colors = world.ui_uints(p, "MonsterRulesNameColors");
+    assert_ne!(colors[2], colors[0]);
+    assert_eq!(colors[3], colors[0]);
+    world.act_int(p, "SelectMonsterRulesRow", 2);
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleNote"),
+        "Never used: every olthoi, above it, always matches first."
+    );
+    // Moved above it, it is used.
+    right_click(&mut world, p, 2, MOVE_UP);
+    assert_eq!(world.ui_list(p, "MonsterRulesMarks"), ["", "", "", "", ""]);
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleNote"),
+        "Olthoi \u{B7} 2,000 health"
+    );
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleNote"),
+        "Used when species==Tusker && range<5"
+    );
+}
+
+// Regexes are dear to compile, so one is compiled at each push: the mark
+// follows within some pushes.
+#[test]
+fn a_rule_hidden_by_the_last_of_many_patterns_is_marked_after_some_pushes() {
+    let (mut world, mut plugin) = opened("Patterns");
+    let p = &mut plugin;
+    for pattern in [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "^snow",
+    ] {
+        let spec = format!("name#{pattern}.\\*tusker$");
+        world.act_text(p, "SetMonsterExpressionDraft", &spec);
+        world.act(p, "AddMonsterRule");
+    }
+    world.act_text(p, "SetMonsterExpressionDraft", "Snow Tusker");
+    world.act(p, "AddMonsterRule");
+    let marked =
+        |world: &mut World, p: &mut MossTank| world.ui_list(p, "MonsterRulesMarks")[12] == "!";
+    let reads = (1..20).find(|_| marked(&mut world, p));
+    assert_eq!(reads, Some(13), "twelve patterns, one a push");
+    assert!(marked(&mut world, p), "and stays");
+}
+
+#[test]
+fn a_name_the_database_lacks_is_marked_and_kept() {
+    let (mut world, mut plugin) = opened("Typo");
+    let p = &mut plugin;
+    add_as_typed(&mut world, p, "Snow Tuskr");
+    assert_eq!(world.ui_list(p, "MonsterRulesMarks"), ["?", ""]);
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleNote"),
+        "Not in the monster list: this rule may never match."
+    );
+    assert_eq!(specs(&mut world, p), ["DEFAULT", "Snow Tuskr"]);
+}
+
+#[test]
+fn the_names_take_the_colours_of_the_players_theme() {
+    let (mut world, mut plugin) = opened("Painter");
+    let p = &mut plugin;
+    let color = |r, g, b| Color { r, g, b, a: 255 };
+    let theme = |face: &Color, text: &Color, muted: &Color| ThemeInfo {
+        palette: Some(ThemePalette {
+            background: face.clone(),
+            field: face.clone(),
+            border: muted.clone(),
+            text: text.clone(),
+            muted: muted.clone(),
+            accent: text.clone(),
+            selected: face.clone(),
+        }),
+        ..ThemeInfo::default()
+    };
+    add_as_typed(&mut world, p, "Snow Tuskr");
+    let mut seen = Vec::new();
+    for (face, text, muted) in [
+        (color(237, 231, 220), color(42, 37, 32), color(101, 92, 80)),
+        (
+            color(23, 29, 27),
+            color(224, 232, 226),
+            color(154, 169, 158),
+        ),
+    ] {
+        world.set_reply::<calls::UiTheme>(&theme(&face, &text, &muted));
+        let colors = world.ui_uints(p, "MonsterRulesNameColors");
+        assert_eq!(
+            colors[1],
+            u32::from_be_bytes([255, text.r, text.g, text.b]),
+            "everything else, in the theme's text"
+        );
+        seen.push(colors[0]);
+    }
+    assert_ne!(seen[0], seen[1], "a mark dark enough for a light theme");
+}

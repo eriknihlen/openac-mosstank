@@ -324,6 +324,9 @@
     <button x="462" y="171" w="50" h="16" text="Add Sel" onclick="{AddSelectedMonster}"
             anchor="bottom"
             tooltip="Add the monster currently selected in the world." />
+    <button x="520" y="171" w="88" h="16" text="Open editor" onclick="{OpenMonsterRules}"
+            anchor="bottom"
+            tooltip="Open the Monster Rules window: the same rules in words, with a box that completes monster names." />
   </group>
 
   <group x="8" y="42" w="976" h="229" visible="{ItemsVisible}" anchor="left top right bottom">
