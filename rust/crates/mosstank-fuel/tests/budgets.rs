@@ -1682,6 +1682,7 @@ fn the_monster_rules_window_fits() {
         target.species_id = 1 + i32::try_from(index % 40).expect("a small number");
         target.species_name = format!("Species {}", index % 40);
     }
+    let selected = targets[40].object_id;
     session.world.automation().hostile_targets = targets;
 
     // What an edit costs on the Monsters page, the window closed.
@@ -1705,6 +1706,37 @@ fn the_monster_rules_window_fits() {
         let fuel = tick(&mut plugin, &mut session);
         cases.add("monster rules: tick (shown)", fuel);
     }
+    // A monster selected, by a rule that asks for every debuff: what the
+    // bot will do is worked out twice a second.
+    session.world.select_object(selected);
+    for _ in 0..60 {
+        let fuel = tick(&mut plugin, &mut session);
+        cases.add("monster rules: tick (a monster selected)", fuel);
+    }
+    for switch in [
+        "Imperil",
+        "Vulnerability",
+        "Yield",
+        "Fester",
+        "Broadside",
+        "GravityWell",
+        "Weakening",
+        "Festering",
+        "Corruption",
+        "Destructive",
+        "Corrosion",
+    ] {
+        let handler = format!("ToggleMonsterRule{switch}");
+        let action = ui_action(&session, &handler, ActionValue::None);
+        send(&mut plugin, &mut session, &action);
+    }
+    for _ in 0..120 {
+        let fuel = tick(&mut plugin, &mut session);
+        cases.add("monster rules: tick (a plan with debuffs)", fuel);
+    }
+    let plan = |row: u32| monster_rules_value(&session, &format!("MonsterPlanText{row}"));
+    println!("the plan: {} / {} / {}", plan(1), plan(2), plan(3));
+    assert!(plan(1).contains(", by "), "{}", plan(1));
     // One letter matches most of the list.
     let typed = &names[1400];
     for end in 1..=typed.len() {
@@ -1771,6 +1803,23 @@ fn the_monster_rules_window_fits() {
     let report = report(&cases);
     println!("{report}");
     assert_within_margin(&cases, &report);
+}
+
+/// What the Monster Rules window shows for a binding.
+fn monster_rules_value(session: &Session, name: &str) -> String {
+    let panel = session
+        .world
+        .fake
+        .ui
+        .panels()
+        .find(|panel| panel.descriptor.window_id == "monster-rules")
+        .expect("the window");
+    panel
+        .values
+        .iter()
+        .find(|(shown, _)| shown.as_str() == name)
+        .map(|(_, value)| format!("{value:?}"))
+        .unwrap_or_default()
 }
 
 /// One click or entry on the plugin's windows, measured as `case`.

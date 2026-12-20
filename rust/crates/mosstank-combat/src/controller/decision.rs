@@ -24,6 +24,7 @@ use mosstank_formats::gameinfo::VtankGameInfoDatabase;
 use mosstank_settings::model::CombatSettings;
 use mosstank_settings::monster::MonsterRuleActions;
 
+use super::equip::{attacks_with_spells, strikes_with};
 use super::magic::NO_USABLE_ATTACK_SPELL;
 use super::{AmmunitionCrafting, CombatController, Ctx};
 use crate::MacroLogChannel;
@@ -70,6 +71,9 @@ enum Remark {
 pub(super) struct PassMemory {
     elements: Vec<(MonsterRuleActions, u32, MonsterDamageType)>,
     pub(super) debuff_sources: HashMap<(DebuffIdentity, u32), Vec<CombatDebuffSource>>,
+    /// The sources of debuffs not asked about yet, before what the character
+    /// cannot cast is left out.
+    pub(super) collected_sources: HashMap<(DebuffIdentity, u32), Vec<CombatDebuffSource>>,
     /// The flights the fight tested; a decision only reads them.
     pub(super) clearance: Vec<((u32, ProjectilePathKind), ProjectilePathResult)>,
     pub(super) debuff_spells: HashMap<DebuffIdentity, Option<SpellInfo>>,
@@ -270,9 +274,11 @@ pub enum ForeseenAttack {
     NoWeapon,
     /// This one.
     With {
-        /// What it wields.
-        equipment: EquipmentPlan,
-        /// The element it strikes with.
+        /// The weapon, when it is a certain one.
+        weapon: Option<Box<EquipmentItem>>,
+        /// How it was come by.
+        choice: WeaponChoice,
+        /// The element the weapon strikes with or the spell is cast for.
         element: MonsterDamageType,
         /// The spell, when it is a wand's attack.
         spell: Option<ForeseenSpell>,
@@ -297,6 +303,7 @@ impl Decision<'_> {
         target: &CombatTarget,
     ) -> Foresight {
         let items = self.pass.inventory(cx.automation);
+        self.collect_debuff_sources(cx, actions, target, &items);
         let due = self.due_debuffs(cx, actions, target, &items, usize::MAX);
         let debuffs = due
             .iter()
@@ -321,20 +328,25 @@ impl Decision<'_> {
         if equipment.is_some_and(|plan| plan.nothing_can_fight) {
             return ForeseenAttack::NoWeapon;
         }
-        let equipment = equipment.unwrap_or(EquipmentPlan {
-            weapon: 0,
-            choice: WeaponChoice::AnyWand,
-            offhand: None,
-            nothing_can_fight: false,
+        let (weapon, choice) = equipment.map_or((0, WeaponChoice::AnyWand), |plan| {
+            (plan.weapon, plan.choice)
         });
-        let element = self.resolve_attack_element(cx, actions, target);
+        let wanted = self.resolve_attack_element(cx, actions, target);
         let owned = self.pass.equipment(cx.automation);
-        let held = owned.iter().find(|item| item.object_id == equipment.weapon);
-        let spell = held
-            .is_none_or(super::equip::attacks_with_spells)
-            .then(|| self.foresee_spell(cx, actions, element, f64::from(target.distance)));
+        let (element, spell) = match owned.iter().find(|item| item.object_id == weapon) {
+            Some(weapon) if !attacks_with_spells(weapon) => (strikes_with(weapon, wanted), None),
+            _ => {
+                let distance = f64::from(target.distance);
+                let spell = self.foresee_spell(cx, actions, wanted, distance);
+                (wanted, Some(spell))
+            }
+        };
         ForeseenAttack::With {
-            equipment,
+            weapon: owned
+                .into_iter()
+                .find(|item| item.object_id == weapon)
+                .map(Box::new),
+            choice,
             element,
             spell,
         }

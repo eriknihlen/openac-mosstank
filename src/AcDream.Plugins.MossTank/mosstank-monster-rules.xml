@@ -10,17 +10,18 @@
   box's transparent background, at the box's own text inset. Enter empties the
   box; a text that could not be added is still the draft and is put back with
   the next values. The buttons under the list act on the chosen rule. The
-  strip at the bottom is kept free for what the bot will do.
+  strip at the bottom says what the bot will do to the monster selected in the
+  world: a caption and a text a row, the rows filled from the top.
 
   Everything sits in one group shown while the client shows the window
   ({MonsterRulesShown}): its values are worked out and pushed only then. From
-  its authored size the window grows: the list downwards, the box and the
-  menus sideways.
+  its authored size the window grows: the list downwards, the box, the menus
+  and the strip sideways.
 -->
-<panel theme="plugin" x="253" y="405" w="740" h="480" title="MossTank Monster Rules"
+<panel theme="plugin" x="253" y="405" w="740" h="560" title="MossTank Monster Rules"
        visible="{WindowAvailable}" titlebar="true"
-       resizable="true" minw="740" minh="480" resize="both">
-  <group x="0" y="0" w="740" h="480" visible="{MonsterRulesShown}" anchor="left top right bottom">
+       resizable="true" minw="740" minh="560" resize="both">
+  <group x="0" y="0" w="740" h="560" visible="{MonsterRulesShown}" anchor="left top right bottom">
     <!-- The box: its face, the grey text, then the field in its edge. -->
     <group x="10" y="10" w="328" h="22" anchor="left top right">
       <group layout="row" x="1" y="1" w="326" h="20" padding="0 4" background="theme:field|#FF0C0906" anchor="left top right">
@@ -166,6 +167,35 @@
               tooltip="Cast Corrosion." />
     </group>
 
-    <!-- y 440 to 480: kept free. -->
+    <!-- What the bot will do to the monster selected in the world. -->
+    <group x="10" y="440" w="720" h="112" anchor="left right bottom">
+      <group layout="row" x="0" y="0" w="720" h="18" gap="8" align="center" anchor="left top right">
+        <label text="What the bot will do" color="theme:accent|#FFE6C25A" />
+        <separator grow="1" h="1" />
+      </group>
+      <group layout="row" x="0" y="22" w="720" h="18" anchor="left top right">
+        <label grow="1" text="{MonsterPlanHint}" color="theme:muted|#FFC7B98F" />
+      </group>
+      <group layout="row" x="0" y="22" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption1}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText1}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText1}" />
+      </group>
+      <group layout="row" x="0" y="40" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption2}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText2}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText2}" />
+      </group>
+      <group layout="row" x="0" y="58" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption3}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText3}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText3}" />
+      </group>
+      <group layout="row" x="0" y="76" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption4}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText4}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText4}" />
+      </group>
+      <group layout="row" x="0" y="94" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption5}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText5}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText5}" />
+      </group>
+    </group>
   </group>
 </panel>

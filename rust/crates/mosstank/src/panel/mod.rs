@@ -245,7 +245,7 @@ pub const PUSH_INTERVAL_SECONDS: f64 = 0.1;
 /// the costly grids and pickers among them
 /// (register UI-1). A test holds each to the markup: every use of the
 /// value sits inside the part.
-pub const SHOWN_ONLY_WITH: [(&str, &str); 134] = [
+pub const SHOWN_ONLY_WITH: [(&str, &str); 145] = [
     ("MacroProfileNames", "ProfilesVisible"),
     ("RouteProfileNames", "ProfilesVisible"),
     ("SelectedRouteProfile", "ProfilesVisible"),
@@ -380,6 +380,17 @@ pub const SHOWN_ONLY_WITH: [(&str, &str); 134] = [
     ("MonsterRuleCorruption", "MonsterRulesShown"),
     ("MonsterRuleDestructive", "MonsterRulesShown"),
     ("MonsterRuleCorrosion", "MonsterRulesShown"),
+    ("MonsterPlanHint", "MonsterRulesShown"),
+    ("MonsterPlanCaption1", "MonsterRulesShown"),
+    ("MonsterPlanText1", "MonsterRulesShown"),
+    ("MonsterPlanCaption2", "MonsterRulesShown"),
+    ("MonsterPlanText2", "MonsterRulesShown"),
+    ("MonsterPlanCaption3", "MonsterRulesShown"),
+    ("MonsterPlanText3", "MonsterRulesShown"),
+    ("MonsterPlanCaption4", "MonsterRulesShown"),
+    ("MonsterPlanText4", "MonsterRulesShown"),
+    ("MonsterPlanCaption5", "MonsterRulesShown"),
+    ("MonsterPlanText5", "MonsterRulesShown"),
 ];
 
 /// The value a binding of `kind` has before anything is worked out for it:

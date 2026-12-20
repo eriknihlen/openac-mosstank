@@ -194,14 +194,15 @@ fn the_debuffs_and_the_spell_foreseen_are_the_ones_cast_in_that_order() {
         .collect();
     assert_eq!(expected.len(), 2);
     let ForeseenAttack::With {
-        equipment,
+        weapon,
         element,
         spell,
+        ..
     } = seen.attack
     else {
         panic!("{seen:?}");
     };
-    assert_eq!(equipment.weapon, 0);
+    assert_eq!(weapon, None);
     assert_eq!(element, MonsterDamageType::Fire);
     assert_eq!(
         spell,
@@ -236,16 +237,15 @@ fn a_debuff_that_landed_is_not_foreseen_again() {
 fn the_weapon_foreseen_comes_with_why_and_is_the_one_wielded() {
     let mut fight = two_swords();
     let ForeseenAttack::With {
-        equipment, spell, ..
+        weapon,
+        choice: WeaponChoice::Automatic(why),
+        spell: None,
+        ..
     } = foreseen(&mut fight).attack
     else {
-        panic!("an attack");
+        panic!("a sword that casts nothing");
     };
-    assert_eq!(spell, None, "a sword casts nothing");
-    let WeaponChoice::Automatic(why) = equipment.choice else {
-        panic!("{equipment:?}");
-    };
-    assert_eq!((equipment.weapon, why.object_id), (1, 1));
+    assert_eq!((weapon.unwrap().object_id, why.object_id), (1, 1));
     assert_eq!(why.step, Step::Element);
     assert_eq!(why.element, MonsterDamageType::Fire);
     assert_eq!(
@@ -263,21 +263,29 @@ fn the_weapon_foreseen_comes_with_why_and_is_the_one_wielded() {
     assert_eq!(fight.surface.last_equip_object_id, 1);
 }
 
+/// With its own element, whatever the rule asks for.
 #[test]
 fn a_weapon_named_on_the_rule_is_foreseen_as_named() {
     let mut fight = two_swords();
+    fight.surface.equipment_items[1].damage_type = 0x08;
     let named = MonsterRuleActions {
         weapon_object_id: 2,
         weapon_name: "Weak Sword".to_owned(),
         ..fight.settings.rules[0].actions().clone()
     };
     fight.settings.rules[0] = rule_with("DEFAULT", named);
-    let ForeseenAttack::With { equipment, .. } = foreseen(&mut fight).attack else {
+    let ForeseenAttack::With {
+        weapon,
+        choice,
+        element,
+        ..
+    } = foreseen(&mut fight).attack
+    else {
         panic!("an attack");
     };
     assert_eq!(
-        (equipment.weapon, equipment.choice),
-        (2, WeaponChoice::Named)
+        (weapon.unwrap().object_id, choice, element),
+        (2, WeaponChoice::Named, MonsterDamageType::Cold)
     );
 }
 

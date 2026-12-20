@@ -2,7 +2,7 @@
 //! spell, a profiled wand's spell, a profiled weapon's proc, or a grenade
 //! the game database lists; ordered by the profile's debuff selection.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::controller::is_profiled;
 use ac_plugin_abi::character::Skill;
@@ -110,6 +110,22 @@ pub fn sources(
     let mut required = HashSet::new();
     required.insert(identity);
     collect(&required, input, None, log)
+}
+
+/// Every source for each of these debuffs, as [`sources`] has them one at
+/// a time, from one walk over the spells and the pack.
+pub fn sources_of_each(
+    identities: &HashSet<DebuffIdentity>,
+    input: &mut DebuffPlanInput<'_>,
+) -> HashMap<DebuffIdentity, Vec<CombatDebuffSource>> {
+    let mut each: HashMap<DebuffIdentity, Vec<CombatDebuffSource>> = identities
+        .iter()
+        .map(|&identity| (identity, Vec::new()))
+        .collect();
+    for source in collect(identities, input, None, None) {
+        each.entry(source.identity).or_default().push(source);
+    }
+    each
 }
 
 fn collect(

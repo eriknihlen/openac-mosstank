@@ -20,6 +20,7 @@ use mosstank_settings::monster::{
     PatternCache,
 };
 
+use super::monster_plan::PlanState;
 use super::monsters::{
     MONSTER_DAMAGE_CYCLE, MONSTER_EXTRA_VULNERABILITY_CYCLE, MONSTER_PET_DAMAGE_CYCLE,
     equipment_choice, escape_monster_literal, listed_rule, set_equipment,
@@ -35,7 +36,7 @@ pub(crate) const WINDOW: &str = "monster-rules";
 const NEARBY_SECONDS: f64 = 0.5;
 
 /// What the window calls the DEFAULT rule.
-const EVERYTHING_ELSE: &str = "Everything else";
+pub(super) const EVERYTHING_ELSE: &str = "Everything else";
 /// What it calls an automatic weapon, off hand or element.
 const AUTOMATIC: &str = "Automatic";
 
@@ -162,6 +163,8 @@ pub(crate) struct MonsterRulesState {
     /// This push may compile one.
     may_compile: bool,
     equipment: Option<Equipment>,
+    /// What the bot will do to the monster selected in the world.
+    pub(crate) plan: PlanState,
 }
 
 impl Default for MonsterRulesState {
@@ -181,6 +184,7 @@ impl Default for MonsterRulesState {
             patterns: Rc::default(),
             may_compile: false,
             equipment: None,
+            plan: PlanState::default(),
         }
     }
 }
@@ -241,6 +245,7 @@ impl MonsterRulesState {
     pub(crate) fn profile_changed(&mut self) {
         self.selected = 0;
         self.removed = None;
+        self.plan.forget();
     }
 
     /// Another game database: what was looked up in the old one is void.
@@ -253,6 +258,7 @@ impl MonsterRulesState {
     /// The character left the world.
     pub(crate) fn session_ended(&mut self) {
         self.removed = None;
+        self.plan.forget();
         self.set_nearby(Vec::new());
     }
 
@@ -280,6 +286,16 @@ impl MonsterRulesState {
         }
     }
 
+    /// Chooses the rule at this place.
+    pub(super) fn choose(&mut self, at: usize) {
+        self.selected = at;
+    }
+
+    /// The rules' regexes compiled so far.
+    pub(super) fn patterns(&self) -> Rc<PatternCache> {
+        Rc::clone(&self.patterns)
+    }
+
     /// Says what an action did.
     fn say(&mut self, notice: String) {
         self.notice = notice;
@@ -296,7 +312,7 @@ fn display_order(rules: &[MonsterRule]) -> Vec<usize> {
 }
 
 /// A rule as the window calls it.
-fn rule_name(rule: &MonsterRule) -> String {
+pub(super) fn rule_name(rule: &MonsterRule) -> String {
     if rule.is_default() {
         return EVERYTHING_ELSE.to_owned();
     }
@@ -309,7 +325,7 @@ fn rule_name(rule: &MonsterRule) -> String {
 }
 
 /// An element in words.
-fn damage_words(value: MonsterDamageType) -> String {
+pub(super) fn damage_words(value: MonsterDamageType) -> String {
     match value {
         MonsterDamageType::Auto => AUTOMATIC.to_owned(),
         MonsterDamageType::Electric => "Lightning".to_owned(),

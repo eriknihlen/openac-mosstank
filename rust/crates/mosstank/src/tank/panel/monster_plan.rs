@@ -1,0 +1,429 @@
+//! What the bot will do, at the bottom of the Monster Rules window: the rule
+//! the monster selected in the world gets, then the debuffs and the attack,
+//! in plain words. The answer is the fight's own
+//! (`CombatController::foresee`); nothing here decides anything, and asking
+//! changes nothing in the fight.
+
+use ac_plugin_abi::combat::CombatTarget;
+use ac_plugin_abi::items::EquipmentItem;
+use ac_plugin_abi::ui::UiValue;
+use ac_plugin_abi::world::{SelectionChange, selection_source};
+use mosstank_combat::controller::{ForeseenAttack, ForeseenSpell, Foresight, Look, WeaponChoice};
+use mosstank_combat::debuff::{self, DebuffIdentity};
+use mosstank_combat::item_debuff::CombatDebuffSource;
+use mosstank_data::damage::MonsterDamageType;
+use mosstank_data::weapon::element as weapon_element;
+use mosstank_data::weapon::ladder::{self, Bonus, Step};
+use mosstank_data::weapon::strength::Kind;
+use mosstank_dotnet::text::{casing, ordinal};
+use mosstank_settings::monster::{MonsterActionFlags, MonsterRule, MonsterRuleActions};
+use openac_plugin_compat::number::format_f64;
+
+use super::monster_rules::{EVERYTHING_ELSE, WINDOW, damage_words, rule_name};
+use super::t;
+use crate::tank::TankCx;
+use crate::tank::rules::CraftingHook;
+
+/// How often the fight is asked while the window is shown, seconds.
+const ASK_SECONDS: f64 = 0.5;
+
+const HINT: &str = "Select a monster to see what the bot will do.";
+
+/// The rows the window has, and the most one text takes of them.
+const ROWS: usize = 5;
+const ROWS_A_TEXT: usize = 2;
+/// The characters that fit in a row at the window's smallest, in any
+/// theme's font.
+const ROW_CHARACTERS: usize = 92;
+
+/// A caption, empty on a row that goes on with the text above, and a text.
+type Row = (&'static str, String);
+
+/// What the window keeps of it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct PlanState {
+    due: f64,
+    rows: Vec<Row>,
+    /// The monster whose rule was chosen last.
+    followed: u32,
+    /// What something other than the player selected last, 0 for nothing.
+    not_the_players: u32,
+}
+
+impl PlanState {
+    /// The rules are others, or the monsters are: the next monster selected
+    /// chooses its rule.
+    pub(super) fn forget(&mut self) {
+        self.rows.clear();
+        self.followed = 0;
+    }
+
+    /// The client says who selected what. The fight selects the monsters it
+    /// attacks, and those do not take the rule the player is looking at
+    /// away.
+    pub(crate) fn selection_changed(&mut self, change: &SelectionChange) {
+        let by_player = matches!(
+            change.source,
+            selection_source::MOUSE | selection_source::KEYBOARD
+        );
+        self.not_the_players = if by_player {
+            0
+        } else {
+            change.selected.unwrap_or(0)
+        };
+    }
+}
+
+/// `MonsterPlanHint`, `MonsterPlanCaption<row>` and `MonsterPlanText<row>`.
+pub(super) fn value(cx: &TankCx<'_>, name: &str) -> Option<UiValue> {
+    let rows = &cx.core.panel.monster_rules.plan.rows;
+    let name = name.strip_prefix("MonsterPlan")?;
+    if name == "Hint" {
+        return t(if rows.is_empty() { HINT } else { "" });
+    }
+    let row = |number: &str| rows.get(number.parse::<usize>().ok()?.checked_sub(1)?);
+    if let Some(number) = name.strip_prefix("Caption") {
+        return t(row(number).map_or("", |(caption, _)| caption));
+    }
+    let number = name.strip_prefix("Text")?;
+    t(row(number).map_or_else(String::new, |(_, text)| text.clone()))
+}
+
+impl TankCx<'_> {
+    /// Asks the fight about the monster selected in the world, while the
+    /// window is shown and twice a second at most. A monster the player
+    /// newly selected has its rule chosen, once.
+    pub(crate) fn ask_what_the_bot_will_do(&mut self, elapsed_seconds: f64) {
+        let plan = &mut self.core.panel.monster_rules.plan;
+        plan.due -= elapsed_seconds.max(0.0);
+        if plan.due > 0.0 {
+            return;
+        }
+        plan.due = ASK_SECONDS;
+        if !self.client.mag().ui_view_visible(WINDOW) {
+            return;
+        }
+        let Some(target) = self.monster_selected_in_world() else {
+            self.core.panel.monster_rules.plan.rows.clear();
+            return;
+        };
+        self.core
+            .settings
+            .combat
+            .monster_facts
+            .learn(target.species_id, Some(&target.species_name));
+        // A regex is dear to compile: one a tick, until the answer is known.
+        let patterns = self.core.panel.monster_rules.patterns();
+        patterns.allow(1);
+        let resolved = (self.core.settings.combat).resolve_rule_with(&target, &patterns);
+        let plan = &mut self.core.panel.monster_rules.plan;
+        if patterns.ran_out() {
+            plan.due = 0.0;
+            return;
+        }
+        if target.object_id != plan.followed && target.object_id != plan.not_the_players {
+            plan.followed = target.object_id;
+            if let Some(at) = resolved.index {
+                self.core.panel.monster_rules.choose(at);
+            }
+        }
+        let mut rows = vec![("Monster", rule_words(&target, &resolved.rule))];
+        if resolved.priority() < 0 {
+            let text = format!(
+                "None: priority {} leaves these monsters alone",
+                resolved.priority()
+            );
+            rows.push(("Attack", text));
+        } else {
+            let Some(foresight) = self.foresee(resolved.actions(), &target) else {
+                // The spells are still being sorted.
+                return;
+            };
+            rows.push((
+                "Debuffs",
+                self.debuffs_in_words(&foresight, resolved.actions()),
+            ));
+            rows.push(("Attack", self.attack_in_words(&foresight.attack, &target)));
+        }
+        self.core.panel.monster_rules.plan.rows = rows
+            .into_iter()
+            .flat_map(|(caption, text)| {
+                let captions = std::iter::once(caption).chain(std::iter::repeat(""));
+                captions.zip(wrapped(&text))
+            })
+            .take(ROWS)
+            .collect();
+    }
+
+    fn monster_selected_in_world(&mut self) -> Option<CombatTarget> {
+        let selected = self.client.rules().selected_object().unwrap_or(0);
+        if selected == 0 {
+            return None;
+        }
+        self.client
+            .rules()
+            .hostile_targets(f32::MAX)
+            .into_iter()
+            .find(|target| target.object_id == selected)
+            .filter(|target| !target.is_dead && !casing::is_white_space_only(&target.name))
+    }
+
+    /// The fight's own answer.
+    fn foresee(
+        &mut self,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> Option<Foresight> {
+        let core = &mut *self.core;
+        core.combat.foresee(
+            &mut Look {
+                automation: self.client.rules(),
+                settings: &core.settings.combat,
+                crafting: Some(&CraftingHook {
+                    crafting: &mut core.crafting,
+                    inventory: &core.settings.inventory,
+                    vitals: &core.settings.vitals,
+                }),
+            },
+            actions,
+            target,
+        )
+    }
+
+    fn debuffs_in_words(&mut self, foresight: &Foresight, actions: &MonsterRuleActions) -> String {
+        if foresight.debuffs.is_empty() {
+            let asks = !debuff::required(actions).is_empty();
+            return if asks {
+                "None to cast now: it has them already, or no usable spell does it"
+            } else {
+                "None"
+            }
+            .to_owned();
+        }
+        let names: Vec<String> = foresight
+            .debuffs
+            .iter()
+            .map(|source| self.debuff_in_words(source))
+            .collect();
+        let mut text = names.join(", ");
+        if let Some(first) = text.get_mut(..1) {
+            first.make_ascii_uppercase();
+        }
+        text
+    }
+
+    fn debuff_in_words(&mut self, source: &CombatDebuffSource) -> String {
+        let name = debuff_words(source.identity);
+        if source.uses_item() {
+            let item = self.item_display_name(source.item_object_id, "");
+            format!("{name} with {item}")
+        } else {
+            name
+        }
+    }
+
+    fn attack_in_words(&mut self, attack: &ForeseenAttack, target: &CombatTarget) -> String {
+        let (weapon, choice, element, spell) = match attack {
+            ForeseenAttack::None => {
+                return "None: Attack, Streak and Ring are off in this rule".to_owned();
+            }
+            ForeseenAttack::NoWeapon => {
+                return "None: nothing on the Items page can be used against it".to_owned();
+            }
+            ForeseenAttack::With {
+                weapon,
+                choice,
+                element,
+                spell,
+            } => (weapon.as_deref(), choice, *element, spell),
+        };
+        let held = weapon.map(|item| self.item_display_name(item.object_id, &item.name));
+        let first = match (spell, held) {
+            (Some(ForeseenSpell::Unusable(reason)), _) => return reason.clone(),
+            (None, held) => held.unwrap_or_default(),
+            (Some(ForeseenSpell::Cast(spell)), Some(wand)) => format!("{spell} with {wand}"),
+            (Some(ForeseenSpell::Cast(spell)), None) => {
+                format!("{spell} with the wand in hand, or the first on the Items page")
+            }
+            (Some(ForeseenSpell::SettledInTheFight), Some(wand)) => {
+                format!("{wand}, the spell picked during the fight")
+            }
+            (Some(ForeseenSpell::SettledInTheFight), None) => {
+                "A spell picked during the fight".to_owned()
+            }
+        };
+        let mut parts = vec![first];
+        let why = match choice {
+            WeaponChoice::Automatic(why) => Some(why).filter(|why| why.object_id != 0),
+            WeaponChoice::AnyWand | WeaponChoice::Named => None,
+        };
+        let (Some(item), Some(why)) = (weapon, why) else {
+            parts.push(element_words(element));
+            if *choice == WeaponChoice::Named {
+                parts.push("named by the rule".to_owned());
+            }
+            return parts.join(", ");
+        };
+        parts.extend(reasons(
+            item,
+            why.step,
+            element,
+            &self.species_words(target),
+        ));
+        let Some((strength, kind)) = why.strength.zip(Kind::of(item)) else {
+            return parts.join(", ");
+        };
+        parts.push(strength_words(kind, strength, true));
+        let mut text = parts.join(", ");
+        if let Some(beaten) = why.beat {
+            let name = self.item_display_name(beaten.object_id, "");
+            let strength = strength_words(kind, beaten.strength, false);
+            text.push_str(&format!("; next best {name}, {strength}"));
+        }
+        text
+    }
+
+    fn species_words(&self, target: &CombatTarget) -> String {
+        if target.species_name.is_empty() {
+            self.core
+                .settings
+                .combat
+                .monster_facts
+                .species(&target.name)
+        } else {
+            target.species_name.clone()
+        }
+    }
+}
+
+/// The monster and the rule it gets.
+fn rule_words(target: &CombatTarget, rule: &MonsterRule) -> String {
+    let name = target.name.trim();
+    let rule = rule_name(rule);
+    if rule == EVERYTHING_ELSE {
+        format!("{name}, by the rule for everything else")
+    } else if ordinal::equals_ignore_case(rule.trim(), name) {
+        format!("{name}, by its own rule")
+    } else {
+        format!("{name}, by the rule {rule}")
+    }
+}
+
+fn debuff_words(identity: DebuffIdentity) -> String {
+    if identity.flag == MonsterActionFlags::VULNERABILITY {
+        format!("{} vulnerability", element_words(identity.damage_type))
+    } else {
+        debuff::label(identity)
+    }
+}
+
+fn element_words(element: MonsterDamageType) -> String {
+    match element {
+        MonsterDamageType::Random => "a new element each time".to_owned(),
+        other => damage_words(other).to_lowercase(),
+    }
+}
+
+/// What spoke for the weapon in the step that chose it.
+fn reasons(
+    item: &EquipmentItem,
+    step: Step,
+    element: MonsterDamageType,
+    species: &str,
+) -> Vec<String> {
+    let element_word = element_words(element);
+    let bonuses = || ladder::bonuses_of(item).map(|bonus| bonus_words(bonus).to_owned());
+    match step {
+        Step::Nothing | Step::Element => vec![element_word],
+        Step::Slayer if species.is_empty() => vec![element_word, "slayer of its kind".to_owned()],
+        Step::Slayer => vec![element_word, format!("{species} slayer")],
+        Step::Imbue => {
+            let rends = weapon_element::resolve(item.imbued_effect, 0, 0) == element;
+            let how = if rends { "rending" } else { "cleaving" };
+            vec![format!("{element_word} {how}")]
+        }
+        Step::Rating | Step::CasterFallback => {
+            std::iter::once(element_word).chain(bonuses()).collect()
+        }
+        Step::AnyLauncher | Step::LastResort => {
+            vec![element_word, "nothing listed suits it better".to_owned()]
+        }
+    }
+}
+
+fn bonus_words(bonus: Bonus) -> &'static str {
+    match bonus {
+        Bonus::ArmorRending => "armor rending",
+        Bonus::CriticalStrike => "critical strike",
+        Bonus::CripplingBlow => "crippling blow",
+        Bonus::ArmorCleaving => "armor cleaving",
+        Bonus::CrushingBlow => "crushing blow",
+        Bonus::BitingStrike => "biting strike",
+    }
+}
+
+/// A weapon's strength, with what it counts when asked.
+fn strength_words(kind: Kind, value: f64, in_full: bool) -> String {
+    let number = |value: f64| format_f64(value, "0.#").unwrap_or_default();
+    let (number, counts) = match kind {
+        Kind::Melee { .. } | Kind::Thrown => (number(value), " per hit"),
+        Kind::Launcher => (number(value), " missile damage"),
+        Kind::Caster => (format!("+{}%", number((value - 1.0) * 100.0)), " damage"),
+    };
+    if in_full { number + counts } else { number }
+}
+
+/// A text in rows, broken where it pauses when it can be; the last row takes
+/// what is left, to be read whole in its tooltip.
+fn wrapped(text: &str) -> Vec<String> {
+    let mut rows = Vec::new();
+    let mut rest = text;
+    while rows.len() + 1 < ROWS_A_TEXT {
+        let Some((end, _)) = rest.char_indices().nth(ROW_CHARACTERS) else {
+            break;
+        };
+        // The space after a pause may be the one that no longer fits.
+        let head = rest.get(..=end).unwrap_or(rest);
+        let Some(at) = ["; ", ", ", " "]
+            .iter()
+            .find_map(|pause| head.rfind(pause).map(|at| at + pause.len()))
+        else {
+            break;
+        };
+        let (row, after) = rest.split_at(at);
+        rows.push(row.trim_end().to_owned());
+        rest = after;
+    }
+    rows.push(rest.to_owned());
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_text_goes_on_in_a_second_row_after_a_pause() {
+        let name = "Royal Runed Fire Isparian Two Handed Spear";
+        let text = format!("{name}, fire, 52 per hit; next best {name}, 47");
+        assert_eq!(
+            wrapped(&text),
+            [
+                format!("{name}, fire, 52 per hit;"),
+                format!("next best {name}, 47")
+            ]
+        );
+        assert_eq!(wrapped("None"), ["None"]);
+        let fits = "x".repeat(ROW_CHARACTERS);
+        assert_eq!(wrapped(&fits), [fits.as_str()]);
+        // A list breaks after a comma, and no name is cut.
+        let list = ["Corruption"; 12].join(", ");
+        let rows = wrapped(&list);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].ends_with("Corruption,") && rows[0].len() <= ROW_CHARACTERS);
+        assert_eq!(rows.join(" "), list);
+        // What no pause and no space breaks stays whole.
+        let endless = "x".repeat(200);
+        assert_eq!(wrapped(&endless), [endless.as_str()]);
+    }
+}

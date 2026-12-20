@@ -346,9 +346,18 @@ impl MonsterRule {
     /// # Errors
     /// The spec failed to evaluate (no match): the message.
     pub fn matches(&self, context: &MonsterExpressionContext<'_>) -> Result<bool, String> {
-        match &self.compiled {
-            None => Ok(self.is_default() && !self.is_ignored_spec),
-            Some(compiled) => compiled.is_match(context),
+        self.matches_keeping(context, None)
+    }
+
+    fn matches_keeping(
+        &self,
+        context: &MonsterExpressionContext<'_>,
+        patterns: Option<&PatternCache>,
+    ) -> Result<bool, String> {
+        match (&self.compiled, patterns) {
+            (None, _) => Ok(self.is_default() && !self.is_ignored_spec),
+            (Some(compiled), None) => compiled.is_match(context),
+            (Some(compiled), Some(patterns)) => compiled.is_match_with(context, patterns),
         }
     }
 }
@@ -392,6 +401,17 @@ pub fn resolve(
     rules: &[MonsterRule],
     context: &MonsterExpressionContext<'_>,
 ) -> ResolvedMonsterRule {
+    resolve_keeping(rules, context, None)
+}
+
+/// [`resolve`], the rules' regexes kept in `patterns` when there are any to
+/// keep them in.
+#[must_use]
+pub fn resolve_keeping(
+    rules: &[MonsterRule],
+    context: &MonsterExpressionContext<'_>,
+    patterns: Option<&PatternCache>,
+) -> ResolvedMonsterRule {
     let mut fallback: Option<usize> = None;
     let mut first_error: Option<String> = None;
     for (index, rule) in rules.iter().enumerate() {
@@ -399,7 +419,7 @@ pub fn resolve(
             fallback.get_or_insert(index);
             continue;
         }
-        match rule.matches(context) {
+        match rule.matches_keeping(context, patterns) {
             Ok(true) => {
                 return ResolvedMonsterRule {
                     rule: rule.clone(),

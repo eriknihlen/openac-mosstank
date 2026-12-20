@@ -211,13 +211,24 @@ fn weapon_element_of(weapon: u32, owned: &[EquipmentItem]) -> MonsterDamageType 
     owned
         .iter()
         .find(|item| item.object_id == weapon)
-        .map_or(MonsterDamageType::None, |item| {
-            weapon_element::resolve(
-                item.imbued_effect,
-                item.resistance_cleaving,
-                item.damage_type,
-            )
-        })
+        .map_or(MonsterDamageType::None, own_element)
+}
+
+fn own_element(weapon: &EquipmentItem) -> MonsterDamageType {
+    weapon_element::resolve(
+        weapon.imbued_effect,
+        weapon.resistance_cleaving,
+        weapon.damage_type,
+    )
+}
+
+/// The element a weapon that swings or shoots strikes with: its own, or the
+/// wanted one for a launcher that shoots what it is fed.
+pub(super) fn strikes_with(weapon: &EquipmentItem, wanted: MonsterDamageType) -> MonsterDamageType {
+    match own_element(weapon) {
+        MonsterDamageType::None => wanted,
+        own => own,
+    }
 }
 
 /// The gate's ammunition question, answered by the fight.

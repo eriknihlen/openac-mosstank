@@ -16,7 +16,7 @@ use mosstank_formats::utl::{LootRule, VtankSalvageCombineSettings};
 pub use mosstank_formats::route::NavigationSettings;
 
 use crate::monster::{
-    self, MonsterExpressionContext, MonsterFactTable, MonsterRule, MonsterValue,
+    self, MonsterExpressionContext, MonsterFactTable, MonsterRule, MonsterValue, PatternCache,
     ResolvedMonsterRule,
 };
 use crate::options;
@@ -334,6 +334,25 @@ impl CombatSettings {
     /// from the fact table, not the live object.
     #[must_use]
     pub fn resolve_rule(&self, target: &CombatTarget) -> ResolvedMonsterRule {
+        self.resolve_rule_keeping(target, None)
+    }
+
+    /// [`Self::resolve_rule`], the regexes of the rules kept in
+    /// `patterns`. The answer counts only when those did not run out.
+    #[must_use]
+    pub fn resolve_rule_with(
+        &self,
+        target: &CombatTarget,
+        patterns: &PatternCache,
+    ) -> ResolvedMonsterRule {
+        self.resolve_rule_keeping(target, Some(patterns))
+    }
+
+    fn resolve_rule_keeping(
+        &self,
+        target: &CombatTarget,
+        patterns: Option<&PatternCache>,
+    ) -> ResolvedMonsterRule {
         let species = self.monster_facts.species(&target.name);
         let setting = |name: &str| self.dynamic_settings.get(name).cloned();
         let context = MonsterExpressionContext {
@@ -346,7 +365,7 @@ impl CombatSettings {
             meta_state: &self.meta_state,
             setting: Some(&setting),
         };
-        monster::resolve(&self.rules, &context)
+        monster::resolve_keeping(&self.rules, &context, patterns)
     }
 }
 

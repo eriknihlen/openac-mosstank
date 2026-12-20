@@ -166,41 +166,60 @@ pub mod ladder {
     /// The damage bit that makes a wand a void caster.
     const NETHER_DAMAGE: i32 = 0x0400;
 
-    const ARMOR_REND_SCORE: i32 = 4000;
-    const CRITICAL_STRIKE_SCORE: i32 = 2000;
-    const CRIPPLING_BLOW_SCORE: i32 = 1000;
-    const ARMOR_CLEAVING_SCORE: i32 = 400;
-    const CRUSHING_BLOW_SCORE: i32 = 200;
-    const BITING_STRIKE_SCORE: i32 = 100;
-
     const ARMOR_REND_BIT: i32 = 0x0004;
     const CRITICAL_STRIKE_BIT: i32 = 0x0001;
     const CRIPPLING_BLOW_BIT: i32 = 0x0002;
 
-    /// What a weapon's imbue and quest bonuses add up to; zero brings
-    /// nothing beyond its element.
+    /// Something a weapon brings beyond its element.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Bonus {
+        /// Armor Rending.
+        ArmorRending,
+        /// Critical Strike.
+        CriticalStrike,
+        /// Crippling Blow.
+        CripplingBlow,
+        /// Armor Cleaving, of a quest weapon.
+        ArmorCleaving,
+        /// Crushing Blow, of a quest weapon.
+        CrushingBlow,
+        /// Biting Strike, of a quest weapon.
+        BitingStrike,
+    }
+
+    impl Bonus {
+        fn score(self) -> i32 {
+            match self {
+                Self::ArmorRending => 4000,
+                Self::CriticalStrike => 2000,
+                Self::CripplingBlow => 1000,
+                Self::ArmorCleaving => 400,
+                Self::CrushingBlow => 200,
+                Self::BitingStrike => 100,
+            }
+        }
+    }
+
+    /// A weapon's bonuses from its imbue and its quest, the best first.
+    pub fn bonuses_of(item: &EquipmentItem) -> impl Iterator<Item = Bonus> + use<> {
+        let imbued = |bit: i32| item.imbued_effect & bit != 0;
+        [
+            (imbued(ARMOR_REND_BIT), Bonus::ArmorRending),
+            (imbued(CRITICAL_STRIKE_BIT), Bonus::CriticalStrike),
+            (imbued(CRIPPLING_BLOW_BIT), Bonus::CripplingBlow),
+            (item.armor_cleaving, Bonus::ArmorCleaving),
+            (item.crushing_blow, Bonus::CrushingBlow),
+            (item.biting_strike, Bonus::BitingStrike),
+        ]
+        .into_iter()
+        .filter_map(|(has, bonus)| has.then_some(bonus))
+    }
+
+    /// What a weapon's bonuses add up to; zero brings nothing beyond its
+    /// element.
     #[must_use]
     pub fn rating_of(item: &EquipmentItem) -> i32 {
-        let mut score = 0;
-        if item.imbued_effect & ARMOR_REND_BIT != 0 {
-            score += ARMOR_REND_SCORE;
-        }
-        if item.imbued_effect & CRITICAL_STRIKE_BIT != 0 {
-            score += CRITICAL_STRIKE_SCORE;
-        }
-        if item.imbued_effect & CRIPPLING_BLOW_BIT != 0 {
-            score += CRIPPLING_BLOW_SCORE;
-        }
-        if item.armor_cleaving {
-            score += ARMOR_CLEAVING_SCORE;
-        }
-        if item.crushing_blow {
-            score += CRUSHING_BLOW_SCORE;
-        }
-        if item.biting_strike {
-            score += BITING_STRIKE_SCORE;
-        }
-        score
+        bonuses_of(item).map(Bonus::score).sum()
     }
 
     /// How hard a weapon hits; none when that is not known.

@@ -1464,6 +1464,7 @@ impl Tank {
             }
             // What was selected is described in chat (UB's ItemInfo).
             Event::SelectionChanged(change) => {
+                cx.core.panel.monster_rules.plan.selection_changed(change);
                 cx.with_ub(|commands, call| {
                     commands.tools_mut().item_info.on_selection_changed(
                         call,

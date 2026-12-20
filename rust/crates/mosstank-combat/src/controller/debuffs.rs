@@ -512,13 +512,63 @@ impl Decision<'_> {
         items: &[InventoryItem],
         most: usize,
     ) -> Vec<CombatDebuffStep> {
-        let element = self.resolve_attack_element(cx, actions, target);
-        let extra = self.resolve_extra_vulnerability(actions, target);
-        debuff::build_chain(actions, element, extra)
+        self.debuff_chain(cx, actions, target)
             .into_iter()
             .filter(|step| self.is_debuff_step_due(cx, step, target, items))
             .take(most)
             .collect()
+    }
+
+    fn debuff_chain(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> Vec<CombatDebuffStep> {
+        let element = self.resolve_attack_element(cx, actions, target);
+        let extra = self.resolve_extra_vulnerability(actions, target);
+        debuff::build_chain(actions, element, extra)
+    }
+
+    /// Looks for the sources of every step of the chain at once. The fight
+    /// stops at its first due step and asks for that one alone; who asks
+    /// for them all would read every item's spells once a step.
+    pub(super) fn collect_debuff_sources(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+        inventory: &[InventoryItem],
+    ) {
+        let chain = self.debuff_chain(cx, actions, target);
+        let identities = chain.iter().map(|step| step.identity).collect();
+        let each = self.plan_sources(cx, target, inventory, |input| {
+            item_debuff::sources_of_each(&identities, input)
+        });
+        self.pass.collected_sources = each
+            .into_iter()
+            .map(|(identity, sources)| ((identity, target.object_id), sources))
+            .collect();
+    }
+
+    fn plan_sources<R>(
+        &mut self,
+        cx: &mut Look<'_>,
+        target: &CombatTarget,
+        inventory: &[InventoryItem],
+        plan: impl FnOnce(&mut DebuffPlanInput<'_>) -> R,
+    ) -> R {
+        let skills = cx.automation.skills();
+        let lines = self.pass.debuff_lines(cx.automation);
+        plan(&mut DebuffPlanInput {
+            settings: cx.settings,
+            skills: &skills,
+            lines: &lines,
+            spells: cx.automation.spells(),
+            items: inventory,
+            grenades: &self.game_info.grenade_options,
+            target_distance: f64::from(target.distance),
+        })
     }
 
     /// How badly a monster needs debuffing (`DebuffUrgency`).
@@ -614,29 +664,17 @@ impl Decision<'_> {
         inventory: &[InventoryItem],
         log: bool,
     ) -> Vec<CombatDebuffSource> {
-        if let Some(cached) = self.pass.debuff_sources.get(&(identity, target.object_id)) {
+        let key = (identity, target.object_id);
+        if let Some(cached) = self.pass.debuff_sources.get(&key) {
             return cached.clone();
         }
-        let skills = cx.automation.skills();
-        let grenades = self.game_info.grenade_options.clone();
-        let debuff_lines = self.pass.debuff_lines(cx.automation);
         let mut lines: Vec<String> = Vec::new();
-        let sources = {
-            let mut input = DebuffPlanInput {
-                settings: cx.settings,
-                skills: &skills,
-                lines: &debuff_lines,
-                spells: cx.automation.spells(),
-                items: inventory,
-                grenades: &grenades,
-                target_distance: f64::from(target.distance),
-            };
-            let mut sink = |line: &str| lines.push(line.to_owned());
-            item_debuff::sources(
-                identity,
-                &mut input,
-                if log { Some(&mut sink) } else { None },
-            )
+        let sources = match self.pass.collected_sources.remove(&key) {
+            Some(collected) => collected,
+            None => self.plan_sources(cx, target, inventory, |input| {
+                let mut sink = |line: &str| lines.push(line.to_owned());
+                item_debuff::sources(identity, input, if log { Some(&mut sink) } else { None })
+            }),
         };
         for line in lines {
             self.pass.log(MacroLogChannel::DebuffChoice, line);
@@ -657,9 +695,7 @@ impl Decision<'_> {
                         && can_cast_hunt_spell(cx.automation, &source.spell, hunt_excess))
             })
             .collect();
-        self.pass
-            .debuff_sources
-            .insert((identity, target.object_id), sources.clone());
+        self.pass.debuff_sources.insert(key, sources.clone());
         sources
     }
 

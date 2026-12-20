@@ -15,6 +15,7 @@ pub(crate) mod listings;
 mod mag;
 mod mag_filters;
 mod meta_tab;
+mod monster_plan;
 pub(crate) mod monster_rules;
 pub(crate) mod monsters;
 mod profiles_tab;
@@ -238,6 +239,7 @@ impl TankCx<'_> {
             .or_else(|| profiles_tab::value(self, name))
             .or_else(|| monsters::value(self, name))
             .or_else(|| monster_rules::value(self, name))
+            .or_else(|| monster_plan::value(self, name))
             .or_else(|| items::value(self, name))
             .or_else(|| route::value(self, name))
             .or_else(|| meta_tab::value(self, name))

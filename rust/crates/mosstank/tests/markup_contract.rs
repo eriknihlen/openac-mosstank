@@ -676,7 +676,7 @@ fn secondary_windows_fit_their_own_bounds_and_every_binding_resolves() {
         ("mosstank-comps-hud.xml", 540.0, 316.0),
         ("mosstank-inventory.xml", 780.0, 480.0),
         ("mosstank-inventory-filters.xml", 460.0, 400.0),
-        ("mosstank-monster-rules.xml", 740.0, 480.0),
+        ("mosstank-monster-rules.xml", 740.0, 560.0),
     ];
     for file in FILES.iter().filter(|file| **file != "mosstank.xml") {
         let (_, width, height) = bounds

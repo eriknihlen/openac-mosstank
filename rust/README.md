@@ -132,6 +132,15 @@ of the same profile, so a change in one shows in the other.
   button that cannot act now is greyed out, and its tooltip says why.
 - On the right, the selected rule in words: switches for what it casts, menus
   for its priority, element, weapon, off hand and pet.
+- **What the bot will do**, at the bottom, is about the monster selected in the
+  world: the rule it gets, the debuffs due on it in the order they are cast,
+  and the attack, with the weapon and why it was picked (`Silver Fire Sword,
+  fire, 52 per hit; next best Iron Fire Sword, 47`). The fight's own decisions
+  are asked, as if the monster were in reach, and asking changes nothing. What
+  is settled only during the fight is not shown: whether a wall is in the way,
+  the finishing streak, a ring (it counts the monsters about), a drain, and
+  the element of a rule with random damage. Selecting a monster selects its
+  rule once; one the bot selects to attack leaves your rule selected.
 
 ## The UB looter
 
