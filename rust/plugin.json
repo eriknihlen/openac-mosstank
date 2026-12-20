@@ -1,7 +1,7 @@
 {
   "id": "acdream.mosstank",
   "displayName": "MossTank",
-  "version": "0.8.15",
+  "version": "0.8.16",
   "entry": "mosstank.wasm",
   "apiVersion": "1.19",
   "minHostVersion": "0.2.26",
