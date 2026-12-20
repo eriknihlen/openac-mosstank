@@ -559,6 +559,9 @@ pub struct VtankGameInfoDatabase {
 /// The monster tables, keys upper-cased (any case matches).
 #[derive(Debug, Default, PartialEq)]
 struct MonsterTables {
+    /// The names of `species_members` as the table spells them, in its
+    /// order, once each.
+    names: Vec<String>,
     /// Damage preferences by monster name.
     damage_overrides: LookupMap<String, Vec<MonsterDamageType>>,
     species_members: LookupMap<String, VtankSpeciesMember>,
@@ -638,6 +641,13 @@ impl VtankGameInfoDatabase {
     #[must_use]
     pub fn species_member_count(&self) -> usize {
         self.monsters.species_members.len()
+    }
+
+    /// The monsters the species table lists, as it spells them, in its
+    /// order.
+    #[must_use]
+    pub fn monster_names(&self) -> &[String] {
+        &self.monsters.names
     }
 
     fn member(&self, monster_name: &str) -> Option<VtankSpeciesMember> {
@@ -772,17 +782,21 @@ impl GameInfoBuilder {
                     }));
             }
             "SpeciesMembers" => {
-                self.monsters
-                    .species_members
-                    .extend(read_rows_of(rows, 3, |c| {
-                        Some((
-                            key(c[0].as_string()),
-                            VtankSpeciesMember {
-                                species: c[1].as_int().ok()?,
-                                maximum_health: c[2].as_int().ok()?,
-                            },
-                        ))
-                    }));
+                let monsters = &mut self.monsters;
+                for (name, member) in read_rows_of(rows, 3, |c| {
+                    Some((
+                        c[0].as_string().to_owned(),
+                        VtankSpeciesMember {
+                            species: c[1].as_int().ok()?,
+                            maximum_health: c[2].as_int().ok()?,
+                        },
+                    ))
+                }) {
+                    let known = monsters.species_members.insert(key(&name), member);
+                    if known.is_none() {
+                        monsters.names.push(name);
+                    }
+                }
             }
             "MonsterImmunities" => {
                 self.monsters.immunities.extend(read_rows_of(rows, 2, |c| {
@@ -1185,6 +1199,33 @@ mod tests {
 
     fn excerpt() -> VtankDatabase {
         VtankDatabase::parse(&crate::fixtures::read_vtank("gameinfodb-excerpt.ugd")).unwrap()
+    }
+
+    /// A database text with these `SpeciesMembers` names, one species.
+    fn members(names: &[&str]) -> String {
+        use std::fmt::Write as _;
+        let mut text = format!(
+            "1\nSpeciesMembers\n3\nMonster\nSpecies\nMaximumHealth\ny\nn\nn\n{}\n",
+            names.len()
+        );
+        for name in names {
+            let _ = write!(text, "s\n{name}\ni\n8\ni\n100\n");
+        }
+        text
+    }
+
+    // The monsters keep the table's spelling and order; a name listed twice
+    // is one monster.
+    #[test]
+    fn the_monsters_are_listed_as_the_table_spells_them() {
+        let text = members(&["Snow Tusker", "Mu-miyah Lord", "SNOW TUSKER", "Cave-in"]);
+        let database = VtankGameInfoDatabase::parse(&text).unwrap();
+        assert_eq!(
+            database.monster_names(),
+            ["Snow Tusker", "Mu-miyah Lord", "Cave-in"]
+        );
+        assert_eq!(database.species_member_count(), 3);
+        assert!(VtankGameInfoDatabase::empty().monster_names().is_empty());
     }
 
     // Source: tests/AcDream.Plugins.MossTank.Tests/VtankGameInfoFileTests.cs :: AFileOfAnotherVersionLoadsTheBuiltInDatabase
