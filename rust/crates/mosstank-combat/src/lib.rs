@@ -1,5 +1,7 @@
 //! MossTank's fight.
 //!
+//! - [`assessments`]: what the weapons' appraisals said of their strength
+//!   (`WeaponAssessments`).
 //! - [`controller`]: the fight (`CombatController`).
 //! - [`health`]: the fought monster's health (`MonsterHealthTracker`).
 //! - [`mover`]: the close-in mover and the heading helpers (`NavigationMover`).
@@ -24,6 +26,7 @@ use ac_plugin_abi::combat::CombatMode;
 use mosstank_automation::Automation;
 pub use mosstank_meta::scheduler::MacroLogChannel;
 
+pub mod assessments;
 pub mod controller;
 pub mod debuff;
 pub mod dispel;

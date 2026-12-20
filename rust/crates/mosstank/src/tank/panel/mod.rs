@@ -10,11 +10,15 @@
 mod advanced;
 mod chrome;
 mod comps_hud;
+mod item_weapons;
 mod items;
 pub(crate) mod listings;
 mod mag;
 mod mag_filters;
 mod meta_tab;
+mod monster_plan;
+pub(crate) use monster_plan::PlanSearch;
+pub(crate) mod monster_rules;
 pub(crate) mod monsters;
 mod profiles_tab;
 mod route;
@@ -27,6 +31,7 @@ use mosstank_formats::route::{RouteInsertMode, RouteRecallKind};
 use super::{Tank, TankCx};
 use crate::client::TankClient;
 
+pub(crate) use item_weapons::ItemWeapons;
 pub(crate) use items::ItemAdmission;
 
 /// The main window's pages (`TankTab`).
@@ -58,7 +63,11 @@ pub(crate) struct PanelState {
     pub(crate) monster_expression_draft: String,
     pub(crate) monster_editor_notice: String,
     pub(crate) monster_list_selected_row: i32,
+    /// The Monster Rules window's own state.
+    pub(crate) monster_rules: monster_rules::MonsterRulesState,
     pub(crate) items: items::ItemRows,
+    /// What the Items page says of its weapons.
+    pub(crate) item_weapons: ItemWeapons,
     pub(crate) selected_item_row: i32,
     pub(crate) selected_consumable_row: i32,
     pub(crate) selected_excluded_component_row: i32,
@@ -109,7 +118,9 @@ impl Default for PanelState {
             monster_editor_notice: "Add a monster name or expression, or select one in the world."
                 .to_owned(),
             monster_list_selected_row: 0,
+            monster_rules: monster_rules::MonsterRulesState::default(),
             items: items::ItemRows::default(),
+            item_weapons: ItemWeapons::default(),
             selected_item_row: 0,
             selected_consumable_row: 0,
             selected_excluded_component_row: 0,
@@ -233,7 +244,10 @@ impl TankCx<'_> {
         chrome::value(self, name)
             .or_else(|| profiles_tab::value(self, name))
             .or_else(|| monsters::value(self, name))
+            .or_else(|| monster_rules::value(self, name))
+            .or_else(|| monster_plan::value(self, name))
             .or_else(|| items::value(self, name))
+            .or_else(|| item_weapons::value(self, name))
             .or_else(|| route::value(self, name))
             .or_else(|| meta_tab::value(self, name))
             .or_else(|| advanced::value(self, name))
@@ -246,6 +260,9 @@ impl TankCx<'_> {
 
     /// One handler; false for a name no page answers.
     pub(crate) fn ui_act(&mut self, name: &str, arg: &Arg) -> bool {
+        if !monster_rules::is_for_the_box(name) {
+            self.core.panel.monster_rules.plan.outdate();
+        }
         let before = self.persisted_option_values();
         let handled = self.ui_act_on_page(name, arg);
         self.keep_persisted_options_in_step(&before);
@@ -256,6 +273,7 @@ impl TankCx<'_> {
         chrome::act(self, name, arg)
             || profiles_tab::act(self, name, arg)
             || monsters::act(self, name, arg)
+            || monster_rules::act(self, name, arg)
             || items::act(self, name, arg)
             || route::act(self, name, arg)
             || meta_tab::act(self, name, arg)
@@ -283,6 +301,7 @@ impl TankCx<'_> {
     /// `Refresh*` calls).
     pub(crate) fn refresh_editors(&mut self) {
         monsters::ensure_default_monster_rule(self);
+        self.core.panel.monster_rules.profile_changed();
         self.refresh_item_editors();
         self.refresh_loot_editor(false);
         self.refresh_route_editor();

@@ -1,5 +1,5 @@
-//! The windows' markup, read as the C# tests read it: the same fifteen files
-//! the plugin registers, checked for the layout and binding rules the C#
+//! The windows' markup, read as the C# tests read it: the same files the
+//! plugin registers, checked for the layout and binding rules the C#
 //! markup contract holds them to.
 
 use mosstank::panel::{WINDOWS, schema};
@@ -24,6 +24,7 @@ fn markup(file: &str) -> &'static str {
         "mosstank-comps-hud.xml" => "comps-hud",
         "mosstank-inventory.xml" => "inventory",
         "mosstank-inventory-filters.xml" => "inventory-filters",
+        "mosstank-monster-rules.xml" => "monster-rules",
         other => panic!("no window reads {other}"),
     };
     WINDOWS
@@ -34,7 +35,7 @@ fn markup(file: &str) -> &'static str {
 }
 
 /// Every markup file, by its file name.
-const FILES: [&str; 15] = [
+const FILES: [&str; 16] = [
     "mosstank-action-history.xml",
     "mosstank-advanced.xml",
     "mosstank-buffpicker.xml",
@@ -43,6 +44,7 @@ const FILES: [&str; 15] = [
     "mosstank-inventory-filters.xml",
     "mosstank-loot-editor.xml",
     "mosstank-metaeditor.xml",
+    "mosstank-monster-rules.xml",
     "mosstank-remote.xml",
     "mosstank-ub-clients.xml",
     "mosstank-ub-color.xml",
@@ -424,13 +426,19 @@ fn the_monsters_grid_has_vtanks_columns_in_order_with_authentic_heading_tooltips
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankMarkupContractTests.cs :: ItemsTabIsVtankOnlyPlusTheAcceptedSliceOneRemoveButton
 #[test]
-fn the_items_tab_is_vtanks_plus_the_remove_button() {
+fn the_items_tab_is_vtanks_plus_the_remove_button_and_the_weapon_switch() {
     let document = document("mosstank.xml");
     let group = page(document.root_element(), "ItemsVisible");
     assert_eq!(named(group, "list").count(), 1);
     let buttons: Vec<&str> = named(group, "button").map(text).collect();
-    assert_eq!(buttons, ["Add", "Add (no buffs)", "Remove"]);
-    assert_eq!(named(group, "toggle").count(), 0);
+    // MossTank's own "Add my summons" (register COMBAT-11).
+    assert_eq!(
+        buttons,
+        ["Add", "Add (no buffs)", "Add my summons", "Remove"]
+    );
+    // MossTank's own switch (register COMBAT-10).
+    let toggles: Vec<&str> = named(group, "toggle").map(text).collect();
+    assert_eq!(toggles, ["Prefer the stronger of equal weapons"]);
     assert_eq!(named(group, "slider").count(), 0);
     let labels: Vec<&str> = named(group, "label").map(text).collect();
     for absent in [
@@ -440,6 +448,82 @@ fn the_items_tab_is_vtanks_plus_the_remove_button() {
         "{ProfileNotice}",
     ] {
         assert!(!labels.contains(&absent), "{absent}");
+    }
+}
+
+/// A click on a name removes the item and one on Hands changes it; the cells
+/// that only tell something select the row and no more. The list draws the
+/// headings itself, so each stands over its column in every theme's font, the
+/// numbers' to the right as they are.
+#[test]
+fn the_items_list_says_what_each_column_is_and_only_two_of_them_act() {
+    let document = document("mosstank.xml");
+    let group = page(document.root_element(), "ItemsVisible");
+    let list = named(group, "list").next().unwrap();
+    assert_eq!(attr(list, "header"), Some("true"));
+    let columns: Vec<_> = named(list, "column")
+        .map(|column| {
+            (
+                attr(column, "header").unwrap(),
+                attr(column, "items").unwrap(),
+                attr(column, "onclick").unwrap(),
+                attr(column, "align"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            (
+                "Weapons / Wands / Shields / Pets",
+                "{ItemNameColumn}",
+                "{DeleteItemRowAt}",
+                None
+            ),
+            ("Hands", "{ItemHandsColumn}", "{CycleItemHandsAt}", None),
+            ("Element", "{ItemElementColumn}", "{SelectItemRow}", None),
+            (
+                "Strength",
+                "{ItemStrengthColumn}",
+                "{SelectItemRow}",
+                Some("right")
+            ),
+            ("Special", "{ItemSpecialColumn}", "{SelectItemRow}", None),
+        ]
+    );
+    // It takes the page's width, at every size of the window.
+    assert_eq!(number(list, "x"), 4.0);
+    assert_eq!(
+        number(list, "x") + number(list, "w"),
+        number(group, "w") - 4.0
+    );
+    assert_eq!(attr(list, "anchor"), Some("left top right bottom"));
+    // What the number is, and is not, in words.
+    let tooltip = attr(list, "tooltip").unwrap();
+    for words in ["average", "missile", "caster", "without your buffs", "?"] {
+        assert!(tooltip.contains(words), "{words}: {tooltip}");
+    }
+}
+
+/// The line about the elements nothing covers stands beside the buttons.
+#[test]
+fn the_items_page_names_the_elements_nothing_covers() {
+    let document = document("mosstank.xml");
+    let group = page(document.root_element(), "ItemsVisible");
+    // Two rows of it, for all but one of the seven elements.
+    let rows: Vec<_> = named(group, "label")
+        .filter(|row| text(*row).starts_with("{ItemElementGap"))
+        .collect();
+    let texts: Vec<&str> = rows.iter().map(|row| text(*row)).collect();
+    assert_eq!(texts, ["{ItemElementGap1}", "{ItemElementGap2}"]);
+    // The summoning line stands under the buttons.
+    let summoning: Vec<&str> = named(group, "label")
+        .map(text)
+        .filter(|label| *label == "{ItemSummonLine}")
+        .collect();
+    assert_eq!(summoning.len(), 1);
+    for row in rows {
+        assert!(attr(row, "tooltip").is_some_and(|tooltip| tooltip.contains("ammunition")));
     }
 }
 
@@ -672,6 +756,7 @@ fn secondary_windows_fit_their_own_bounds_and_every_binding_resolves() {
         ("mosstank-comps-hud.xml", 540.0, 316.0),
         ("mosstank-inventory.xml", 780.0, 480.0),
         ("mosstank-inventory-filters.xml", 460.0, 400.0),
+        ("mosstank-monster-rules.xml", 740.0, 560.0),
     ];
     for file in FILES.iter().filter(|file| **file != "mosstank.xml") {
         let (_, width, height) = bounds
@@ -1713,4 +1798,145 @@ fn the_filters_window_opens_and_closes_and_the_inventory_refreshes() {
         .collect();
     assert_eq!(close.len(), 1);
     assert_eq!(text(close[0]), "Close");
+}
+
+// The Monsters page keeps its grid and gains one button, in the free space
+// beside Add Sel.
+#[test]
+fn the_monsters_page_has_a_button_for_the_monster_rules_window() {
+    let document = document("mosstank.xml");
+    let group = page(document.root_element(), "MonstersVisible");
+    let button = only(group, "button", "onclick", "{OpenMonsterRules}");
+    assert_eq!(text(button), "Open editor");
+    let add_selected = only(group, "button", "text", "Add Sel");
+    for edge in ["y", "h", "anchor"] {
+        assert_eq!(attr(button, edge), attr(add_selected, edge), "{edge}");
+    }
+    assert!(number(button, "x") >= number(add_selected, "x") + number(add_selected, "w"));
+}
+
+// The box of the Monster Rules window: Enter, Up and Down reach the plugin,
+// and the grey text lies under the field's transparent background, at the
+// field's own place and its 4 px text inset.
+#[test]
+fn the_monster_rules_box_shows_the_grey_text_under_the_field() {
+    let document = document("mosstank-monster-rules.xml");
+    let field = descendants_named(document.root_element(), "field")
+        .next()
+        .unwrap();
+    for (attribute, handler) in [
+        ("onchange", "{SetMonsterRulesDraft}"),
+        ("onsubmit", "{SubmitMonsterRulesDraft}"),
+        ("onup", "{PreviousMonsterSuggestion}"),
+        ("ondown", "{NextMonsterSuggestion}"),
+        ("background", "#00000000"),
+    ] {
+        assert_eq!(attr(field, attribute), Some(handler));
+    }
+    let well = field.parent_element().unwrap();
+    let box_ = well.parent_element().unwrap();
+    let layers: Vec<_> = elements(box_).collect();
+    assert_eq!(layers.len(), 2);
+    assert_eq!(layers[1], well, "the field is drawn over the grey text");
+    let under = layers[0];
+    assert_eq!(
+        text(elements(under).next().unwrap()),
+        "{MonsterRulesGhostText}"
+    );
+    assert_eq!(attr(under, "padding"), Some("0 4"));
+    for edge in ["x", "y"] {
+        assert_eq!(
+            number(under, edge),
+            number(well, edge) + number(field, edge)
+        );
+    }
+    for size in ["w", "h"] {
+        assert_eq!(number(under, size), number(field, size));
+    }
+}
+
+// Every rule control is a switch or a menu with a label, in two columns
+// that line up, and everything shown can be named by its tooltip.
+#[test]
+fn the_monster_rules_controls_line_up_and_have_tooltips() {
+    let document = document("mosstank-monster-rules.xml");
+    let root = document.root_element();
+    let switches: Vec<_> = descendants_named(root, "toggle").collect();
+    assert_eq!(switches.len(), 14);
+    let mut lefts: Vec<f32> = switches.iter().map(|toggle| number(*toggle, "x")).collect();
+    lefts.sort_by(f32::total_cmp);
+    lefts.dedup();
+    assert_eq!(lefts.len(), 3, "three columns of switches");
+    let details = switches[0].parent_element().unwrap();
+    let menus: Vec<_> = named(details, "menu")
+        .filter(|menu| attr(*menu, "selected") != Some("{MonsterRulePriority}"))
+        .collect();
+    assert_eq!(menus.len(), 5);
+    for menu in &menus {
+        assert_eq!(number(*menu, "x"), number(menus[0], "x"));
+        assert_eq!(number(*menu, "w"), number(menus[0], "w"));
+        let label = named(details, "group").find(|row| {
+            number(*row, "y") == number(*menu, "y") && number(*row, "h") == number(*menu, "h")
+        });
+        assert!(
+            label.is_some(),
+            "{:?} has no label",
+            attr(*menu, "selected")
+        );
+    }
+    for control in root
+        .descendants()
+        .filter(|node| ["toggle", "menu", "button", "field", "list"].contains(&name(*node)))
+    {
+        assert!(
+            attr(control, "tooltip").is_some_and(|tooltip| !tooltip.trim().is_empty()),
+            "<{}> {:?}",
+            name(control),
+            text(control)
+        );
+    }
+}
+
+// The four buttons fill the width under the list, each off while it cannot
+// act. The client shows no tooltip for a control that is off, so behind each
+// lies a label of its size with the same tooltip. It never says which rule a
+// right click was on, so there is no menu.
+#[test]
+fn the_monster_rules_list_has_its_buttons_under_it() {
+    let document = document("mosstank-monster-rules.xml");
+    let root = document.root_element();
+    assert_eq!(descendants_named(root, "contextmenu").count(), 0);
+    let list = only(root, "list", "onchange", "{SelectMonsterRulesRow}");
+    let captions = ["Delete", "Undo delete", "Move up", "Move down"];
+    let buttons = captions.map(|caption| only(root, "button", "text", caption));
+    let front = buttons[0].parent_element().unwrap();
+    let hint = attr(buttons[0], "tooltip").unwrap();
+    let back = only(root, "label", "tooltip", hint)
+        .parent_element()
+        .unwrap();
+    assert!(back.next_siblings().any(|row| row == front), "drawn behind");
+    for row in [back, front] {
+        assert_eq!(number(row, "x"), number(list, "x"));
+        assert_eq!(number(row, "w"), number(list, "w"));
+        assert_eq!(
+            number(row, "y"),
+            number(list, "y") + number(list, "h") + 8.0
+        );
+        assert_eq!(attr(row, "anchor"), Some("left bottom"));
+    }
+    let gap = number(back, "gap");
+    let mut left = 0.0;
+    for (button, label) in buttons.into_iter().zip(named(back, "label")) {
+        let caption = text(button);
+        assert_eq!(number(button, "x"), left, "{caption}");
+        left += number(button, "w") + gap;
+        // The labels share the width the gaps leave in proportion.
+        for (of_label, of_button) in [("grow", "w"), ("h", "h"), ("tooltip", "tooltip")] {
+            assert_eq!(attr(label, of_label), attr(button, of_button), "{caption}");
+        }
+        for bound in ["enabled", "tooltip"] {
+            assert!(attr(button, bound).unwrap().starts_with('{'), "{caption}");
+        }
+    }
+    assert_eq!(left - gap, number(list, "w"));
 }

@@ -124,6 +124,8 @@ pub trait SessionClient {
     /// Shows or hides one of the plugin's windows; whether the client took
     /// it (`IUiRegistry.ShowPanel` and `HidePanel`).
     fn show_window(&mut self, window_id: &str, visible: bool) -> bool;
+    /// The plugin theme the player picked and its colours.
+    fn theme(&mut self) -> ac_plugin_abi::ui::ThemeInfo;
     /// The loot classifiers the client's plugins offer
     /// (`LootClassifiers.Available`).
     fn loot_classifiers(&mut self) -> Vec<ac_plugin_abi::items::ClassifierInfo>;
@@ -216,6 +218,10 @@ impl SessionClient for crate::automation::HostAutomation<'_, '_> {
 
     fn show_window(&mut self, window_id: &str, visible: bool) -> bool {
         self.service().show_panel(window_id, visible)
+    }
+
+    fn theme(&mut self) -> ac_plugin_abi::ui::ThemeInfo {
+        self.service().theme()
     }
 
     fn loot_classifiers(&mut self) -> Vec<ac_plugin_abi::items::ClassifierInfo> {

@@ -743,6 +743,39 @@ fn ratings_with_cd_before_cr() {
     assert_eq!(line(&ring, &props(&[(371, 0)], &[])), "Test Ring");
 }
 
+/// MossTank's own segment: a summoning essence's pet score, after its
+/// ratings, when the pet table knows its pet; never on anything else.
+#[test]
+fn a_summoning_essence_shows_its_pet_score_after_its_ratings() {
+    let essence = InventoryItem {
+        pet_class: 1,
+        weenie_class_id: 49287,
+        ..item("Acid K'nath Essence (180)", ObjectClass::Misc)
+    };
+    let rated = props(&[(370, 12), (372, 9), (374, 14)], &[]);
+    assert_eq!(
+        line(&essence, &rated),
+        "Acid K'nath Essence (180), [D 12, C 9, CD 14], Score 542"
+    );
+    assert_eq!(
+        line(&essence, &props(&[], &[])),
+        "Acid K'nath Essence (180), Score 418"
+    );
+    let unknown = InventoryItem {
+        weenie_class_id: 99_999,
+        ..essence.clone()
+    };
+    assert_eq!(
+        line(&unknown, &rated),
+        "Acid K'nath Essence (180), [D 12, C 9, CD 14]"
+    );
+    let ring = InventoryItem {
+        weenie_class_id: 49287,
+        ..item("Test Ring", ObjectClass::Jewelry)
+    };
+    assert_eq!(line(&ring, &rated), "Test Ring, [D 12, C 9, CD 14]");
+}
+
 // ---- Segment 29: keyrings ----
 
 #[test]

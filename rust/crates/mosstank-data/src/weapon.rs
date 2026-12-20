@@ -54,6 +54,8 @@ pub fn is_caster(item: &EquipmentItem) -> bool {
     item.object_class == ObjectClass::WandStaffOrb
 }
 
+pub mod strength;
+
 /// The element a weapon strikes with: the imbue burned into it, else the
 /// resistance it cleaves, else the damage it plainly deals; `None` when none
 /// of the three says anything.
@@ -146,54 +148,99 @@ pub mod element {
 /// monster is already vulnerable to, then one whose imbue or cleave gives it
 /// a wanted element, then the best-rated one, and only at the very end
 /// anything at all that can be wielded.
+///
+/// Given the weapons' strengths, the strongest of the weapons that tie in
+/// the step that chose is taken (register COMBAT-10).
 pub mod ladder {
-    use std::collections::HashMap;
-
     use ac_plugin_abi::items::EquipmentItem;
 
+    use super::strength::{Kind, Strength};
     use super::{MonsterDamageType, element, is_caster, launcher_type};
+
+    /// Two strengths closer than this are equal: one worked out by taking a
+    /// spell off again is not the same number to the last digit.
+    const EQUAL_STRENGTH: f64 = 1e-6;
 
     /// Only these slots hold something to fight with.
     const WEAPON_READY_MASK: u32 = 0x0350_0000;
     /// The damage bit that makes a wand a void caster.
     const NETHER_DAMAGE: i32 = 0x0400;
 
-    const ARMOR_REND_SCORE: i32 = 4000;
-    const CRITICAL_STRIKE_SCORE: i32 = 2000;
-    const CRIPPLING_BLOW_SCORE: i32 = 1000;
-    const ARMOR_CLEAVING_SCORE: i32 = 400;
-    const CRUSHING_BLOW_SCORE: i32 = 200;
-    const BITING_STRIKE_SCORE: i32 = 100;
-
     const ARMOR_REND_BIT: i32 = 0x0004;
     const CRITICAL_STRIKE_BIT: i32 = 0x0001;
     const CRIPPLING_BLOW_BIT: i32 = 0x0002;
 
-    /// What a weapon's imbue and quest bonuses add up to; zero brings
-    /// nothing beyond its element.
+    /// Whether an item goes where something to fight with is held.
+    #[must_use]
+    pub fn is_weapon(item: &EquipmentItem) -> bool {
+        item.valid_locations & WEAPON_READY_MASK != 0
+    }
+
+    /// Whether the schools of magic the character is trained in can cast
+    /// with this wand: void for a nether one, war for any other.
+    #[must_use]
+    pub fn can_cast_with(wand: &EquipmentItem, war_trained: bool, void_trained: bool) -> bool {
+        if wand.damage_type & NETHER_DAMAGE != 0 {
+            void_trained
+        } else {
+            war_trained
+        }
+    }
+
+    /// Something a weapon brings beyond its element.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Bonus {
+        /// Armor Rending.
+        ArmorRending,
+        /// Critical Strike.
+        CriticalStrike,
+        /// Crippling Blow.
+        CripplingBlow,
+        /// Armor Cleaving, of a quest weapon.
+        ArmorCleaving,
+        /// Crushing Blow, of a quest weapon.
+        CrushingBlow,
+        /// Biting Strike, of a quest weapon.
+        BitingStrike,
+    }
+
+    impl Bonus {
+        fn score(self) -> i32 {
+            match self {
+                Self::ArmorRending => 4000,
+                Self::CriticalStrike => 2000,
+                Self::CripplingBlow => 1000,
+                Self::ArmorCleaving => 400,
+                Self::CrushingBlow => 200,
+                Self::BitingStrike => 100,
+            }
+        }
+    }
+
+    /// A weapon's bonuses from its imbue and its quest, the best first.
+    pub fn bonuses_of(item: &EquipmentItem) -> impl Iterator<Item = Bonus> + use<> {
+        let imbued = |bit: i32| item.imbued_effect & bit != 0;
+        [
+            (imbued(ARMOR_REND_BIT), Bonus::ArmorRending),
+            (imbued(CRITICAL_STRIKE_BIT), Bonus::CriticalStrike),
+            (imbued(CRIPPLING_BLOW_BIT), Bonus::CripplingBlow),
+            (item.armor_cleaving, Bonus::ArmorCleaving),
+            (item.crushing_blow, Bonus::CrushingBlow),
+            (item.biting_strike, Bonus::BitingStrike),
+        ]
+        .into_iter()
+        .filter_map(|(has, bonus)| has.then_some(bonus))
+    }
+
+    /// What a weapon's bonuses add up to; zero brings nothing beyond its
+    /// element.
     #[must_use]
     pub fn rating_of(item: &EquipmentItem) -> i32 {
-        let mut score = 0;
-        if item.imbued_effect & ARMOR_REND_BIT != 0 {
-            score += ARMOR_REND_SCORE;
-        }
-        if item.imbued_effect & CRITICAL_STRIKE_BIT != 0 {
-            score += CRITICAL_STRIKE_SCORE;
-        }
-        if item.imbued_effect & CRIPPLING_BLOW_BIT != 0 {
-            score += CRIPPLING_BLOW_SCORE;
-        }
-        if item.armor_cleaving {
-            score += ARMOR_CLEAVING_SCORE;
-        }
-        if item.crushing_blow {
-            score += CRUSHING_BLOW_SCORE;
-        }
-        if item.biting_strike {
-            score += BITING_STRIKE_SCORE;
-        }
-        score
+        bonuses_of(item).map(Bonus::score).sum()
     }
+
+    /// How hard a weapon hits; none when that is not known.
+    pub type StrengthOf<'a> = &'a dyn Fn(&EquipmentItem) -> Option<Strength>;
 
     /// What [`select`] is asked.
     #[allow(missing_debug_implementations)]
@@ -217,38 +264,159 @@ pub mod ladder {
         pub void_trained: bool,
         /// An item the rule already took as its off-hand pick, or 0.
         pub exclude_object_id: u32,
+        /// The weapons' strengths ([`super::strength`]). Without them the
+        /// ladder's own order breaks every tie.
+        pub strength: Option<StrengthOf<'a>>,
     }
 
-    /// The pick and whether it was the last resort (nothing on the page
-    /// suited the monster, so the last item was taken regardless; the
-    /// reference says so once).
+    /// The step of the ladder that chose.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Step {
+        /// No weapon at all.
+        Nothing,
+        /// A slayer of the monster's species.
+        Slayer,
+        /// An imbue or a cleave of a wanted element.
+        Imbue,
+        /// The best rating (Armor Rend, Critical Strike, ...) of a wanted
+        /// element.
+        Rating,
+        /// A rated caster without an element.
+        CasterFallback,
+        /// The plain damage of a wanted element.
+        Element,
+        /// Any launcher.
+        AnyLauncher,
+        /// Nothing on the page suited the monster, so the last item was
+        /// taken regardless; the reference says so once.
+        LastResort,
+    }
+
+    /// The weapon the pick was preferred to.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Beaten {
+        /// Its object id.
+        pub object_id: u32,
+        /// How hard it hits.
+        pub strength: f64,
+    }
+
+    /// The pick and why it was made.
+    #[derive(Debug, Clone, Copy, PartialEq)]
     pub struct Selection {
         /// The weapon's object id, 0 for none.
         pub object_id: u32,
-        /// Whether this was the last resort.
-        pub last_resort: bool,
+        /// The step that chose it.
+        pub step: Step,
+        /// The element it was chosen for; in a step that asks for none, the
+        /// element it strikes with (`None` when it names none).
+        pub element: MonsterDamageType,
+        /// How hard it hits, when that was asked and is known.
+        pub strength: Option<f64>,
+        /// The next strongest of the weapons it was compared with.
+        pub beat: Option<Beaten>,
     }
 
-    /// `Dictionary.TryGetValue` after a `Record` that only appends an
-    /// element to its order the first time the map lacks it.
-    fn record(
-        map: &mut HashMap<MonsterDamageType, u32>,
-        order: &mut Vec<MonsterDamageType>,
-        element: MonsterDamageType,
-        object_id: u32,
-    ) {
-        if !map.contains_key(&element) {
-            order.push(element);
+    /// Whether two weapons' strengths say anything about each other, their
+    /// skills apart: the same launcher type, a number worked out the same way
+    /// and, for casters, the same school of magic.
+    fn comparable(left: &EquipmentItem, right: &EquipmentItem) -> bool {
+        let void = |item: &EquipmentItem| is_caster(item) && item.damage_type & NETHER_DAMAGE != 0;
+        launcher_type(left) == launcher_type(right)
+            && Kind::of(left) == Kind::of(right)
+            && void(left) == void(right)
+    }
+
+    /// Settles a step: its pick, or the strongest of those that tied with it
+    /// and can be compared. `tied` is in the ladder's order of preference,
+    /// its own pick first, so that equal strengths change nothing; `wanted`
+    /// is the element the step asked for.
+    fn settle<'i>(
+        request: &Request<'_>,
+        step: Step,
+        wanted: Option<MonsterDamageType>,
+        tied: impl IntoIterator<Item = &'i EquipmentItem>,
+    ) -> Selection {
+        let mut tied = tied.into_iter();
+        let Some(pick) = tied.next() else {
+            return Selection {
+                object_id: 0,
+                step: Step::Nothing,
+                element: MonsterDamageType::None,
+                strength: None,
+                beat: None,
+            };
+        };
+        let strength_of = |item: &EquipmentItem| request.strength.and_then(|ask| ask(item));
+        let mut chosen = pick;
+        let mut strength = strength_of(pick);
+        let mut beat: Option<Beaten> = None;
+        if let Some(strongest) = &mut strength {
+            for item in tied.filter(|item| comparable(pick, item)) {
+                if item.object_id == chosen.object_id {
+                    continue;
+                }
+                let hits = match strength_of(item) {
+                    Some(Strength { value, skill }) if skill == strongest.skill => value,
+                    _ => continue,
+                };
+                if hits > strongest.value + EQUAL_STRENGTH {
+                    beat = Some(Beaten {
+                        object_id: chosen.object_id,
+                        strength: strongest.value,
+                    });
+                    chosen = item;
+                    strongest.value = hits;
+                } else if beat.is_none_or(|beaten| hits > beaten.strength) {
+                    beat = Some(Beaten {
+                        object_id: item.object_id,
+                        strength: hits,
+                    });
+                }
+            }
         }
-        map.insert(element, object_id);
+        Selection {
+            object_id: chosen.object_id,
+            step,
+            element: wanted.unwrap_or_else(|| {
+                element::resolve(
+                    chosen.imbued_effect,
+                    chosen.resistance_cleaving,
+                    chosen.damage_type,
+                )
+            }),
+            strength: strength.map(|strength| strength.value),
+            beat,
+        }
     }
 
-    fn first_common(
-        wanted: &[MonsterDamageType],
-        available: &[MonsterDamageType],
-    ) -> Option<MonsterDamageType> {
-        wanted.iter().copied().find(|c| available.contains(c))
+    /// What qualified for a step under each element, in the items' order.
+    type Qualified<'i> = Vec<(MonsterDamageType, &'i EquipmentItem)>;
+
+    /// Those of one element, the last first: the ladder takes the last.
+    fn last_first<'q, 'i>(
+        qualified: &'q Qualified<'i>,
+        element: MonsterDamageType,
+    ) -> impl Iterator<Item = &'i EquipmentItem> + 'q {
+        qualified
+            .iter()
+            .rev()
+            .filter(move |(of, _)| *of == element)
+            .map(|&(_, item)| item)
+    }
+
+    /// The best rated of one element, in the items' order: the ladder takes
+    /// the first.
+    fn best_rated<'i>(
+        rated: &[(MonsterDamageType, i32, &'i EquipmentItem)],
+        element: MonsterDamageType,
+    ) -> Vec<&'i EquipmentItem> {
+        let of_element = || rated.iter().filter(|(of, _, _)| *of == element);
+        let best = of_element().map(|&(_, rating, _)| rating).max();
+        of_element()
+            .filter(|&&(_, rating, _)| Some(rating) == best)
+            .map(|&(_, _, item)| item)
+            .collect()
     }
 
     /// Picks a weapon out of the profiled ones.
@@ -256,59 +424,48 @@ pub mod ladder {
     pub fn select(request: &Request<'_>) -> Selection {
         let wanted = request.wanted;
         let can_deliver = request.can_deliver;
-        let mut by_imbue: HashMap<MonsterDamageType, u32> = HashMap::new();
-        let mut imbue_order = Vec::new();
-        let mut by_rating: HashMap<MonsterDamageType, u32> = HashMap::new();
-        let mut rating_of_element: HashMap<MonsterDamageType, i32> = HashMap::new();
-        let mut rating_order = Vec::new();
-        let mut by_element: HashMap<MonsterDamageType, u32> = HashMap::new();
-        let mut element_order = Vec::new();
-
-        let mut slayer = 0u32;
-        let mut caster_fallback = 0u32;
-        let mut any_launcher = 0u32;
-        let mut last = 0u32;
-        let mut last_unusable = 0u32;
+        let mut slayers: Vec<&EquipmentItem> = Vec::new();
+        let mut by_imbue: Qualified<'_> = Vec::new();
+        let mut by_rating: Vec<(MonsterDamageType, i32, &EquipmentItem)> = Vec::new();
+        let mut by_element: Qualified<'_> = Vec::new();
+        let mut caster_fallback: Option<&EquipmentItem> = None;
+        let mut any_launcher: Option<&EquipmentItem> = None;
+        let mut last: Option<&EquipmentItem> = None;
+        let mut last_unusable: Option<&EquipmentItem> = None;
 
         for item in request.items {
             if !(request.is_profiled)(item)
-                || item.valid_locations & WEAPON_READY_MASK == 0
+                || !is_weapon(item)
                 || (request.exclude_object_id != 0 && item.object_id == request.exclude_object_id)
             {
                 continue;
             }
             let launcher = launcher_type(item) != 0;
             let caster = is_caster(item);
+            let slays = request.species >= 0 && item.slayer_creature_type == request.species;
 
             if caster {
                 // Remembered as the last resort even when its school is
                 // untrained; it stands behind any weapon that can attack.
-                last_unusable = item.object_id;
-                if (request.war_trained || request.void_trained)
-                    && request.species >= 0
-                    && item.slayer_creature_type == request.species
-                {
-                    slayer = item.object_id;
-                }
-                let nether = item.damage_type & NETHER_DAMAGE != 0;
-                if if nether {
-                    !request.void_trained
-                } else {
-                    !request.war_trained
-                } {
+                last_unusable = Some(item);
+                if !can_cast_with(item, request.war_trained, request.void_trained) {
+                    // A slayer needs only one of the two schools.
+                    if slays && (request.war_trained || request.void_trained) {
+                        slayers.push(item);
+                    }
                     continue;
                 }
             }
             if launcher {
-                any_launcher = item.object_id;
+                any_launcher = Some(item);
             }
-            if request.species >= 0 && item.slayer_creature_type == request.species {
-                slayer = item.object_id;
+            if slays {
+                slayers.push(item);
             }
 
             let imbued = element::resolve(item.imbued_effect, item.resistance_cleaving, 0);
             if imbued != MonsterDamageType::None && can_deliver(item, imbued) {
-                record(&mut by_imbue, &mut imbue_order, imbued, item.object_id);
+                by_imbue.push((imbued, item));
             }
 
             let mut strikes = element::resolve(
@@ -320,79 +477,82 @@ pub mod ladder {
             if elementless && launcher {
                 strikes = MonsterDamageType::Pierce;
             }
-            if strikes != MonsterDamageType::None && can_deliver(item, strikes) {
-                record(&mut by_element, &mut element_order, strikes, item.object_id);
+            let delivers = strikes != MonsterDamageType::None && can_deliver(item, strikes);
+            if delivers {
+                by_element.push((strikes, item));
             }
 
             let rating = rating_of(item);
             if rating > 0 {
-                if strikes != MonsterDamageType::None
-                    && can_deliver(item, strikes)
-                    && rating > rating_of_element.get(&strikes).copied().unwrap_or(0)
-                {
-                    // `record` writes the map itself: setting the map first
-                    // would hide the element from the order, and the
-                    // best-rated step would never fire (register COMBAT-6).
-                    rating_of_element.insert(strikes, rating);
-                    record(&mut by_rating, &mut rating_order, strikes, item.object_id);
+                if delivers {
+                    by_rating.push((strikes, rating, item));
                 }
                 if launcher && elementless {
                     // A plain bow shoots whatever the quiver holds, so a
                     // well-rated one stands in for every element it can feed.
                     for &candidate in wanted {
-                        if candidate == strikes
-                            || !can_deliver(item, candidate)
-                            || rating <= rating_of_element.get(&candidate).copied().unwrap_or(0)
-                        {
-                            continue;
+                        if candidate != strikes && can_deliver(item, candidate) {
+                            by_rating.push((candidate, rating, item));
                         }
-                        rating_of_element.insert(candidate, rating);
-                        record(&mut by_rating, &mut rating_order, candidate, item.object_id);
                     }
                 }
                 if caster && elementless {
-                    caster_fallback = item.object_id;
+                    caster_fallback = Some(item);
                 }
             }
-            last = item.object_id;
+            last = Some(item);
         }
 
-        let pick = |object_id: u32| Selection {
-            object_id,
-            last_resort: false,
-        };
-        if slayer != 0 {
-            return pick(slayer);
+        if !slayers.is_empty() {
+            return settle(request, Step::Slayer, None, slayers.iter().rev().copied());
         }
+        let rated = |element: MonsterDamageType| by_rating.iter().any(|(of, _, _)| *of == element);
+        let by_best_rating = |element: MonsterDamageType| {
+            settle(
+                request,
+                Step::Rating,
+                Some(element),
+                best_rated(&by_rating, element),
+            )
+        };
         for &candidate in wanted {
-            if (request.already_vulnerable)(candidate)
-                && let Some(&vulnerable) = by_rating.get(&candidate)
-            {
-                return pick(vulnerable);
+            if (request.already_vulnerable)(candidate) && rated(candidate) {
+                return by_best_rating(candidate);
             }
         }
-        if let Some(hit) = first_common(wanted, &imbue_order) {
-            return pick(by_imbue[&hit]);
+        let first_wanted = |qualified: &Qualified<'_>| {
+            wanted
+                .iter()
+                .copied()
+                .find(|element| qualified.iter().any(|(of, _)| of == element))
+        };
+        let void_weapon = || {
+            by_imbue
+                .iter()
+                .any(|(of, _)| *of == MonsterDamageType::VoidBasic)
+                .then_some(MonsterDamageType::VoidBasic)
+        };
+        if let Some(hit) = first_wanted(&by_imbue).or_else(void_weapon) {
+            return settle(request, Step::Imbue, Some(hit), last_first(&by_imbue, hit));
         }
-        if let Some(&void_weapon) = by_imbue.get(&MonsterDamageType::VoidBasic) {
-            return pick(void_weapon);
+        if let Some(hit) = wanted.iter().copied().find(|&element| rated(element)) {
+            return by_best_rating(hit);
         }
-        if let Some(hit) = first_common(wanted, &rating_order) {
-            return pick(by_rating[&hit]);
+        if caster_fallback.is_some() {
+            return settle(request, Step::CasterFallback, None, caster_fallback);
         }
-        if caster_fallback != 0 {
-            return pick(caster_fallback);
+        if let Some(hit) = first_wanted(&by_element) {
+            return settle(
+                request,
+                Step::Element,
+                Some(hit),
+                last_first(&by_element, hit),
+            );
         }
-        if let Some(hit) = first_common(wanted, &element_order) {
-            return pick(by_element[&hit]);
+        if any_launcher.is_some() {
+            return settle(request, Step::AnyLauncher, None, any_launcher);
         }
-        if any_launcher != 0 {
-            return pick(any_launcher);
-        }
-        Selection {
-            object_id: if last != 0 { last } else { last_unusable },
-            last_resort: last != 0 || last_unusable != 0,
-        }
+        settle(request, Step::LastResort, None, last.or(last_unusable))
     }
 }
 
@@ -401,7 +561,8 @@ mod tests {
     use ac_plugin_abi::items::EquipmentItem;
     use ac_plugin_abi::world::ObjectClass;
 
-    use super::ladder::{Request, rating_of, select};
+    use super::ladder::{Beaten, Request, Selection, Step, rating_of, select};
+    use super::strength::Strength;
     use super::*;
 
     fn weapon(id: u32, name: &str, damage_type: i32) -> EquipmentItem {
@@ -472,6 +633,7 @@ mod tests {
             war_trained,
             void_trained,
             exclude_object_id,
+            strength: None,
         })
         .object_id
     }
@@ -785,5 +947,272 @@ mod tests {
         );
         assert_eq!(launcher_type(&launcher(0x80)), 0);
         assert_eq!(missile_kind(&launcher(0)), MissileKind::Thrown);
+    }
+
+    // ---- The stronger of equal weapons (COMBAT-10). New, not a port. ----
+
+    /// The pick with every weapon's `damage` as its strength, 0 for one
+    /// that is not known.
+    fn strongest(items: &[EquipmentItem], wanted: &[MonsterDamageType], species: i32) -> Selection {
+        strongest_with(items, wanted, species, &|_| false, true)
+    }
+
+    fn strongest_with(
+        items: &[EquipmentItem],
+        wanted: &[MonsterDamageType],
+        species: i32,
+        already_vulnerable: &dyn Fn(MonsterDamageType) -> bool,
+        by_damage: bool,
+    ) -> Selection {
+        let strength = |item: &EquipmentItem| {
+            (item.damage != 0).then_some(Strength {
+                value: f64::from(item.damage) / 10.0,
+                skill: item.weapon_skill.cast_unsigned(),
+            })
+        };
+        select(&Request {
+            items,
+            is_profiled: &|_| true,
+            wanted,
+            species,
+            can_deliver: &|_, _| true,
+            already_vulnerable,
+            war_trained: true,
+            void_trained: true,
+            exclude_object_id: 0,
+            strength: if by_damage { Some(&strength) } else { None },
+        })
+    }
+
+    fn hits(id: u32, damage: i32, item: EquipmentItem) -> EquipmentItem {
+        EquipmentItem {
+            object_id: id,
+            damage,
+            ..item
+        }
+    }
+
+    const FIRE: [MonsterDamageType; 1] = [MonsterDamageType::Fire];
+
+    /// Asserts that the pick is `id` with the setting on, and `without`
+    /// with it off.
+    fn assert_pick(
+        items: &[EquipmentItem],
+        species: i32,
+        step: Step,
+        id: u32,
+        without: u32,
+    ) -> Selection {
+        let on = strongest(items, &FIRE, species);
+        assert_eq!((on.object_id, on.step), (id, step));
+        let off = strongest_with(items, &FIRE, species, &|_| false, false);
+        assert_eq!((off.object_id, off.step), (without, step));
+        assert_eq!((off.strength, off.beat), (None, None));
+        on
+    }
+
+    #[test]
+    fn the_strongest_of_the_slayers_wins() {
+        let slayer = |id, damage, damage_type| EquipmentItem {
+            slayer_creature_type: 12,
+            ..hits(id, damage, weapon(id, "Slayer", damage_type))
+        };
+        // The element plays no part in this step, and is the pick's own.
+        let items = [
+            slayer(1, 500, 0x0008),
+            slayer(2, 400, 0x0010),
+            hits(3, 900, weapon(3, "Fire Axe", 0x0010)),
+        ];
+        let pick = assert_pick(&items, 12, Step::Slayer, 1, 2);
+        assert_eq!(pick.element, MonsterDamageType::Cold);
+    }
+
+    #[test]
+    fn the_strongest_imbued_weapon_of_the_element_wins() {
+        let rending = |id, damage| EquipmentItem {
+            imbued_effect: 0x0200,
+            ..hits(id, damage, weapon(id, "Fire Rending Sword", 0x0010))
+        };
+        let items = [
+            rending(1, 500),
+            rending(2, 400),
+            hits(3, 900, weapon(3, "Fire Axe", 0x0010)),
+        ];
+        let pick = assert_pick(&items, -1, Step::Imbue, 1, 2);
+        assert_eq!(pick.element, MonsterDamageType::Fire);
+        assert_eq!(pick.strength, Some(50.0));
+        assert_eq!(
+            pick.beat,
+            Some(Beaten {
+                object_id: 2,
+                strength: 40.0
+            })
+        );
+    }
+
+    #[test]
+    fn the_strongest_of_the_best_rated_weapons_wins() {
+        let rated = |id, damage, imbue| EquipmentItem {
+            imbued_effect: imbue,
+            ..hits(id, damage, weapon(id, "Rated Sword", 0x0010))
+        };
+        // The last has a lower rating, so it never ties.
+        let items = [
+            rated(1, 400, 0x0004),
+            rated(2, 500, 0x0004),
+            rated(3, 900, 0x0002),
+        ];
+        assert_pick(&items, -1, Step::Rating, 2, 1);
+        // So for an element the monster is already vulnerable to.
+        let vulnerable = strongest_with(&items, &FIRE, -1, &|_| true, true);
+        assert_eq!((vulnerable.object_id, vulnerable.step), (2, Step::Rating));
+    }
+
+    #[test]
+    fn the_strongest_plain_weapon_of_the_element_wins() {
+        let items = [
+            hits(1, 500, weapon(1, "Fire Sword", 0x0010)),
+            hits(2, 400, weapon(2, "Flaming Sword", 0x0010)),
+            hits(3, 900, weapon(3, "Frost Sword", 0x0008)),
+        ];
+        assert_pick(&items, -1, Step::Element, 1, 2);
+    }
+
+    #[test]
+    fn the_other_steps_keep_the_ladders_pick() {
+        // A rated caster without an element.
+        let rated = |id, damage| EquipmentItem {
+            imbued_effect: 0x0001,
+            ..hits(id, damage, caster(id, "Critical Orb", 0))
+        };
+        assert_pick(
+            &[rated(1, 900), rated(2, 100)],
+            -1,
+            Step::CasterFallback,
+            2,
+            2,
+        );
+        // Any launcher.
+        let bow = |id, damage| hits(id, damage, launcher(1));
+        let pick = assert_pick(&[bow(1, 900), bow(2, 100)], -1, Step::AnyLauncher, 2, 2);
+        assert_eq!((pick.strength, pick.beat), (Some(10.0), None));
+        // The last resort.
+        let cold = |id, damage| hits(id, damage, weapon(id, "Frost Sword", 0x0008));
+        assert_pick(&[cold(1, 900), cold(2, 100)], -1, Step::LastResort, 2, 2);
+        assert_pick(&[], -1, Step::Nothing, 0, 0);
+    }
+
+    #[test]
+    fn weapons_of_another_skill_or_launcher_type_are_not_compared() {
+        let sword = |id, damage| hits(id, damage, weapon(id, "Fire Sword", 0x0010));
+        let axe = EquipmentItem {
+            weapon_skill: 45,
+            ..sword(1, 900)
+        };
+        assert_pick(
+            &[axe, sword(2, 400), sword(3, 300)],
+            -1,
+            Step::Element,
+            2,
+            3,
+        );
+        // One skill shoots both.
+        let fire = |id, damage, ammo| EquipmentItem {
+            damage_type: 0x0010,
+            ..hits(id, damage, launcher(ammo))
+        };
+        assert_pick(
+            &[fire(1, 900, 2), fire(2, 400, 1), fire(3, 300, 1)],
+            -1,
+            Step::Element,
+            2,
+            3,
+        );
+    }
+
+    /// Casters name no weapon skill: what they are cast with is the school.
+    #[test]
+    fn a_void_caster_is_not_compared_with_a_war_one() {
+        let orb = |id, damage, damage_type| EquipmentItem {
+            slayer_creature_type: 12,
+            ..hits(id, damage, caster(id, "Slayer Orb", damage_type))
+        };
+        let items = [
+            orb(1, 900, 0x0400),
+            orb(2, 400, 0x0008),
+            orb(3, 300, 0x0010),
+        ];
+        assert_pick(&items, 12, Step::Slayer, 2, 3);
+    }
+
+    #[test]
+    fn an_unknown_strength_leaves_the_ladders_pick() {
+        let sword = |id, damage| hits(id, damage, weapon(id, "Fire Sword", 0x0010));
+        let pick = assert_pick(&[sword(1, 900), sword(2, 0)], -1, Step::Element, 2, 2);
+        assert_eq!((pick.strength, pick.beat), (None, None));
+        // One that is not the pick is passed over; the others still count.
+        let items = [sword(1, 500), sword(2, 0), sword(3, 400)];
+        let pick = assert_pick(&items, -1, Step::Element, 1, 3);
+        assert_eq!(pick.beat.map(|beaten| beaten.object_id), Some(3));
+    }
+
+    #[test]
+    fn equal_strength_leaves_the_ladders_pick() {
+        let sword = |id, imbue| EquipmentItem {
+            imbued_effect: imbue,
+            ..hits(id, 400, weapon(id, "Fire Sword", 0x0010))
+        };
+        let pick = assert_pick(&[sword(1, 0), sword(2, 0)], -1, Step::Element, 2, 2);
+        assert_eq!(pick.beat.map(|beaten| beaten.object_id), Some(1));
+        assert_pick(&[sword(1, 4), sword(2, 4)], -1, Step::Rating, 1, 1);
+        // The same of two that both beat the pick.
+        let weak = hits(3, 300, weapon(3, "Fire Sword", 0x0010));
+        assert_pick(&[sword(1, 0), sword(2, 0), weak], -1, Step::Element, 2, 3);
+    }
+
+    /// A modifier worked out by taking a spell off again differs in the
+    /// last digits from one that never had it.
+    #[test]
+    fn a_difference_in_the_last_digits_is_no_difference() {
+        let items = [
+            caster(1, "Fire Wand", 0x0010),
+            caster(2, "Fire Orb", 0x0010),
+        ];
+        let strength = |item: &EquipmentItem| {
+            let value = if item.object_id == 1 {
+                1.1 + f64::from(0.07_f32) - 0.07
+            } else {
+                1.1
+            };
+            Some(Strength { value, skill: 0 })
+        };
+        assert!(strength(&items[0]).unwrap().value > strength(&items[1]).unwrap().value);
+        let pick = select(&Request {
+            items: &items,
+            is_profiled: &|_| true,
+            wanted: &FIRE,
+            species: -1,
+            can_deliver: &|_, _| true,
+            already_vulnerable: &|_| false,
+            war_trained: true,
+            void_trained: true,
+            exclude_object_id: 0,
+            strength: Some(&strength),
+        });
+        assert_eq!(pick.object_id, 2);
+    }
+
+    #[test]
+    fn the_next_best_weapon_is_the_second_strongest() {
+        let sword = |id, damage| hits(id, damage, weapon(id, "Fire Sword", 0x0010));
+        for order in [[300, 500, 400], [500, 400, 300], [400, 300, 500]] {
+            let items: Vec<_> = (1..)
+                .zip(order)
+                .map(|(id, damage)| sword(id, damage))
+                .collect();
+            let pick = strongest(&items, &FIRE, -1);
+            assert_eq!(pick.strength, Some(50.0), "{order:?}");
+            assert_eq!(pick.beat.map(|b| b.strength), Some(40.0), "{order:?}");
+        }
     }
 }

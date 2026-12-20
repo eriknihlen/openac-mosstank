@@ -14,7 +14,6 @@ use super::{
     is_known_dead,
 };
 use crate::MacroLogChannel;
-use crate::debuff;
 use crate::failure::CombatSuppressionReason;
 use crate::hunt::HuntRole;
 use crate::mover::{
@@ -48,8 +47,8 @@ impl CombatController {
         // monster arriving mid-fight can win, unless the fight is on a
         // monster the team debuffed and focus keeps it there.
         self.refresh_spell_catalogs(cx.automation);
-        let inventory = self.pass_inventory(cx.automation);
-        let equipment = self.pass_equipment(cx.automation);
+        let inventory = self.pass.inventory(cx.automation);
+        let equipment = self.pass.equipment(cx.automation);
         let (wielded_weapon, wielded_offhand) = wielded_pair(&equipment);
 
         let last_target = self.last_target_id;
@@ -263,22 +262,20 @@ impl CombatController {
         }
 
         let actions = rule.actions().clone();
-        let (weapon, offhand, element) =
-            self.resolve_wield_plan(cx, &actions, target, inventory, equipment);
-        let extra = self.resolve_extra_vulnerability(&actions, target);
-        let steps = debuff::build_chain(&actions, element, extra);
-        let mut needs_debuff = false;
-        for step in &steps {
-            if self.is_debuff_step_due(cx, step, target, inventory) {
-                needs_debuff = true;
-                break;
-            }
-        }
+        let (weapon, offhand, needs_debuff, urgency) = self.decide(cx, |decision, cx| {
+            let (weapon, offhand, element) =
+                decision.resolve_wield_plan(cx, &actions, target, inventory, equipment);
+            let needs_debuff = !decision
+                .due_debuffs(cx, &actions, target, inventory, 1)
+                .is_empty();
+            let urgency =
+                decision.debuff_urgency(cx.automation, target, element, weapon, equipment);
+            (weapon, offhand, needs_debuff, urgency)
+        });
         if !needs_debuff && !actions.attacks() && !actions.uses_streak() {
             self.pass_candidates.insert(target.object_id, None);
             return None;
         }
-        let urgency = self.debuff_urgency(cx.automation, target, element, weapon, equipment);
         let candidate = CombatTargetCandidate {
             target: target.clone(),
             priority: rule.priority(),
@@ -376,8 +373,8 @@ impl CombatController {
         }
         let combat = cx.automation.combat_snapshot();
         self.refresh_spell_catalogs(cx.automation);
-        let inventory = self.pass_inventory(cx.automation);
-        let equipment = self.pass_equipment(cx.automation);
+        let inventory = self.pass.inventory(cx.automation);
+        let equipment = self.pass.equipment(cx.automation);
         let (wielded_weapon, wielded_offhand) = wielded_pair(&equipment);
         let mut candidates = Vec::new();
         let range = self.approach_range(cx.settings);

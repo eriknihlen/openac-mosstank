@@ -85,6 +85,124 @@ client sees it, but only melee attacks use it. The page's row reads
 never with a bow, crossbow, thrown weapon, wand or nothing in hand
 (`docs/divergences.md`, BUFF-6).
 
+## Which weapon the automatic choice takes
+
+Where VTank's automatic weapon choice finds several weapons equally good (the
+same slayer, imbue, rating or plain element), it takes the last on the Items
+page, or the first among equal ratings. MossTank takes the one that hits
+hardest, as long as they use the same weapon skill and shoot the same kind of
+ammunition. A weapon named on the monster's rule always wins, and the off
+hand is chosen as before.
+
+How hard a weapon hits comes from its appraisal, without the character's
+buffs: the server adds Blood Drinker and the like to the weapon in hand, so
+it would otherwise look better than the ones in the pack. When that cannot be
+told (a weapon not appraised yet, or a spell MossTank has no number for),
+VTank's pick stays. MossTank appraises a listed weapon again by itself when
+that can help: once after it was tinkered or imbued, once after it came out
+of the hand if it was only ever appraised there, and once when the plugin was
+enabled after the weapon had been appraised. **Prefer the stronger of equal
+weapons** on the Items page, or `/vt opt set WeaponByDamage false`, switches
+it off (`docs/divergences.md`, COMBAT-10).
+
+## What the Items page says of the weapons
+
+Beside each weapon the Items page shows what the automatic choice goes by:
+
+- **Element**: what it strikes with, by its imbue or cleaving before the damage
+  it deals. `Ammunition` is a launcher that shoots whatever it is fed, `Spell`
+  a wand without an element of its own.
+- **Strength**: the number **Prefer the stronger of equal weapons** compares,
+  without the character's buffs. For a melee weapon it is the average damage of
+  a swing, all its strikes together (a two-handed weapon's, of one strike), for
+  a thrown one of a throw, for a bow, crossbow or atlatl its missile damage, and
+  for a caster what it adds to spells against monsters (`+12%`). Only weapons
+  of one skill are compared. `?` means it is not known: the weapon is not
+  appraised yet; a spell on it changes the damage by an amount MossTank has no
+  number for; or it was in hand and already appraised when the plugin was
+  enabled, and then the number comes once it is put away.
+- **Special**: the slayer and its species, the rend or the cleaving, and what
+  else it is rated by (armor rending, critical strike, crippling blow, armor
+  cleaving, crushing blow, biting strike).
+
+Below the list, **No weapon for:** names the elements a monster rule set to
+them would not strike with, by the fight's own choice of weapon and ammunition.
+Only the weapons the automatic choice may put in the main hand count (a click on
+Hands changes that). When none of them has the element, the fight takes a
+launcher, the last one listed, and shoots what ammunition of the element you
+have or can have made, also from a bow with an element of its own: a Fire Bow
+with lightning arrows covers Lightning. A wand counts only for a war mage with
+nothing else listed that strikes, since the fight never picks one otherwise; it
+then covers every element, as the spell is of the one the rule asks for. A void
+or drain mage's spells have no element to miss, so nothing is said. It says
+`Checking weapons...` until all of them are appraised.
+
+## Summoning essences on the Items page
+
+**Add my summons** lists every summoning essence you carry. You need not sort
+out the ones you cannot use: the summoner passes over an essence your level,
+Summoning skill or mastery does not allow and one with no uses left, and the
+page shows such a row greyed, with the reason in the Special column. Essences
+looted later need another press.
+
+Of the ones you can use, the summoner takes the element that suits the
+monster, then the higher pet level, then the higher **pet score**: the pet's
+estimated damage a second with the essence's bonuses (Damage, Crit and Crit
+damage). Higher is better. The score counts the pet's own hit (its kind and
+level), how often it attacks, and the bonuses; it leaves out the monster's
+armour and resistances, which are the same for every pet. An essence whose pet
+MossTank does not know shows `?` and keeps its place in the list. The row of
+the essence the last summon went out with is green, and the line under the
+buttons says which pet went out and for which monster. Selecting an essence
+prints the same score at the end of its info line (`docs/divergences.md`,
+COMBAT-11).
+
+## The Monster Rules window
+
+The rules of the Monsters page, for people who would rather not read its
+grid. **Open editor** on that page opens it, and so does its own button on the
+dock; it stays open when the main window is closed. Both show the same rules
+of the same profile, so a change in one shows in the other.
+
+- **The box completes a monster's name** from the game database: the rest of
+  the name in grey, and below it what Enter adds, with the monster's health and
+  the elements it is weakest to. Up and Down choose another match; monsters
+  near you come first. Once you have met a species, its word is offered as a
+  rule for all of it (`every Tusker`). An expression such as
+  `species==Tusker && range<10` is added as typed. **Add** always takes the
+  text as typed.
+- **Add selected** takes the monster selected in the world, and the **Nearby**
+  menu lists the monsters about that no rule names, nearest first.
+- **The list** shows the rules in the order they are tried. The rule for
+  everything else stands last, because it is used only when nothing else
+  matches; its place in the profile does not change. A rule that an earlier
+  one always takes the monster from is red, marked `!`, as are a second rule
+  for everything else and an expression that cannot be read; a name the game
+  database does not have is marked `?`. Select it to read why. With some
+  hundreds of rules the marks take a few seconds to appear.
+- A click only selects a rule. The buttons under the list act on the selected
+  one: **Delete**, **Move up** and **Move down**. **Undo delete** puts the last
+  one deleted back in its place, until the profile changes or you log out. A
+  button that cannot act now is greyed out, and its tooltip says why.
+- On the right, the selected rule in words: switches for what it casts, menus
+  for its priority, element, weapon, off hand and pet. The weapon can also be
+  **None (use a wand)**, and the off hand **Automatic shield**, **Automatic
+  weapon** or **Empty**: VTank's own choices, which the Monsters page does not
+  show.
+- **What the bot will do**, at the bottom, is about the monster selected in the
+  world: the rule it gets, the debuffs due on it in the order they are cast,
+  and the attack, with the weapon and why it was picked (`Silver Fire Sword,
+  fire, 52 per hit; next best Iron Fire Sword, 47`). The fight's own decisions
+  are asked step by step, each debuff counted as landed for what follows, and
+  asking changes nothing. A monster too far off is shown as it will be met at
+  the attack distance, and said to be out of reach. Where the fight cannot do
+  what the rule asks, it says so: no wand on the Items page, or a launcher
+  without ammunition of the element, which shoots on with what is in the
+  quiver. What is settled only during the fight is not shown: whether a wall
+  is in the way, the finishing streak, a ring (it counts the monsters about),
+  a drain, and the element of a rule with random damage. Selecting a monster selects its
+  rule once; one the bot selects to attack leaves your rule selected.
+
 ## The UB looter
 
 A port of UtilityBelt's looter: it takes what the **active loot profile**

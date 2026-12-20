@@ -13,7 +13,9 @@
 // The C#'s boolean forms are kept as written, to read beside it.
 #![allow(clippy::nonminimal_bool)]
 
+mod coverage;
 mod debuffs;
+mod decision;
 mod equip;
 mod magic;
 mod results;
@@ -23,10 +25,7 @@ mod targets;
 use std::collections::{HashMap, HashSet};
 
 use ac_plugin_abi::combat::{CombatMode, CombatTarget};
-use ac_plugin_abi::items::{EquipmentItem, InventoryItem};
 use ac_plugin_abi::magic::SpellInfo;
-use ac_plugin_abi::projectile::ProjectilePathResult;
-use ac_plugin_abi::world::ProjectilePathKind;
 use mosstank_automation::Automation;
 use mosstank_automation::cast_tracker::{
     SharedCastTracker, SpellCastOutcomeInfo, SpellCastTracker,
@@ -39,7 +38,8 @@ use mosstank_settings::model::{CombatSettings, VitalSettings};
 use mosstank_settings::monster::{MonsterActionFlags, MonsterRuleActions, ResolvedMonsterRule};
 use openac_plugin_compat::number::format_f32;
 
-use crate::debuff::{DebuffIdentity, DebuffLines, DebuffTracker};
+use crate::assessments::WeaponAssessments;
+use crate::debuff::DebuffTracker;
 use crate::failure::CombatFailureTracker;
 use crate::gate::{CombatModeGate, SharedCombatModeGate};
 use crate::health::MonsterHealthTracker;
@@ -49,6 +49,12 @@ use crate::mover::{NO_FACE_HEADING_STAMP, NavigationMover};
 use crate::selection::CombatTargetCandidate;
 use crate::{MacroLog, MacroLogChannel, post};
 
+pub use coverage::{CoverageSearch, ElementCoverage};
+use decision::PassMemory;
+pub use decision::{
+    EquipmentPlan, ForeseenAmmunition, ForeseenAttack, ForeseenSpell, Foresight, ForesightSearch,
+    ForesightStep, Look, Meeting, Reach, WeaponChoice,
+};
 pub use equip::{AmmunitionPlan, is_profiled};
 
 /// Who is told each new status line of the fight.
@@ -66,6 +72,17 @@ pub trait AmmunitionCrafting {
         name: &str,
         count: i32,
     ) -> Option<u32>;
+    /// Whether `count` of `name` can be made now. Only looks.
+    fn can_make(
+        &self,
+        automation: &mut dyn Automation,
+        combat: &CombatSettings,
+        name: &str,
+        count: i32,
+    ) -> bool;
+    /// The fight counted on [`Self::can_make`]: what the crafting has to say
+    /// about being asked, it says now.
+    fn was_asked(&mut self, automation: &mut dyn Automation);
     /// Starts a plan; true when it went out.
     fn request(
         &mut self,
@@ -288,18 +305,8 @@ pub struct CombatController {
     observed_attack_cast_completion: i64,
     pending_physical_target: u32,
     pending_attack_spell: u32,
-    pass_elements: Vec<(MonsterRuleActions, u32, MonsterDamageType)>,
-    pass_debuff_sources: HashMap<(DebuffIdentity, u32), Vec<CombatDebuffSource>>,
-    pass_clearance: Vec<((u32, ProjectilePathKind), ProjectilePathResult)>,
-    pass_debuff_spells: HashMap<DebuffIdentity, Option<SpellInfo>>,
-    /// Whether this pass has sorted every known combat spell into
-    /// `pass_debuff_spells` (each debuff's strongest).
-    pass_debuff_spells_complete: bool,
-    /// Which spells are which debuff, read from the spell table once a
-    /// pass.
-    pass_debuff_lines: Option<std::rc::Rc<DebuffLines>>,
-    pass_deliverable: HashMap<(MonsterDamageType, u32), bool>,
-    pass_components: HashMap<u32, bool>,
+    /// What this pass has asked already.
+    pass: PassMemory,
     pass_invalid_targets: HashSet<u32>,
     plan_kept_the_monster_in_play: bool,
     /// The spell is being chosen ahead of wielding: warnings wait for the
@@ -309,11 +316,6 @@ pub struct CombatController {
     pass_candidates: HashMap<u32, Option<CombatTargetCandidate>>,
     pass_candidate_range: f64,
     pass_target_reasons: HashMap<u32, String>,
-    pass_equipment: Option<Vec<EquipmentItem>>,
-    pass_inventory: Option<std::rc::Rc<[InventoryItem]>>,
-    pass_spell_refusals: HashMap<u32, (String, i32, String)>,
-    pass_ammunition_counts: Option<HashMap<String, i32>>,
-    pass_ammunition_answers: HashMap<String, bool>,
     pending_attack_target: u32,
     last_target_id: u32,
     pending_item_debuff: Option<PendingItemDebuff>,
@@ -363,6 +365,7 @@ pub struct CombatController {
     /// stops belong to the binder.
     owns_gate_stops: bool,
     gate_ammunition_plan: Option<AmmunitionPlan>,
+    weapon_assessments: WeaponAssessments,
     swing_armed: bool,
     swing_timer_running: bool,
     swing_target_id: u32,
@@ -441,14 +444,7 @@ impl CombatController {
             observed_attack_cast_completion: 0,
             pending_physical_target: 0,
             pending_attack_spell: 0,
-            pass_elements: Vec::new(),
-            pass_debuff_sources: HashMap::new(),
-            pass_clearance: Vec::new(),
-            pass_debuff_spells: HashMap::new(),
-            pass_debuff_spells_complete: false,
-            pass_debuff_lines: None,
-            pass_deliverable: HashMap::new(),
-            pass_components: HashMap::new(),
+            pass: PassMemory::default(),
             pass_invalid_targets: HashSet::new(),
             plan_kept_the_monster_in_play: false,
             planning_ahead: false,
@@ -456,11 +452,6 @@ impl CombatController {
             pass_candidates: HashMap::new(),
             pass_candidate_range: f64::NAN,
             pass_target_reasons: HashMap::new(),
-            pass_equipment: None,
-            pass_inventory: None,
-            pass_spell_refusals: HashMap::new(),
-            pass_ammunition_counts: None,
-            pass_ammunition_answers: HashMap::new(),
             pending_attack_target: 0,
             last_target_id: 0,
             pending_item_debuff: None,
@@ -503,6 +494,7 @@ impl CombatController {
             gate,
             owns_gate_stops: true,
             gate_ammunition_plan: None,
+            weapon_assessments: WeaponAssessments::default(),
             swing_armed: false,
             swing_timer_running: false,
             swing_target_id: 0,
@@ -633,6 +625,12 @@ impl CombatController {
         }
     }
 
+    /// What the weapons' appraisals said of their strength; the shell tells
+    /// it the client's object changes and placements.
+    pub fn weapon_assessments(&mut self) -> &mut WeaponAssessments {
+        &mut self.weapon_assessments
+    }
+
     /// The game database every decision reads.
     #[must_use]
     pub fn game_info(&self) -> &VtankGameInfoDatabase {
@@ -676,6 +674,13 @@ impl CombatController {
     #[must_use]
     pub fn last_focus_decision(&self) -> Option<&crate::selection::FocusDecision> {
         self.last_focus_decision.as_ref()
+    }
+
+    /// The place among the rules of the one the monster being fought got;
+    /// `None` without a monster, or for the built-in fallback.
+    #[must_use]
+    pub fn target_rule_index(&self) -> Option<usize> {
+        self.target_rule.as_ref()?.index
     }
 
     /// The mode line for the panel.
@@ -978,48 +983,14 @@ impl CombatController {
         }
     }
 
-    fn pass_equipment(&mut self, automation: &mut dyn Automation) -> Vec<EquipmentItem> {
-        if let Some(equipment) = &self.pass_equipment {
-            return equipment.clone();
-        }
-        let equipment = if automation.equipment_available() {
-            automation.owned_equipment()
-        } else {
-            Vec::new()
-        };
-        self.pass_equipment = Some(equipment.clone());
-        equipment
-    }
-
-    fn pass_inventory(&mut self, automation: &mut dyn Automation) -> std::rc::Rc<[InventoryItem]> {
-        if let Some(inventory) = &self.pass_inventory {
-            return std::rc::Rc::clone(inventory);
-        }
-        let inventory = automation.owned_items_shared();
-        self.pass_inventory = Some(std::rc::Rc::clone(&inventory));
-        inventory
-    }
-
     fn clear_pass_memos(&mut self) {
-        self.pass_elements.clear();
-        self.pass_debuff_sources.clear();
-        self.pass_debuff_spells.clear();
-        self.pass_debuff_spells_complete = false;
-        self.pass_debuff_lines = None;
-        self.pass_deliverable.clear();
-        self.pass_components.clear();
-        self.pass_spell_refusals.clear();
-        self.pass_clearance.clear();
-        self.pass_ammunition_counts = None;
-        self.pass_ammunition_answers.clear();
+        self.pass = PassMemory::default();
         self.gate_ammunition_plan = None;
         self.pass_invalid_targets.clear();
         self.pass_cleared_actions.clear();
         self.pass_candidates.clear();
         self.pass_target_reasons.clear();
         self.pass_candidate_range = f64::NAN;
-        self.pass_equipment = None;
-        self.pass_inventory = None;
     }
 
     // --- The macro's switch.
@@ -1257,7 +1228,7 @@ impl CombatController {
 
     fn run_attack_loop(&mut self, cx: &mut Ctx<'_>, budget: i32) {
         for attempt in 0..budget {
-            self.pass_debuff_sources.clear();
+            self.pass.debuff_sources.clear();
             if attempt > 0 {
                 self.refresh_target(cx);
             }

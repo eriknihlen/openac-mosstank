@@ -1,4 +1,4 @@
-//! The fifteen windows as the client holds them: registered with the
+//! The windows as the client holds them: registered with the
 //! descriptors `MossTankPlugin.Initialize` gives, every value binding pushed
 //! with a value of its kind, and every handler answered by the shell.
 
@@ -318,6 +318,35 @@ fn the_inventory_window_sits_on_the_dock_with_its_own_icon() {
     assert_eq!(INVENTORY_ICON_SURFACE_ID, 0x0600_1BAF);
     assert_eq!(inventory.descriptor.icon_text.as_deref(), Some("IN"));
     assert!(!inventory.descriptor.start_visible);
+}
+
+// The Monster Rules window: on the dock with an icon no other window has,
+// closed until opened, and open without the main window.
+#[test]
+fn the_monster_rules_window_sits_on_the_dock_and_opens_on_its_own() {
+    let (mut world, mut plugin) = fresh();
+    let icons: Vec<u32> = (WINDOWS.iter().filter_map(|window| window.icon))
+        .map(|icon| icon.0)
+        .collect();
+    let shown = |world: &World, window: &str| {
+        let panel = world
+            .fake
+            .ui
+            .panels()
+            .find(|panel| panel.descriptor.window_id == window)
+            .unwrap();
+        (
+            panel.descriptor.show_in_side_panel,
+            panel.requested_visible,
+            panel.descriptor.icon_surface_id,
+        )
+    };
+    let (on_dock, visible, icon) = shown(&world, "monster-rules");
+    assert!(on_dock && !visible);
+    assert_eq!(icons.iter().filter(|other| **other == icon).count(), 1);
+    act(&mut world, &mut plugin, "OpenMonsterRules");
+    assert!(shown(&world, "monster-rules").1);
+    assert!(!shown(&world, "main").1, "the main window stays closed");
 }
 
 // The Mag tab's button opens it.

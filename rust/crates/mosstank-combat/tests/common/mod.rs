@@ -73,6 +73,8 @@ pub struct FakeAutomation {
     pub cast_spell_ids: Vec<u32>,
     pub equipment_items: Vec<EquipmentItem>,
     pub unowned_equipment_ids: HashSet<u32>,
+    /// The equipment not appraised yet.
+    pub unassessed_ids: Vec<u32>,
     pub world_only_object_ids: HashSet<u32>,
     pub last_equip_object_id: u32,
     pub item_entries: Vec<InventoryItem>,
@@ -126,6 +128,9 @@ pub struct FakeAutomation {
     pub character_skills: Vec<Skill>,
     pub selected: Option<u32>,
     pub infos: Vec<String>,
+    /// What an appraisal of an object said, with the spells it listed.
+    pub assessments: HashMap<u32, (ItemProperties, Vec<u32>)>,
+    pub active_enchantments: Vec<ActiveEnchantment>,
 }
 
 impl Default for FakeAutomation {
@@ -155,6 +160,7 @@ impl Default for FakeAutomation {
             cast_spell_ids: Vec::new(),
             equipment_items: Vec::new(),
             unowned_equipment_ids: HashSet::new(),
+            unassessed_ids: Vec::new(),
             world_only_object_ids: HashSet::new(),
             last_equip_object_id: 0,
             item_entries: Vec::new(),
@@ -210,6 +216,8 @@ impl Default for FakeAutomation {
             character_skills: vec![skill(54, "Summoning", Training::Trained, 300)],
             selected: None,
             infos: Vec::new(),
+            assessments: HashMap::new(),
+            active_enchantments: Vec::new(),
         }
     }
 }
@@ -456,6 +464,9 @@ impl Automation for FakeAutomation {
     }
 
     fn item_properties(&mut self, object_id: u32) -> Option<ItemProperties> {
+        if let Some((properties, _)) = self.assessments.get(&object_id) {
+            return Some(properties.clone());
+        }
         self.item_entries
             .iter()
             .any(|item| item.object_id == object_id)
@@ -479,8 +490,12 @@ impl Automation for FakeAutomation {
                 item_type: item.item_type,
                 container_id: item.container_id,
                 wielder_id: item.wielder_id,
-                last_id_time: 1,
+                last_id_time: i32::from(!self.unassessed_ids.contains(&item.object_id)),
                 is_owned: !self.unowned_equipment_ids.contains(&item.object_id),
+                spell_ids: self
+                    .assessments
+                    .get(&item.object_id)
+                    .map_or_else(Vec::new, |(_, spells)| spells.clone()),
                 ..WorldObject::default()
             });
         }
@@ -530,6 +545,10 @@ impl Automation for FakeAutomation {
 
     fn attributes(&mut self) -> Vec<Attribute> {
         Vec::new()
+    }
+
+    fn active_enchantments(&mut self) -> Vec<ActiveEnchantment> {
+        self.active_enchantments.clone()
     }
 
     fn timed_enchantments(&mut self) -> Vec<ActiveEnchantment> {

@@ -1108,6 +1108,28 @@ impl mosstank_combat::controller::AmmunitionCrafting for CraftingHook<'_> {
         Some(self.crafting.hand_out(plan))
     }
 
+    fn can_make(
+        &self,
+        automation: &mut dyn mosstank_automation::Automation,
+        combat: &mosstank_settings::model::CombatSettings,
+        name: &str,
+        count: i32,
+    ) -> bool {
+        let mut turn = mosstank_loot::crafting::CraftTurn {
+            automation,
+            settings: self.inventory,
+            profiles: combat,
+            vitals: self.vitals,
+        };
+        self.crafting
+            .look_for_request_plan(&mut turn, name, count)
+            .is_some()
+    }
+
+    fn was_asked(&mut self, automation: &mut dyn mosstank_automation::Automation) {
+        self.crafting.was_asked(automation);
+    }
+
     fn request(
         &mut self,
         automation: &mut dyn mosstank_automation::Automation,

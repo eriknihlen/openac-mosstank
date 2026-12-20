@@ -301,14 +301,21 @@ fn buff_description(family: &str, tier: i32) -> String {
 }
 
 /// The spell table: the 6266 spells of the generated id table, with
-/// families, ranks, schools and texts the size of the client's.
+/// families, ranks, schools and texts the size of the client's. The debuffs
+/// are as the client has them, so that the fight knows them for debuffs.
 fn spell_table() -> Vec<SpellInfo> {
+    // Apart from the debuffs' families.
+    const FIRST_FAMILY: u32 = 10_000;
+    let debuffs: HashMap<u32, SpellInfo> = mosstank_combat::testing::debuff_spells()
+        .into_iter()
+        .map(|spell| (spell.spell_id, spell))
+        .collect();
     let mut families: HashMap<String, u32> = HashMap::new();
     mosstank_data::spell_id::ALL
         .iter()
         .map(|entry| {
             let name = entry.name.unwrap_or(entry.ident).to_owned();
-            let next = u32::try_from(families.len()).unwrap_or(0) + 1;
+            let next = u32::try_from(families.len()).unwrap_or(0) + FIRST_FAMILY;
             let family = *families.entry(family_key(&name)).or_insert(next);
             let tier = tier_of(&name);
             let war = WAR_WORDS.iter().any(|word| name.contains(word));
@@ -322,6 +329,13 @@ fn spell_table() -> Vec<SpellInfo> {
                 31
             };
             let self_buff = name.contains(" Self") && !war;
+            if let Some(debuff) = debuffs.get(&entry.id) {
+                return SpellInfo {
+                    description: buff_description(&family_key(&name), tier),
+                    formula_component_ids: vec![0x2B, 0x31, 0x40, 0x4F, 0x56],
+                    ..debuff.clone()
+                };
+            }
             SpellInfo {
                 spell_id: entry.id,
                 description: buff_description(&family_key(&name), tier),
@@ -1611,6 +1625,548 @@ fn the_inventory_search_fits() {
     println!("{report}");
     assert_no_file_rewritten(&session, &report);
     assert_within_margin(&cases, &report);
+}
+
+/// The Monster Rules window on the heavy character in the crowded town, with
+/// the whole game database (the memory limit holds its spelled names too),
+/// 150 rules with patterns among them and the pack's weapons on the Items
+/// page: opened, shown, a name typed a key at a time, a match chosen and
+/// added, a rule deleted, put back, moved and changed.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn the_monster_rules_window_fits() {
+    use ac_plugin_abi::ui::ActionValue;
+    let (mut plugin, mut session, names) = monster_rules_town();
+    let mut cases = Cases::default();
+    let text = |text: &str| ActionValue::Text(text.to_owned());
+    let specs: Vec<String> = names
+        .iter()
+        .step_by(19)
+        .take(150)
+        .enumerate()
+        .map(|(index, name)| {
+            let name = spec_of(name);
+            match index % 15 {
+                0 => format!("name#^{name}$"),
+                1 => format!("species==mosswart && name!={name}"),
+                _ => name,
+            }
+        })
+        .collect();
+    add_monster_rules(&mut plugin, &mut session, &specs);
+    let selected = session.world.automation().hostile_targets[40].object_id;
+
+    // What an edit costs on the Monsters page, the window closed.
+    act(
+        &mut plugin,
+        &mut session,
+        &mut cases,
+        "monsters page: an edit",
+        "CycleMonsterPriorityAt",
+        ActionValue::Int(30),
+    );
+    act(
+        &mut plugin,
+        &mut session,
+        &mut cases,
+        "monster rules: open the window",
+        "OpenMonsterRules",
+        ActionValue::None,
+    );
+    for _ in 0..120 {
+        let fuel = tick(&mut plugin, &mut session);
+        cases.add("monster rules: tick (shown)", fuel);
+    }
+    // A monster selected, by a rule that asks for every debuff: what the
+    // bot will do is worked out twice a second.
+    session.world.select_object(selected);
+    for _ in 0..60 {
+        let fuel = tick(&mut plugin, &mut session);
+        cases.add("monster rules: tick (a monster selected)", fuel);
+    }
+    for switch in [
+        "Imperil",
+        "Vulnerability",
+        "Yield",
+        "Fester",
+        "Broadside",
+        "GravityWell",
+        "Weakening",
+        "Festering",
+        "Corruption",
+        "Destructive",
+        "Corrosion",
+    ] {
+        let handler = format!("ToggleMonsterRule{switch}");
+        let action = ui_action(&session, &handler, ActionValue::None);
+        send(&mut plugin, &mut session, &action);
+    }
+    for _ in 0..120 {
+        let fuel = tick(&mut plugin, &mut session);
+        cases.add("monster rules: tick (a plan with debuffs)", fuel);
+    }
+    let plan = |row: u32| monster_rules_value(&session, &format!("MonsterPlanText{row}"));
+    println!("the plan: {} / {} / {}", plan(1), plan(2), plan(3));
+    assert!(plan(1).contains(", by "), "{}", plan(1));
+    // One letter matches most of the list.
+    let typed = &names[1400];
+    for end in 1..=typed.len() {
+        act(
+            &mut plugin,
+            &mut session,
+            &mut cases,
+            "monster rules: a key typed",
+            "SetMonsterRulesDraft",
+            text(&typed[..end]),
+        );
+        for _ in 0..8 {
+            let fuel = tick(&mut plugin, &mut session);
+            cases.add("monster rules: tick (typed)", fuel);
+        }
+    }
+    let most = ["e", "a", "range>5 && name==a", "nobody has this name"];
+    for (handler, value) in most
+        .iter()
+        .map(|typed| ("SetMonsterRulesDraft", text(typed)))
+        .chain([
+            ("SetMonsterRulesDraft", text("a")),
+            ("NextMonsterSuggestion", ActionValue::None),
+            ("NextMonsterSuggestion", ActionValue::None),
+            ("PreviousMonsterSuggestion", ActionValue::None),
+            ("SubmitMonsterRulesDraft", text("a")),
+            ("SelectMonsterRulesRow", ActionValue::Int(30)),
+            ("DeleteChosenMonsterRule", ActionValue::None),
+            ("UndoMonsterRuleDelete", ActionValue::None),
+            ("MoveChosenMonsterRuleDown", ActionValue::None),
+            ("ToggleMonsterRuleImperil", ActionValue::None),
+            ("SetMonsterRuleDamage", text("Fire")),
+            ("SetMonsterRuleWeapon", text("Automatic")),
+        ])
+    {
+        let case = match &value {
+            ActionValue::Text(typed) => format!("monster rules: {handler} {typed}"),
+            _ => format!("monster rules: {handler}"),
+        };
+        act(&mut plugin, &mut session, &mut cases, &case, handler, value);
+    }
+    let shown: BTreeMap<String, String> = session
+        .world
+        .fake
+        .ui
+        .panels()
+        .find(|panel| panel.descriptor.window_id == "monster-rules")
+        .expect("the window")
+        .values
+        .iter()
+        .map(|(name, value)| (name.clone(), format!("{value:?}")))
+        .collect();
+    assert!(
+        shown["MonsterRulesNames"].matches("\", \"").count() >= 120,
+        "the rules are listed: {}",
+        shown["MonsterRulesNames"]
+    );
+    assert!(
+        shown["MonsterRulesNearbyCaption"].contains("Nearby ("),
+        "{}",
+        shown["MonsterRulesNearbyCaption"]
+    );
+    let cases = cases.all();
+    let report = report(&cases);
+    println!("{report}");
+    assert_within_margin(&cases, &report);
+}
+
+/// The heavy character in the crowded town with the whole game database, the
+/// pack's weapons on the Items page and a hundred monsters about, each
+/// another one of the database's; and the database's monsters.
+fn monster_rules_town() -> (Plugin, Session, Vec<String>) {
+    use ac_plugin_abi::ui::ActionValue;
+    let wasm = std::fs::read(wasm_path()).expect("the release mosstank.wasm (build it first)");
+    let game_database = game_database();
+    let names: Vec<String> =
+        mosstank_formats::gameinfo::VtankGameInfoDatabase::parse(&game_database)
+            .expect("the game database")
+            .monster_names()
+            .to_vec();
+    assert_eq!(names.len(), 2857);
+    let mut session = new_session();
+    session
+        .world
+        .profiles
+        .insert("gameinfodb.ugd", &game_database);
+    session
+        .world
+        .plugin_data
+        .insert("gamedb/last-check.txt", "2026-10-13T19:00:00.0000000Z");
+    let (mut plugin, _) = Plugin::load(&wasm, DEFAULT_MEMORY_MIB).expect("load");
+    plugin.enable(&start_info(), &mut session).expect("enable");
+    log_in_heavy(&mut plugin, &mut session);
+    for item in heavy::inventory().iter().filter_map(|c| c.item.as_ref()) {
+        if item.item_type == 1 && session.world.automation().selected != Some(item.object_id) {
+            session.world.select_object(item.object_id);
+            let add = ui_action(&session, "AddSelectedItem", ActionValue::None);
+            send(&mut plugin, &mut session, &add);
+        }
+    }
+    let mut targets = heavy::hostile_targets(&heavy::surroundings(), monster());
+    for (index, target) in targets.iter_mut().enumerate() {
+        target.name.clone_from(&names[index * 23]);
+        target.species_id = 1 + i32::try_from(index % 40).expect("a small number");
+        target.species_name = format!("Species {}", index % 40);
+    }
+    session.world.automation().hostile_targets = targets;
+    (plugin, session, names)
+}
+
+/// A monster's name as a rule spells it.
+fn spec_of(name: &str) -> String {
+    name.chars()
+        .flat_map(|c| {
+            (!c.is_alphabetic() && c != ' ')
+                .then_some('\\')
+                .into_iter()
+                .chain([c])
+        })
+        .collect()
+}
+
+/// Adds rules on the Monsters page.
+fn add_monster_rules(plugin: &mut Plugin, session: &mut Session, specs: &[String]) {
+    use ac_plugin_abi::ui::ActionValue;
+    for spec in specs {
+        for (handler, value) in [
+            ("SetMonsterExpressionDraft", ActionValue::Text(spec.clone())),
+            ("AddMonsterRule", ActionValue::None),
+        ] {
+            let action = ui_action(session, handler, value);
+            send(plugin, session, &action);
+        }
+    }
+}
+
+/// The Monster Rules window with 500 rules: a fifth of them patterns, above
+/// the names they are all held against, so finding the rules that never run
+/// is the most work it can be. Opened, shown until the hidden rule is marked,
+/// then changed. Changes are measured on a list of 250: with 500 the saving
+/// of the profile alone, which either page does for every change, takes two
+/// fifths of a call's budget.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn the_monster_rules_window_fits_a_long_list() {
+    use ac_plugin_abi::ui::ActionValue;
+    for rules in [250, 500] {
+        let (mut plugin, mut session, names) = monster_rules_town();
+        let mut cases = Cases::default();
+        let patterns = rules / 5;
+        let specs: Vec<String> = names
+            .iter()
+            .step_by(5)
+            .take(rules - 1)
+            .enumerate()
+            .map(|(index, name)| match index {
+                index if index < patterns => format!("name#^{}$", spec_of(name)),
+                _ => spec_of(name),
+            })
+            // A name the last of the patterns takes.
+            .chain([spec_of(&names[(patterns - 1) * 5])])
+            .collect();
+        add_monster_rules(&mut plugin, &mut session, &specs);
+        let mut act = |plugin: &mut Plugin, session: &mut Session, case: &str, handler, value| {
+            act(
+                plugin,
+                session,
+                &mut cases,
+                &format!("{rules} monster rules: {case}"),
+                handler,
+                value,
+            );
+        };
+        act(
+            &mut plugin,
+            &mut session,
+            "open the window",
+            "OpenMonsterRules",
+            ActionValue::None,
+        );
+        let mut ticks = Vec::new();
+        let mut marked = 0;
+        for _ in 0..3600 {
+            ticks.push(tick(&mut plugin, &mut session));
+            if monster_rules_value(&session, "MonsterRulesMarks").contains('!') {
+                break;
+            }
+            marked += 1;
+        }
+        assert!(marked < 3600, "the hidden rule is never marked");
+        let last = session.world.automation().hostile_targets[40].object_id;
+        session.world.select_object(last);
+        for _ in 0..240 {
+            ticks.push(tick(&mut plugin, &mut session));
+        }
+        assert!(monster_rules_value(&session, "MonsterPlanText1").contains(", by "));
+        let changes = [
+            ("a click", "SelectMonsterRulesRow", ActionValue::Int(200)),
+            ("a switch", "ToggleMonsterRuleImperil", ActionValue::None),
+            ("a move", "MoveChosenMonsterRuleUp", ActionValue::None),
+            ("a delete", "DeleteChosenMonsterRule", ActionValue::None),
+            ("an undo", "UndoMonsterRuleDelete", ActionValue::None),
+        ];
+        let measured = if rules > 250 { 1 } else { changes.len() };
+        for (case, handler, value) in changes.into_iter().take(measured) {
+            act(&mut plugin, &mut session, case, handler, value);
+            for _ in 0..30 {
+                ticks.push(tick(&mut plugin, &mut session));
+            }
+        }
+        for fuel in ticks {
+            cases.add(&format!("{rules} monster rules: tick"), fuel);
+        }
+        println!("{rules} rules: the hidden one is marked after {marked} ticks");
+        let cases = cases.all();
+        let report = report(&cases);
+        println!("{report}");
+        assert_within_margin(&cases, &report);
+    }
+}
+
+/// Makes `most` weapons of the pack known to the client, launchers of every
+/// type among them and none with cold or acid, and lists them on the Items
+/// page.
+fn list_weapons<'c>(
+    plugin: &mut Plugin,
+    session: &mut Session,
+    carried: &'c [Created],
+    most: usize,
+) -> Vec<&'c Created> {
+    use ac_plugin_abi::items::EquipmentItem;
+    use ac_plugin_abi::ui::ActionValue;
+    use ac_plugin_abi::world::ObjectClass;
+    let mut weapons: Vec<&Created> = Vec::new();
+    for (index, created) in carried.iter().enumerate() {
+        let Some(item) = &created.item else { continue };
+        let launcher = item.object_class == ObjectClass::MissileWeapon;
+        if !launcher
+            && !matches!(
+                item.object_class,
+                ObjectClass::MeleeWeapon | ObjectClass::WandStaffOrb
+            )
+        {
+            continue;
+        }
+        let automation = session.world.automation();
+        // A bow, a crossbow or an atlatl.
+        let ammo_type = if launcher { 1 << (index % 3) } else { 0 };
+        for owned in &mut automation.item_entries {
+            if owned.object_id == item.object_id {
+                owned.ammo_type = ammo_type;
+            }
+        }
+        automation.equipment.push(EquipmentItem {
+            object_id: item.object_id,
+            name: item.name.clone(),
+            item_type: item.item_type,
+            valid_locations: item.valid_locations,
+            container_id: item.container_id,
+            // Slash, pierce, bludgeon, fire or lightning.
+            damage_type: if launcher {
+                0
+            } else {
+                [0x01, 0x02, 0x04, 0x10, 0x40][index % 5]
+            },
+            ammo_type,
+            stack_size: 1,
+            object_class: item.object_class,
+            imbued_effect: 1 << (index % 10),
+            slayer_creature_type: 14,
+            ..EquipmentItem::default()
+        });
+        weapons.push(created);
+        if weapons.len() == most {
+            break;
+        }
+    }
+    for created in &weapons {
+        session.world.select_object(created.object.object_id);
+        let add = ui_action(session, "AddSelectedItem", ActionValue::None);
+        send(plugin, session, &add);
+    }
+    weapons
+}
+
+/// What the bot will do to the monster selected, by rules that ask for every
+/// debuff, with few and with many weapons listed: as dear as it gets with a
+/// rolled element, whose vulnerabilities are all looked at.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn what_the_bot_will_do_fits_with_any_number_of_weapons() {
+    use ac_plugin_abi::ui::ActionValue;
+    let mut all = Vec::new();
+    for listed in [10, 30, usize::MAX] {
+        let (mut plugin, mut session, _) = monster_rules_town();
+        let mut cases = Cases::default();
+        let carried = heavy::inventory();
+        let weapons = list_weapons(&mut plugin, &mut session, &carried, listed).len();
+        let press = |plugin: &mut Plugin, session: &mut Session, handler: &str, value| {
+            let action = ui_action(session, handler, value);
+            send(plugin, session, &action);
+        };
+        press(
+            &mut plugin,
+            &mut session,
+            "OpenMonsterRules",
+            ActionValue::None,
+        );
+        let target = session.world.automation().hostile_targets[40].object_id;
+        session.world.select_object(target);
+        for switch in [
+            "Imperil",
+            "Vulnerability",
+            "Yield",
+            "Fester",
+            "Broadside",
+            "GravityWell",
+            "Weakening",
+            "Festering",
+            "Corruption",
+            "Destructive",
+            "Corrosion",
+        ] {
+            let handler = format!("ToggleMonsterRule{switch}");
+            press(&mut plugin, &mut session, &handler, ActionValue::None);
+        }
+        for damage in ["Automatic", "Fire", "Random"] {
+            press(
+                &mut plugin,
+                &mut session,
+                "SetMonsterRuleDamage",
+                ActionValue::Text(damage.to_owned()),
+            );
+            for _ in 0..240 {
+                let fuel = tick(&mut plugin, &mut session);
+                cases.add(&format!("a plan: {weapons} weapons, {damage}"), fuel);
+            }
+            let rows: Vec<String> = (1..=5)
+                .map(|row| monster_rules_value(&session, &format!("MonsterPlanText{row}")))
+                .collect();
+            println!("{weapons} weapons, {damage}: {}", rows.join(" / "));
+            assert!(rows[1].contains("peril"), "a plan with debuffs: {rows:?}");
+        }
+        all.extend(cases.all());
+    }
+    let report = report(&all);
+    println!("{report}");
+    assert_within_margin(&all, &report);
+}
+
+/// The Items page with every weapon of the heavy character's pack on it (some
+/// hundred and fifty), none of them with cold or acid and launchers of every
+/// type among them, so every kind of ammunition is looked for, also among
+/// what could be made: opened, shown, a weapon appraised, arrows shot, a
+/// Hands cell clicked. Shown and left alone, its columns are not worked out
+/// again, and the fight is asked again two seconds after each answer.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn the_items_page_fits_a_long_list() {
+    use ac_plugin_abi::ui::ActionValue;
+    let (mut plugin, mut session, _) = monster_rules_town();
+    let mut cases = Cases::default();
+    let carried = heavy::inventory();
+    let weapons = list_weapons(&mut plugin, &mut session, &carried, usize::MAX);
+    for (case, handler) in [
+        ("items page: open the window", "ShowMainWindow"),
+        ("items page: shown", "ShowItems"),
+    ] {
+        act(
+            &mut plugin,
+            &mut session,
+            &mut cases,
+            case,
+            handler,
+            ActionValue::None,
+        );
+    }
+    let mut asked = 0;
+    for _ in 0..480 {
+        let fuel = tick(&mut plugin, &mut session);
+        asked += fuel.imports.get("equipment_owned").copied().unwrap_or(0);
+        cases.add("items page: tick (shown)", fuel);
+    }
+    // 7.2 seconds.
+    println!("the equipment was read {asked} times in 480 ticks");
+    assert!((2..=4).contains(&asked), "{asked}");
+    for round in 0..8 {
+        let appraised = object_change(
+            ObjectChangeKind::IdentReceived,
+            9000 + round,
+            weapons[usize::try_from(round).unwrap_or(0) * 7],
+        );
+        let fuel = send(&mut plugin, &mut session, &appraised);
+        cases.add("items page: a weapon appraised", fuel);
+        for _ in 0..40 {
+            // Every shot changes the stack of arrows in the pack.
+            let automation = session.world.automation();
+            if let Some(item) = automation.item_entries.last_mut() {
+                item.stack_size += 1;
+            }
+            let fuel = tick(&mut plugin, &mut session);
+            cases.add("items page: tick (an appraisal, arrows shot)", fuel);
+        }
+    }
+    act(
+        &mut plugin,
+        &mut session,
+        &mut cases,
+        "items page: a Hands cell clicked",
+        "CycleItemHandsAt",
+        ActionValue::Int(0),
+    );
+    for _ in 0..40 {
+        let fuel = tick(&mut plugin, &mut session);
+        cases.add("items page: tick (after a click)", fuel);
+    }
+    let shown: BTreeMap<String, String> = session
+        .world
+        .fake
+        .ui
+        .panels()
+        .find(|panel| panel.descriptor.window_id == "main")
+        .expect("the window")
+        .values
+        .iter()
+        .map(|(name, value)| (name.clone(), format!("{value:?}")))
+        .collect();
+    println!(
+        "{} weapons; {} {}",
+        weapons.len(),
+        shown["ItemElementGap1"],
+        shown["ItemElementGap2"]
+    );
+    assert!(
+        shown["ItemSpecialColumn"].matches("Undead slayer").count() >= 140,
+        "{}",
+        shown["ItemSpecialColumn"]
+    );
+    let cases = cases.all();
+    let report = report(&cases);
+    println!("{report}");
+    assert_within_margin(&cases, &report);
+}
+
+/// What the Monster Rules window shows for a binding.
+fn monster_rules_value(session: &Session, name: &str) -> String {
+    let panel = session
+        .world
+        .fake
+        .ui
+        .panels()
+        .find(|panel| panel.descriptor.window_id == "monster-rules")
+        .expect("the window");
+    panel
+        .values
+        .iter()
+        .find(|(shown, _)| shown.as_str() == name)
+        .map(|(_, value)| format!("{value:?}"))
+        .unwrap_or_default()
 }
 
 /// One click or entry on the plugin's windows, measured as `case`.

@@ -5,28 +5,28 @@ fnv64=2d00f40584ab1ccd bytes=28987
 fnv64=829e04fa92ade3a2 bytes=28897
 
 ##### usd defaultsettings
-fnv64=aebd67df08d75a67 bytes=5650
+fnv64=e8a8c598104e8ee5 bytes=5669
 --- saved:
 fnv64=4473aef24cfd7622 bytes=29516
 --- edited:
 fnv64=3fa5c3ca55a413c2 bytes=29842
 
 ##### usd owner-a
-fnv64=6ccfa011e0165141 bytes=6128
+fnv64=93acacc6b5b95d93 bytes=6147
 --- saved:
 fnv64=6b6de7690322a296 bytes=3879
 --- edited:
 fnv64=8f0b8eca1a4361cc bytes=4581
 
 ##### usd owner-b
-fnv64=2ffc4ebacbfcc354 bytes=5714
+fnv64=49db8969a9187d96 bytes=5733
 --- saved:
 fnv64=7657da9c7cc55316 bytes=3479
 --- edited:
 fnv64=088c5d5a351003ec bytes=4181
 
 ##### usd owner-c
-fnv64=48cbc27f5fd50cc8 bytes=6106
+fnv64=3a2dca9d2a329e0e bytes=6125
 --- saved:
 fnv64=293566d6e8021cbc bytes=3884
 --- edited:
@@ -181,6 +181,7 @@ HelpNetworkPeers = -
 TeamFocusDebuffed = -
 TeamOverlay = -
 RelogWhenDeathTeleportLost = -
+WeaponByDamage = -
 rule "DEFAULT" flags=320 p=1 dmg=Auto extra=None pet=PlayerAuto w=00000000 o=00000000 wr=-1 sr=0 ignored=False default=True dynamic=False
 items 
 extra 
@@ -620,6 +621,7 @@ HelpNetworkPeers = -
 TeamFocusDebuffed = -
 TeamOverlay = -
 RelogWhenDeathTeleportLost = -
+WeaponByDamage = -
 rule "DEFAULT" flags=320 p=1 dmg=Auto extra=None pet=PlayerAuto w=00000000 o=00000000 wr=-1 sr=0 ignored=False default=True dynamic=False
 items 
 extra 
@@ -1043,6 +1045,7 @@ HelpNetworkPeers = -
 TeamFocusDebuffed = -
 TeamOverlay = -
 RelogWhenDeathTeleportLost = -
+WeaponByDamage = -
 rule "DEFAULT" flags=320 p=1 dmg=Auto extra=None pet=PlayerAuto w=00000000 o=00000000 wr=-1 sr=0 ignored=False default=True dynamic=False
 items 
 extra 

@@ -16,7 +16,7 @@ use mosstank_formats::utl::{LootRule, VtankSalvageCombineSettings};
 pub use mosstank_formats::route::NavigationSettings;
 
 use crate::monster::{
-    self, MonsterExpressionContext, MonsterFactTable, MonsterRule, MonsterValue,
+    self, MonsterExpressionContext, MonsterFactTable, MonsterRule, MonsterValue, PatternCache,
     ResolvedMonsterRule,
 };
 use crate::options;
@@ -225,6 +225,9 @@ pub struct CombatSettings {
     /// Attack a monster the team has debuffed rather than one it has not
     /// (a MossTank extension; on by default).
     pub team_focus_debuffed: bool,
+    /// Of the weapons the automatic choice treats as equal, take the one
+    /// that hits hardest (a MossTank extension; on by default).
+    pub weapon_by_damage: bool,
     /// Log the character out, to be entered again, when the teleport after
     /// a death never begins (a MossTank extension). `None` until set: on
     /// for a client without a window, off for one with a window.
@@ -302,6 +305,7 @@ impl Default for CombatSettings {
             pet_refill_count_normal: 1,
             allow_debuff_fallback: false,
             team_focus_debuffed: true,
+            weapon_by_damage: true,
             relog_when_death_teleport_lost: None,
             use_special_ammo: 0,
             auto_fellow_management: true,
@@ -331,18 +335,44 @@ impl CombatSettings {
     #[must_use]
     pub fn resolve_rule(&self, target: &CombatTarget) -> ResolvedMonsterRule {
         let species = self.monster_facts.species(&target.name);
+        self.resolve_rule_as(target, &species, None)
+    }
+
+    /// Which rule this monster will match once the fight has scanned it and
+    /// so learned its species' word. The regexes of the rules are kept in
+    /// `patterns`, and the answer counts only when those did not run out.
+    #[must_use]
+    pub fn resolve_rule_once_met(
+        &self,
+        target: &CombatTarget,
+        patterns: &PatternCache,
+    ) -> ResolvedMonsterRule {
+        let species = self.monster_facts.species_once_met(
+            &target.name,
+            target.species_id,
+            &target.species_name,
+        );
+        self.resolve_rule_as(target, &species, Some(patterns))
+    }
+
+    fn resolve_rule_as(
+        &self,
+        target: &CombatTarget,
+        species: &str,
+        patterns: Option<&PatternCache>,
+    ) -> ResolvedMonsterRule {
         let setting = |name: &str| self.dynamic_settings.get(name).cloned();
         let context = MonsterExpressionContext {
             name: &target.name,
             type_id: target.weenie_class_id,
-            species: &species,
+            species,
             maximum_health: self.monster_facts.maximum_health(&target.name),
             range: target.distance,
             has_shield: target.has_shield,
             meta_state: &self.meta_state,
             setting: Some(&setting),
         };
-        monster::resolve(&self.rules, &context)
+        monster::resolve_keeping(&self.rules, &context, patterns)
     }
 }
 

@@ -24,6 +24,8 @@ fn value_kind(
     Some(match (element, attribute) {
         (_, "text" | "tooltip" | "title") => K::Text,
         (_, "color" | "background" | "border" | "icon") => K::Uint,
+        // A menu's entries, one flag each.
+        ("contextmenu", "enabled") => K::BoolList,
         (_, "visible" | "enabled" | "checked") => K::Bool,
         ("tab", "selected") => K::Bool,
         ("list" | "radio", "selected") => K::Int,
@@ -59,6 +61,8 @@ fn handler_kind(element: &str, attribute: &str) -> Option<TypedBindingKind> {
         ("checkbox", "onchange") => K::BoolAction,
         ("list" | "radio" | "number", "onchange") => K::IntAction,
         ("column", "onclick" | "onchange") => K::IntAction,
+        // The entry picked, and the list's row the menu opens on.
+        ("contextmenu", "onselect" | "onopen") => K::IntAction,
         _ => return None,
     })
 }

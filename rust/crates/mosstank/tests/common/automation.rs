@@ -181,6 +181,11 @@ pub struct FakeAutomation {
     /// `ClearMovementCount`.
     pub clear_movement_count: usize,
 
+    /// The combat-capable fake takes appraisal requests too (it has none in
+    /// the C# tests); the test sends the answers.
+    pub appraises: bool,
+    /// The equipment whose last appraisal the server refused.
+    pub unappraisable: BTreeSet<u32>,
     /// What the character can wear or wield. The C# fake has no equipment
     /// at all, so its combat gate readies a stance without asking what is
     /// wielded; a Rust client always has equipment in the world, so the
@@ -280,6 +285,8 @@ impl Default for FakeAutomation {
             navigation: NavigationSnapshot::default(),
             movement_intents: Vec::new(),
             clear_movement_count: 0,
+            appraises: false,
+            unappraisable: BTreeSet::new(),
             equipment: vec![stand_in_caster()],
             kind: FakeKind::Plain,
             call_log: Vec::new(),
@@ -1150,7 +1157,11 @@ impl FakeAutomation {
             .iter()
             .find(|item| item.object_id == object_id)
         {
-            return Some(equipment_object(item));
+            return Some(WorldObject {
+                last_appraisal_unsuccessful: self.unappraisable.contains(&object_id),
+                last_id_time: i32::from(!self.unassessed.contains(&object_id)),
+                ..equipment_object(item)
+            });
         }
         if let Some(item) = self
             .item_entries
@@ -1358,9 +1369,16 @@ impl World {
                 .answer::<calls::WorldProperties>(bytes, |world, object_id: u32| {
                     world.automation().combat_try_capture_properties(object_id)
                 }),
-            Import::WorldIdentify => self.answer::<calls::WorldIdentify>(bytes, |_, _id: u32| {
-                ItemResult::of(ItemStatus::Unavailable)
-            }),
+            Import::WorldIdentify => {
+                self.answer::<calls::WorldIdentify>(bytes, |world, id: u32| {
+                    let automation = world.automation();
+                    if automation.appraises {
+                        automation.identify(id)
+                    } else {
+                        ItemResult::of(ItemStatus::Unavailable)
+                    }
+                })
+            }
             Import::ItemsOwned => self.answer::<calls::ItemsOwned>(bytes, |world, ()| {
                 world.automation().item_entries.clone()
             }),

@@ -1,0 +1,211 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Monster Rules window: the rules of the Monsters page as a list on the
+  left and the chosen rule in words on the right, with a box above them that
+  completes a monster's name. Opened from its dock button or the Monsters
+  page's Open editor; both edit the same rules.
+
+  The list shows DEFAULT last, as "Everything else"; its place in the rules
+  does not change. The grey text (MonsterRulesGhostText) is a label under the
+  box's transparent background, at the box's own text inset. Enter empties the
+  box and, in a client that knows keepfocusonsubmit, leaves the cursor in it;
+  a text that could not be added is put back a moment later. The buttons under the list act on the chosen rule. The
+  strip at the bottom says what the bot will do to the monster selected in the
+  world: a caption and a text a row, the rows filled from the top.
+
+  Everything sits in one group shown while the client shows the window
+  ({MonsterRulesShown}): its values are worked out and pushed only then. From
+  its authored size the window grows: the list downwards, the box, the menus
+  and the strip sideways.
+-->
+<panel theme="plugin" x="253" y="405" w="740" h="560" title="MossTank Monster Rules"
+       visible="{WindowAvailable}" titlebar="true"
+       resizable="true" minw="740" minh="560" resize="both">
+  <group x="0" y="0" w="740" h="560" visible="{MonsterRulesShown}" anchor="left top right bottom">
+    <!-- The box: its face, the grey text, then the field in its edge. -->
+    <group x="10" y="10" w="328" h="22" anchor="left top right">
+      <group layout="row" x="1" y="1" w="326" h="20" padding="0 4" background="theme:field|#FF0C0906" anchor="left top right">
+        <label grow="1" text="{MonsterRulesGhostText}" color="theme:muted|#FFC7B98F" />
+      </group>
+      <group x="0" y="0" w="328" h="22" background="#00000000" border="theme:background|#FF8C7B4E" anchor="left top right">
+        <field x="1" y="1" w="326" h="20" text="{MonsterRulesDraft}" anchor="left top right"
+               onchange="{SetMonsterRulesDraft}" onsubmit="{SubmitMonsterRulesDraft}"
+               onup="{PreviousMonsterSuggestion}" ondown="{NextMonsterSuggestion}"
+               maxlength="256" clearonsubmit="true" keepfocusonsubmit="true" background="#00000000" color="theme:text|#FFE8DEC3"
+               tooltip="Type part of a monster's name. Enter adds the one named below, Up and Down choose another. An expression such as species==Tusker &amp;&amp; range&lt;10 works too." />
+      </group>
+    </group>
+    <button x="344" y="10" w="48" h="22" text="Add" onclick="{AddMonsterRulesDraft}" anchor="right top"
+            tooltip="Add a rule with the text exactly as typed. With an empty box, the monster selected in the world." />
+    <button x="398" y="10" w="100" h="22" text="Add selected" onclick="{AddSelectedToMonsterRules}" anchor="right top"
+            tooltip="Add a rule for the monster selected in the world." />
+    <menu x="504" y="10" w="226" h="22" items="{MonsterRulesNearbyNames}" selected="{MonsterRulesNearbyCaption}"
+          onchange="{AddNearbyToMonsterRules}" enabled="{MonsterRulesHasNearby}" rows="10" anchor="right top"
+          tooltip="The monsters near you that no rule names, nearest first. Pick one to add it." />
+    <group layout="row" x="15" y="36" w="712" h="18" anchor="left top right">
+      <label grow="1" text="{MonsterRulesSuggestionText}" color="theme:text|#FFE8DEC3" tooltip="{MonsterRulesSuggestionText}" />
+    </group>
+    <group layout="row" x="15" y="54" w="712" h="18" anchor="left top right">
+      <label grow="1" text="{MonsterRulesAlsoText}" color="theme:muted|#FFC7B98F" tooltip="{MonsterRulesAlsoText}" />
+    </group>
+
+    <!-- The rules, in order; the last column takes the room left. -->
+    <list x="10" y="80" w="360" h="321" rowheight="20" header="true" selectionband="true"
+          selected="{SelectedMonsterRulesRow}" onchange="{SelectMonsterRulesRow}" anchor="left top bottom"
+          tooltip="The first rule that matches a monster is used. Click a rule to change it.">
+      <column type="text" width="14" items="{MonsterRulesMarks}" colors="{MonsterRulesNameColors}" />
+      <column type="text" width="252" header="Monster" items="{MonsterRulesNames}" colors="{MonsterRulesNameColors}" />
+      <column type="text" width="94" header="Damage" items="{MonsterRulesDamages}" />
+    </list>
+    <!-- The chosen rule's buttons. The client shows no tooltip for a control that
+         is off, so behind each lies an empty label that says why it is. -->
+    <group layout="row" gap="6" x="10" y="409" w="360" h="22" anchor="left bottom">
+      <label grow="74" h="22" text="" tooltip="{MonsterRuleDeleteHint}" />
+      <label grow="96" h="22" text="" tooltip="{MonsterRulesUndoHint}" />
+      <label grow="82" h="22" text="" tooltip="{MonsterRuleMoveUpHint}" />
+      <label grow="90" h="22" text="" tooltip="{MonsterRuleMoveDownHint}" />
+    </group>
+    <group x="10" y="409" w="360" h="22" anchor="left bottom">
+      <button x="0" y="0" w="74" h="22" text="Delete" onclick="{DeleteChosenMonsterRule}" enabled="{MonsterRuleCanDelete}"
+              tooltip="{MonsterRuleDeleteHint}" />
+      <button x="80" y="0" w="96" h="22" text="Undo delete" onclick="{UndoMonsterRuleDelete}" enabled="{MonsterRulesCanUndo}"
+              tooltip="{MonsterRulesUndoHint}" />
+      <button x="182" y="0" w="82" h="22" text="Move up" onclick="{MoveChosenMonsterRuleUp}" enabled="{MonsterRuleCanMoveUp}"
+              tooltip="{MonsterRuleMoveUpHint}" />
+      <button x="270" y="0" w="90" h="22" text="Move down" onclick="{MoveChosenMonsterRuleDown}" enabled="{MonsterRuleCanMoveDown}"
+              tooltip="{MonsterRuleMoveDownHint}" />
+    </group>
+
+    <!-- The chosen rule. Labels in one column, menus in the next. -->
+    <group x="384" y="80" w="346" h="354" anchor="left top right">
+      <group layout="row" x="0" y="0" w="180" h="22" anchor="left top right">
+        <label grow="1" text="{MonsterRuleTitle}" color="theme:text|#FFE8DEC3" tooltip="{MonsterRuleTitle}" />
+      </group>
+      <group layout="row" x="188" y="0" w="52" h="22" anchor="right top">
+        <label grow="1" text="Priority" color="theme:muted|#FFC7B98F" />
+      </group>
+      <menu x="242" y="0" w="104" h="22" items="{MonsterRulePriorityNames}" selected="{MonsterRulePriority}"
+            onchange="{SetMonsterRulePriority}" rows="6" anchor="right top"
+            tooltip="Of the monsters in reach, the one with the highest priority is fought first. -1 leaves these monsters alone." />
+      <group layout="row" x="0" y="22" w="346" h="18" anchor="left top right">
+        <label grow="1" text="{MonsterRuleNote}" color="{MonsterRuleNoteColor}" tooltip="{MonsterRuleNote}" />
+      </group>
+
+      <group layout="row" x="0" y="46" w="346" h="18" gap="8" align="center" anchor="left top right">
+        <label text="Attack" color="theme:accent|#FFE6C25A" />
+        <separator grow="1" h="1" />
+      </group>
+      <toggle x="0" y="66" w="114" h="20" text="Attack" checked="{MonsterRuleAttack}"
+              onclick="{ToggleMonsterRuleAttack}" color="theme:text|#FFE8DEC3"
+              tooltip="Attack these monsters, with the weapon or with spells." />
+      <toggle x="116" y="66" w="114" h="20" text="Streak" checked="{MonsterRuleStreak}"
+              onclick="{ToggleMonsterRuleStreak}" color="theme:text|#FFE8DEC3"
+              tooltip="With a wand: finish a nearly dead monster with a streak spell. With Attack off, cast only streaks." />
+      <toggle x="232" y="66" w="114" h="20" text="Ring" checked="{MonsterRuleRing}"
+              onclick="{ToggleMonsterRuleRing}" color="theme:text|#FFE8DEC3"
+              tooltip="With a wand: cast a ring spell when enough monsters stand close." />
+      <group layout="row" x="0" y="90" w="108" h="22">
+        <label grow="1" text="Damage type" color="theme:muted|#FFC7B98F" />
+      </group>
+      <menu x="112" y="90" w="234" h="22" items="{MonsterRuleDamageNames}" selected="{MonsterRuleDamage}"
+            onchange="{SetMonsterRuleDamage}" rows="14" anchor="left top right"
+            tooltip="The element to attack with. Automatic takes the one the monster is weakest to." />
+      <group layout="row" x="0" y="115" w="108" h="22">
+        <label grow="1" text="Weapon" color="theme:muted|#FFC7B98F" />
+      </group>
+      <menu x="112" y="115" w="234" h="22" items="{MonsterRuleWeaponNames}" selected="{MonsterRuleWeapon}"
+            onchange="{SetMonsterRuleWeapon}" rows="8" anchor="left top right"
+            tooltip="The weapon or wand to fight these monsters with, of the items on the Items page." />
+      <group layout="row" x="0" y="140" w="108" h="22">
+        <label grow="1" text="Off hand" color="theme:muted|#FFC7B98F" />
+      </group>
+      <menu x="112" y="140" w="234" h="22" items="{MonsterRuleOffhandNames}" selected="{MonsterRuleOffhand}"
+            onchange="{SetMonsterRuleOffhand}" rows="8" anchor="left top right"
+            tooltip="The shield or second weapon to hold, of the items on the Items page." />
+      <group layout="row" x="0" y="165" w="108" h="22">
+        <label grow="1" text="Pet damage" color="theme:muted|#FFC7B98F" />
+      </group>
+      <menu x="112" y="165" w="234" h="22" items="{MonsterRulePetDamageNames}" selected="{MonsterRulePetDamage}"
+            onchange="{SetMonsterRulePetDamage}" rows="10" anchor="left top right"
+            tooltip="The element of the pet to summon against these monsters." />
+      <group layout="row" x="0" y="194" w="346" h="18" gap="8" align="center" anchor="left top right">
+        <label text="Debuffs" color="theme:accent|#FFE6C25A" />
+        <separator grow="1" h="1" />
+      </group>
+      <toggle x="0" y="214" w="114" h="20" text="Imperil" checked="{MonsterRuleImperil}"
+              onclick="{ToggleMonsterRuleImperil}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Imperil: lowers the monster's armor." />
+      <toggle x="116" y="214" w="114" h="20" text="Vulnerability" checked="{MonsterRuleVulnerability}"
+              onclick="{ToggleMonsterRuleVulnerability}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast a vulnerability to the element attacked with." />
+      <toggle x="232" y="214" w="114" h="20" text="Yield" checked="{MonsterRuleYield}"
+              onclick="{ToggleMonsterRuleYield}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Yield: the monster is easier to hit with magic." />
+      <toggle x="0" y="236" w="114" h="20" text="Fester" checked="{MonsterRuleFester}"
+              onclick="{ToggleMonsterRuleFester}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Fester: the monster heals slower." />
+      <toggle x="116" y="236" w="114" h="20" text="Broadside" checked="{MonsterRuleBroadside}"
+              onclick="{ToggleMonsterRuleBroadside}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Broadside of a Barn: the monster is easier to hit with missiles." />
+      <toggle x="232" y="236" w="114" h="20" text="Gravity Well" checked="{MonsterRuleGravityWell}"
+              onclick="{ToggleMonsterRuleGravityWell}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Gravity Well: the monster is easier to hit in melee." />
+      <group layout="row" x="0" y="260" w="108" h="22">
+        <label grow="1" text="Extra vulnerability" color="theme:muted|#FFC7B98F" />
+      </group>
+      <menu x="112" y="260" w="234" h="22" items="{MonsterRuleExtraVulnerabilityNames}" selected="{MonsterRuleExtraVulnerability}"
+            onchange="{SetMonsterRuleExtraVulnerability}" rows="9" anchor="left top right"
+            tooltip="A second vulnerability, cast whether or not Vulnerability is on. Automatic takes the element the monster is weakest to." />
+      <group layout="row" x="0" y="289" w="346" h="18" gap="8" align="center" anchor="left top right">
+        <label text="Void curses" color="theme:accent|#FFE6C25A" />
+        <separator grow="1" h="1" />
+      </group>
+      <toggle x="0" y="309" w="114" h="20" text="Weakening" checked="{MonsterRuleWeakening}"
+              onclick="{ToggleMonsterRuleWeakening}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Weakening Curse." />
+      <toggle x="116" y="309" w="114" h="20" text="Festering" checked="{MonsterRuleFestering}"
+              onclick="{ToggleMonsterRuleFestering}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Festering Curse." />
+      <toggle x="232" y="309" w="114" h="20" text="Corruption" checked="{MonsterRuleCorruption}"
+              onclick="{ToggleMonsterRuleCorruption}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Corruption." />
+      <toggle x="0" y="331" w="114" h="20" text="Destructive" checked="{MonsterRuleDestructive}"
+              onclick="{ToggleMonsterRuleDestructive}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Destructive Curse." />
+      <toggle x="116" y="331" w="114" h="20" text="Corrosion" checked="{MonsterRuleCorrosion}"
+              onclick="{ToggleMonsterRuleCorrosion}" color="theme:text|#FFE8DEC3"
+              tooltip="Cast Corrosion." />
+    </group>
+
+    <!-- What the bot will do to the monster selected in the world. -->
+    <group x="10" y="440" w="720" h="112" anchor="left right bottom">
+      <group layout="row" x="0" y="0" w="720" h="18" gap="8" align="center" anchor="left top right">
+        <label text="What the bot will do" color="theme:accent|#FFE6C25A" />
+        <separator grow="1" h="1" />
+      </group>
+      <group layout="row" x="0" y="22" w="720" h="18" anchor="left top right">
+        <label grow="1" text="{MonsterPlanHint}" color="theme:muted|#FFC7B98F" />
+      </group>
+      <group layout="row" x="0" y="22" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption1}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText1}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText1}" />
+      </group>
+      <group layout="row" x="0" y="40" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption2}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText2}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText2}" />
+      </group>
+      <group layout="row" x="0" y="58" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption3}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText3}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText3}" />
+      </group>
+      <group layout="row" x="0" y="76" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption4}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText4}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText4}" />
+      </group>
+      <group layout="row" x="0" y="94" w="720" h="18" anchor="left top right">
+        <label w="64" text="{MonsterPlanCaption5}" color="theme:muted|#FFC7B98F" />
+        <label grow="1" text="{MonsterPlanText5}" color="theme:text|#FFE8DEC3" tooltip="{MonsterPlanText5}" />
+      </group>
+    </group>
+  </group>
+</panel>

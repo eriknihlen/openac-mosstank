@@ -48,38 +48,32 @@ pub struct ItemInfoInput<'a> {
 /// profile and description values (`0x0A0000xx`, `0x0D0000xx`). The
 /// comments give the game's name where Decal's differs.
 pub(crate) mod key {
+    // The ones the spell effect tables change.
+    pub use mosstank_data::spell_effects::key::{
+        ARMOR_LEVEL, ATTACK_BONUS, ELEMENTAL_VS_MONSTERS, MANA_C_BONUS, MAX_DAMAGE,
+        MELEE_DEFENSE_BONUS,
+    };
+
     /// Material (MaterialType).
     pub const MATERIAL: u32 = 131;
     /// Weapon mastery (WeaponType).
     pub const MASTERY: u32 = 353;
     /// ArmorSet (EquipmentSetId).
     pub const EQUIPMENT_SET: u32 = 265;
-    /// ArmorLevel.
-    pub const ARMOR_LEVEL: u32 = 28;
     /// Imbued (ImbuedEffect).
     pub const IMBUED: u32 = 179;
     /// NumberTimesTinkered (NumTimesTinkered).
     pub const TINKS: u32 = 171;
-    /// The weapon profile's maximum damage.
-    pub const MAX_DAMAGE: u32 = 218_103_842;
     /// The weapon profile's variance.
     pub const VARIANCE: u32 = 167_772_171;
     /// ElementalDmgBonus (ElementalDamageBonus).
     pub const ELEMENTAL_DMG_BONUS: u32 = 204;
     /// The weapon profile's damage modifier.
     pub const DAMAGE_BONUS: u32 = 167_772_174;
-    /// ElementalDamageVersusMonsters (ElementalDamageMod).
-    pub const ELEMENTAL_VS_MONSTERS: u32 = 152;
-    /// The weapon profile's offense modifier.
-    pub const ATTACK_BONUS: u32 = 167_772_172;
-    /// MeleeDefenseBonus (WeaponDefense).
-    pub const MELEE_DEFENSE_BONUS: u32 = 29;
     /// MagicDBonus (WeaponMagicDefense).
     pub const MAGIC_D_BONUS: u32 = 150;
     /// MissileDBonus (WeaponMissileDefense).
     pub const MISSILE_D_BONUS: u32 = 149;
-    /// ManaCBonus (ManaConversionMod).
-    pub const MANA_C_BONUS: u32 = 144;
     /// WieldReqType (WieldRequirements).
     pub const WIELD_REQ_TYPE: u32 = 158;
     /// WieldReqAttribute (WieldSkillType).
@@ -555,6 +549,14 @@ pub fn item_info(
             }
         }
         sb.push(']');
+    }
+
+    // 28b. A summoning essence's pet score (MossTank's own, not Mag-Tools').
+    if item.is_pet_device()
+        && let Some(score) =
+            mosstank_data::pet_damage::essence_score(item.weenie_class_id, input.properties)
+    {
+        put!(sb, ", Score {:.0}", score.round());
     }
 
     // 29. Keyrings.

@@ -3,6 +3,8 @@
 //! two monster facts a spec reads from the game database.
 
 pub mod expression;
+pub mod problems;
+pub mod suggest;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -11,7 +13,9 @@ use mosstank_data::damage::MonsterDamageType;
 use mosstank_dotnet::text::{casing, ordinal};
 use mosstank_formats::gameinfo::VtankGameInfoDatabase;
 
-pub use expression::{MonsterExpression, MonsterExpressionContext, MonsterValue, MonsterValueKind};
+pub use expression::{
+    MonsterExpression, MonsterExpressionContext, MonsterValue, MonsterValueKind, PatternCache,
+};
 
 /// What a rule does to the monsters it matches (C# `[Flags]` enum; any
 /// combination of bits is kept).
@@ -76,6 +80,28 @@ pub mod secondary_equip {
     pub const NONE: i32 = 3;
     /// The first value that is an object id.
     pub const LISTED_TYPES_END: i32 = 4;
+
+    /// Whether a stored value is one of the modes. Any other is an object
+    /// id, and those of what a character carries are negative.
+    #[must_use]
+    pub fn is_mode(raw: i32) -> bool {
+        (AUTO..LISTED_TYPES_END).contains(&raw)
+    }
+}
+
+/// The two values of the weapon column that are no object id.
+pub mod weapon_to_use {
+    /// Automatic.
+    pub const AUTO: i32 = -1;
+    /// No weapon: a wand is used.
+    pub const NONE: i32 = 0;
+
+    /// Whether a stored value is one of the modes. Any other is an object
+    /// id, and those of what a character carries are negative.
+    #[must_use]
+    pub fn is_mode(raw: i32) -> bool {
+        raw == AUTO || raw == NONE
+    }
 }
 
 /// A rule row's action columns.
@@ -126,6 +152,41 @@ impl Default for MonsterRuleActions {
 }
 
 impl MonsterRuleActions {
+    /// Puts an item in the weapon column, by its object id (0 for one known
+    /// by its name alone) and its name.
+    pub fn set_weapon(&mut self, object_id: u32, name: String) {
+        self.set_weapon_mode(weapon_to_use::AUTO);
+        if object_id != 0 {
+            self.weapon_to_use_raw = object_id.cast_signed();
+        }
+        self.weapon_object_id = object_id;
+        self.weapon_name = name;
+    }
+
+    /// Sets the weapon column to a [`weapon_to_use`] mode.
+    pub fn set_weapon_mode(&mut self, mode: i32) {
+        self.weapon_to_use_raw = mode;
+        self.weapon_object_id = 0;
+        self.weapon_name.clear();
+    }
+
+    /// [`Self::set_weapon`] for the off-hand column.
+    pub fn set_offhand(&mut self, object_id: u32, name: String) {
+        self.set_offhand_mode(secondary_equip::AUTO);
+        if object_id != 0 {
+            self.secondary_equip_raw = object_id.cast_signed();
+        }
+        self.offhand_object_id = object_id;
+        self.offhand_name = name;
+    }
+
+    /// Sets the off-hand column to a [`secondary_equip`] mode.
+    pub fn set_offhand_mode(&mut self, mode: i32) {
+        self.secondary_equip_raw = mode;
+        self.offhand_object_id = 0;
+        self.offhand_name.clear();
+    }
+
     /// The columns a brand-new row starts with: priority one, attack and
     /// streak, automatic element, no extra vulnerability, automatic weapon,
     /// off-hand and pet element.
@@ -318,6 +379,19 @@ impl MonsterRule {
             .is_some_and(|compiled| compiled.is_dynamic())
     }
 
+    /// The compiled spec; none for the default row and for one that did not
+    /// parse.
+    #[must_use]
+    pub fn compiled(&self) -> Option<&MonsterExpression> {
+        self.compiled.as_deref()
+    }
+
+    /// The monster the row names, when its spec is a plain name.
+    #[must_use]
+    pub fn plain_name(&self) -> Option<String> {
+        self.compiled.as_ref()?.plain_name()
+    }
+
     /// Whether the spec did not parse (the row is kept, never matches).
     #[must_use]
     pub fn is_ignored_spec(&self) -> bool {
@@ -329,9 +403,18 @@ impl MonsterRule {
     /// # Errors
     /// The spec failed to evaluate (no match): the message.
     pub fn matches(&self, context: &MonsterExpressionContext<'_>) -> Result<bool, String> {
-        match &self.compiled {
-            None => Ok(self.is_default() && !self.is_ignored_spec),
-            Some(compiled) => compiled.is_match(context),
+        self.matches_keeping(context, None)
+    }
+
+    fn matches_keeping(
+        &self,
+        context: &MonsterExpressionContext<'_>,
+        patterns: Option<&PatternCache>,
+    ) -> Result<bool, String> {
+        match (&self.compiled, patterns) {
+            (None, _) => Ok(self.is_default() && !self.is_ignored_spec),
+            (Some(compiled), None) => compiled.is_match(context),
+            (Some(compiled), Some(patterns)) => compiled.is_match_with(context, patterns),
         }
     }
 }
@@ -375,6 +458,17 @@ pub fn resolve(
     rules: &[MonsterRule],
     context: &MonsterExpressionContext<'_>,
 ) -> ResolvedMonsterRule {
+    resolve_keeping(rules, context, None)
+}
+
+/// [`resolve`], the rules' regexes kept in `patterns` when there are any to
+/// keep them in.
+#[must_use]
+pub fn resolve_keeping(
+    rules: &[MonsterRule],
+    context: &MonsterExpressionContext<'_>,
+    patterns: Option<&PatternCache>,
+) -> ResolvedMonsterRule {
     let mut fallback: Option<usize> = None;
     let mut first_error: Option<String> = None;
     for (index, rule) in rules.iter().enumerate() {
@@ -382,7 +476,7 @@ pub fn resolve(
             fallback.get_or_insert(index);
             continue;
         }
-        match rule.matches(context) {
+        match rule.matches_keeping(context, patterns) {
             Ok(true) => {
                 return ResolvedMonsterRule {
                     rule: rule.clone(),
@@ -416,7 +510,14 @@ pub fn resolve(
 #[derive(Debug, Clone, Default)]
 pub struct MonsterFactTable {
     species_words: HashMap<i32, String>,
+    /// How often a word was learned or changed.
+    words_revision: u64,
     database: VtankGameInfoDatabase,
+}
+
+/// Whether the client named a species at all.
+fn is_species_word(species_id: i32, word: &str) -> bool {
+    species_id > 0 && !casing::is_white_space_only(word)
 }
 
 impl MonsterFactTable {
@@ -425,6 +526,7 @@ impl MonsterFactTable {
     pub fn new(database: VtankGameInfoDatabase) -> Self {
         Self {
             species_words: HashMap::new(),
+            words_revision: 0,
             database,
         }
     }
@@ -446,10 +548,32 @@ impl MonsterFactTable {
         let Some(word) = word else {
             return;
         };
-        if species_id <= 0 || casing::is_white_space_only(word) {
+        if !is_species_word(species_id, word) {
             return;
         }
-        self.species_words.insert(species_id, word.to_owned());
+        if self.species_words.get(&species_id).map(String::as_str) != Some(word) {
+            self.species_words.insert(species_id, word.to_owned());
+            self.words_revision += 1;
+        }
+    }
+
+    /// This client's word for a species, once it has met one.
+    #[must_use]
+    pub fn species_word(&self, species_id: i32) -> Option<&str> {
+        self.species_words.get(&species_id).map(String::as_str)
+    }
+
+    /// Every species met, with its word, in no order.
+    pub fn species_words(&self) -> impl Iterator<Item = (i32, &str)> {
+        self.species_words
+            .iter()
+            .map(|(species, word)| (*species, word.as_str()))
+    }
+
+    /// A number that changes with the words.
+    #[must_use]
+    pub fn words_revision(&self) -> u64 {
+        self.words_revision
     }
 
     /// The word for the monster's species, empty when it is not listed or
@@ -464,6 +588,17 @@ impl MonsterFactTable {
             .get(&species)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// [`Self::species`] as it will be once a monster of this name was met
+    /// and `species_id` and `word` learned from it.
+    #[must_use]
+    pub fn species_once_met(&self, monster_name: &str, species_id: i32, word: &str) -> String {
+        if is_species_word(species_id, word) && self.database.species_of(monster_name) == species_id
+        {
+            return word.to_owned();
+        }
+        self.species(monster_name)
     }
 
     /// The monster's maximum health, -1 when it is not listed.
@@ -571,5 +706,36 @@ mod tests {
         assert!(resolved.actions().uses_primary_attack());
         assert!(resolved.actions().uses_streak());
         assert_eq!(resolved.index, None);
+    }
+
+    /// An item and the column's stored value go together, whatever was there.
+    #[test]
+    fn setting_a_weapon_or_an_off_hand_sets_its_stored_value_too() {
+        const ID: u32 = 0x8000_1234;
+        let mut actions = MonsterRuleActions {
+            weapon_to_use_raw: weapon_to_use::NONE,
+            secondary_equip_raw: secondary_equip::NONE,
+            ..MonsterRuleActions::default()
+        };
+        let stored =
+            |actions: &MonsterRuleActions| (actions.weapon_to_use_raw, actions.secondary_equip_raw);
+        actions.set_weapon(ID, "Axe".to_owned());
+        actions.set_offhand(ID + 1, "Shield".to_owned());
+        assert_eq!(stored(&actions), (ID.cast_signed(), (ID + 1).cast_signed()));
+        // Automatic, as an item nobody is.
+        actions.set_weapon(0, String::new());
+        actions.set_offhand(0, String::new());
+        assert_eq!(
+            stored(&actions),
+            (weapon_to_use::AUTO, secondary_equip::AUTO)
+        );
+        // An item known by its name alone is no mode either.
+        actions.set_weapon_mode(weapon_to_use::NONE);
+        actions.set_weapon(0, "Axe".to_owned());
+        assert_eq!(actions.weapon_to_use_raw, weapon_to_use::AUTO);
+        actions.set_weapon_mode(weapon_to_use::NONE);
+        actions.set_offhand_mode(secondary_equip::AUTO_SHIELD);
+        assert_eq!(stored(&actions), (0, 1));
+        assert!(actions.weapon_name.is_empty());
     }
 }

@@ -17,10 +17,13 @@ use mosstank_meta::scheduler::MacroLogChannel;
 
 use crate::tank::TankCx;
 
-/// An Items row's name, as the page's text.
+/// An Items row's name, as the page's text; a theme with colours of its own
+/// has its text colour instead.
 const ITEM_NAME_COLOR: u32 = 0x00E8_DEC3;
 /// An Items row's name when the item is kept without buffs.
 const NO_BUFFS_ITEM_NAME_COLOR: u32 = 0x00FF_0000;
+/// The Hands cell of a summoning essence's row.
+const PET_HANDS: &str = "Pet";
 /// The int property holding where an item may be wielded.
 const VALID_LOCATIONS_PROPERTY: u32 = 9;
 /// The `MaterialType` int property.
@@ -338,7 +341,24 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
     let rows = &panel.items;
     match name {
         "ItemRows" | "ItemNameColumn" => tl(rows.rows.clone()),
-        "ItemNameColors" => Some(UiValue::UintList(rows.name_colors.clone())),
+        "ItemNameColors" => {
+            let mut colors = rows.name_colors.clone();
+            let pets = cx.pet_name_colors();
+            for (color, pet) in colors.iter_mut().zip(pets) {
+                if let Some(pet) = pet {
+                    *color = pet;
+                }
+            }
+            if let Some(palette) = cx.client.theme().palette {
+                let text = super::monster_rules::argb(&palette.text);
+                for color in &mut colors {
+                    if *color == ITEM_NAME_COLOR {
+                        *color = text;
+                    }
+                }
+            }
+            Some(UiValue::UintList(colors))
+        }
         "ItemHandsColumn" => tl(rows.hands.clone()),
         "SelectedItemRowIndex" => i(panel.selected_item_row),
         "ConsumableRows" => tl(rows.consumables.clone()),
@@ -395,6 +415,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
     match name {
         "AddSelectedItem" => cx.begin_profile_item_addition(false, false),
         "AddSelectedItemNoBuffs" => cx.begin_profile_item_addition(false, true),
+        "AddMySummons" => cx.add_my_summons(),
         "AddSelectedConsumable" => cx.begin_profile_item_addition(true, false),
         "AddAllPeas" => cx.add_all_peas(),
         "SelectItemRow" => {
@@ -528,6 +549,7 @@ impl TankCx<'_> {
             excluded_components: excluded,
             excluded_component_icons: icons,
         };
+        panel.item_weapons.rows_changed();
         panel.items_dirty = false;
     }
 
@@ -550,6 +572,11 @@ impl TankCx<'_> {
             }
             listed.push(object_id);
             let held = owned.iter().any(|item| item.object_id == object_id);
+            // An essence is never buffed, so its row says nothing of buffs.
+            let pet = owned
+                .iter()
+                .find(|item| item.object_id == object_id)
+                .is_some_and(is_pet_device);
             let (name, shown, show_hands) = match self.known_item(owned, object_id) {
                 Some((name, valid_locations)) => {
                     self.core
@@ -567,7 +594,9 @@ impl TankCx<'_> {
                     (invalid.clone(), invalid, true)
                 }
             };
-            let hand = if show_hands {
+            let hand = if pet {
+                PET_HANDS
+            } else if show_hands {
                 let uses = item_use_specifiers::uses_for(&self.core.settings.combat, object_id);
                 item_use_specifiers::label(uses).unwrap_or_default()
             } else {
@@ -580,7 +609,8 @@ impl TankCx<'_> {
                 .item_enchant_rows
                 .iter()
                 .find(|row| row.is_profiled_item_row() && row.object_id == Some(object_id))
-                .is_some_and(|row| row.spell_id == Some(u32::MAX));
+                .is_some_and(|row| row.spell_id == Some(u32::MAX))
+                && !pet;
             page.held_names.push(held.then(|| shown.clone()));
             page.rows.push(if no_buffs {
                 format!("{shown} (NO BUFFS)")
@@ -864,6 +894,10 @@ impl TankCx<'_> {
         let (false, Some(object_id)) = (items.hands[at].is_empty(), items.object_ids[at]) else {
             return;
         };
+        // An essence is used by no hand: its cell only says it is a pet.
+        if items.hands[at] == PET_HANDS {
+            return;
+        }
         let combat = &mut self.core.settings.combat;
         let next =
             item_use_specifiers::cycle_next(item_use_specifiers::uses_for(combat, object_id));
@@ -969,8 +1003,63 @@ impl TankCx<'_> {
         }
     }
 
+    /// "Add my summons": every summoning essence carried that the page does
+    /// not list yet, without buffs, as Add takes one; then one save. The
+    /// summoner itself passes over an essence the character cannot use, so
+    /// none is left out here; the scan of listed items appraises them.
+    fn add_my_summons(&mut self) {
+        let owned = self.client.rules().owned_items_shared();
+        let essences: Vec<InventoryItem> = owned
+            .iter()
+            .filter(|item| is_pet_device(item) && !self.is_on_page(item, false))
+            .cloned()
+            .collect();
+        if essences.is_empty() {
+            let any = owned.iter().any(is_pet_device);
+            self.announce_profile_notice(if any {
+                "Every summoning essence you carry is already listed."
+            } else {
+                "You carry no summoning essence."
+            });
+            return;
+        }
+        for essence in &essences {
+            self.stage_profile_item(essence, true);
+        }
+        self.refresh_item_editors();
+        let added = match essences.as_slice() {
+            [one] => format!("Added {}", one.name),
+            many => format!("Added {} summoning essences", many.len()),
+        };
+        let notice = if self.core.save_profile(self.client) {
+            format!("{added}.")
+        } else {
+            self.unsaved_profile_notice(&added)
+        };
+        self.announce_profile_notice(&notice);
+    }
+
     /// `CommitProfileItem`: written first, reported second.
     fn commit_profile_item(&mut self, item: &InventoryItem, no_buffs: bool) -> Result<(), String> {
+        self.stage_profile_item(item, no_buffs);
+        self.refresh_item_editors();
+        let added = if no_buffs {
+            format!("Added {} (no buffs)", item.name)
+        } else {
+            format!("Added {}", item.name)
+        };
+        let saved = self.core.save_profile(self.client);
+        let notice = if saved {
+            format!("{added}.")
+        } else {
+            self.unsaved_profile_notice(&added)
+        };
+        self.announce_profile_notice(&notice);
+        if saved { Ok(()) } else { Err(notice) }
+    }
+
+    /// The profile's lists take an item, unsaved.
+    fn stage_profile_item(&mut self, item: &InventoryItem, no_buffs: bool) {
         let combat = &mut self.core.settings.combat;
         if combat.combat_item_object_ids.insert(item.object_id) {
             combat.combat_item_order_ids.push(item.object_id);
@@ -1004,20 +1093,6 @@ impl TankCx<'_> {
                 spell_id: Some(u32::MAX),
             });
         }
-        self.refresh_item_editors();
-        let added = if no_buffs {
-            format!("Added {} (no buffs)", item.name)
-        } else {
-            format!("Added {}", item.name)
-        };
-        let saved = self.core.save_profile(self.client);
-        let notice = if saved {
-            format!("{added}.")
-        } else {
-            self.unsaved_profile_notice(&added)
-        };
-        self.announce_profile_notice(&notice);
-        if saved { Ok(()) } else { Err(notice) }
     }
 
     /// `PopulateItemEnchantRows`.
@@ -1270,15 +1345,22 @@ impl TankCx<'_> {
                 .retain(|(id, _)| *id != object_id);
             return true;
         }
+        self.request_assessment(object_id);
+        false
+    }
+
+    /// Asks for an item's appraisal when the pace allows: one at a time, and
+    /// the same item again only after a wait.
+    fn request_assessment(&mut self, object_id: u32) {
         let admission = &self.core.panel.admission;
         if admission
             .retry_at(object_id)
             .is_some_and(|at| admission.time < at)
         {
-            return false;
+            return;
         }
         if admission.time < admission.next_assessment || self.client.rules().items_busy() {
-            return false;
+            return;
         }
         let result = self.client.rules().identify(object_id);
         self.note_assessment_request(object_id, &result);
@@ -1299,7 +1381,22 @@ impl TankCx<'_> {
                 };
             admission.set_retry(object_id, at);
         }
-        false
+    }
+
+    /// Whether a listed weapon already appraised is to be appraised again
+    /// for its strength: the automatic choice compares it (`WeaponByDamage`),
+    /// and the Items page shows it. A refusal is an answer.
+    fn strength_wants_assessment(&mut self, item: &InventoryItem) -> bool {
+        let wanted = self.core.settings.combat.weapon_by_damage || self.items_page_shown();
+        let combat = &self.core.settings.combat;
+        wanted
+            && mosstank_combat::controller::is_profiled(combat, item.object_id, &item.name)
+            && self.core.combat.weapon_assessments().wants_appraisal(item)
+            && self
+                .client
+                .rules()
+                .object(item.object_id)
+                .is_some_and(|world| world.last_id_time != 0 && !world.last_appraisal_unsuccessful)
     }
 
     /// `NoteAssessmentRequest`: said once per item and outcome.
@@ -1331,8 +1428,9 @@ impl TankCx<'_> {
         );
     }
 
-    /// `TickConfiguredItemAssessment`: every profile item is appraised once,
-    /// and a consumable nobody gave a kind takes the kind it is.
+    /// `TickConfiguredItemAssessment`: every profile item is appraised once
+    /// (a weapon again when its strength is not known), and a consumable
+    /// nobody gave a kind takes the kind it is.
     pub(crate) fn tick_configured_item_assessment(&mut self, elapsed: f64) {
         let admission = &mut self.core.panel.admission;
         admission.time += elapsed.max(0.0);
@@ -1354,7 +1452,9 @@ impl TankCx<'_> {
             {
                 continue;
             }
-            if !self.ensure_item_assessed(item.object_id) {
+            if self.strength_wants_assessment(item) {
+                self.request_assessment(item.object_id);
+            } else if !self.ensure_item_assessed(item.object_id) {
                 continue;
             }
             let combat = &self.core.settings.combat;

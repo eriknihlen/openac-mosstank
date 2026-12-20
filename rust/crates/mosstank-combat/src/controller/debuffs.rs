@@ -2,8 +2,10 @@
 //! (a learned spell, a wand, a proc or a grenade), with the flight checked
 //! and the wield gate run; the item debuff watched to its end.
 
+use std::collections::HashSet;
+
 use ac_plugin_abi::combat::{AttackHeight, CombatMode, CombatSnapshot, CombatStatus, CombatTarget};
-use ac_plugin_abi::items::{EquipmentStatus, InventoryItem};
+use ac_plugin_abi::items::{EquipmentItem, EquipmentStatus, InventoryItem};
 use ac_plugin_abi::magic::{CastGate, SpellInfo};
 use ac_plugin_abi::navigation::MovementIntent;
 use ac_plugin_abi::types::ChatLine;
@@ -16,12 +18,13 @@ use mosstank_dotnet::text::ordinal;
 use mosstank_settings::model::CombatSettings;
 use mosstank_settings::monster::{MonsterActionFlags, MonsterRuleActions};
 
+use super::decision::{Decision, Look, rolled};
 use super::equip::resolve_inventory_offhand_object_id;
 use super::magic::can_cast_hunt_spell;
 use super::swing::projectile_status;
 use super::{CombatController, Ctx, POWER_RELEASE_EPSILON, PendingItemDebuff, is_known_dead};
 use crate::MacroLogChannel;
-use crate::debuff::{self, CombatDebuffStep, DebuffCompletion, DebuffIdentity, DebuffLines};
+use crate::debuff::{self, CombatDebuffStep, DebuffCompletion, DebuffIdentity};
 use crate::gate::{CombatModeGate, GateTurn, Prepare};
 use crate::item_debuff::{self, CombatDebuffSource, CombatDebuffSourceKind, DebuffPlanInput};
 
@@ -78,24 +81,17 @@ impl CombatController {
         }
 
         self.refresh_spell_catalogs(cx.automation);
-        let items = self.pass_inventory(cx.automation);
+        let items = self.pass.inventory(cx.automation);
         let target = self.find_target(self.target_id);
         if target.object_id == 0 {
             return DebuffArmOutcome::Idle;
         }
 
         let actions = self.decision_actions();
-        let element = self.resolve_attack_element(cx, &actions, &target);
-        let extra = self.resolve_extra_vulnerability(&actions, &target);
-        let steps = debuff::build_chain(&actions, element, extra);
-        let mut due = None;
-        for step in &steps {
-            if self.is_debuff_step_due(cx, step, &target, &items) {
-                due = Some(*step);
-                break;
-            }
-        }
-        let Some(due) = due else {
+        let due = self.decide(cx, |decision, cx| {
+            decision.due_debuffs(cx, &actions, &target, &items, 1)
+        });
+        let Some(&due) = due.first() else {
             return DebuffArmOutcome::Idle;
         };
         let result = self.tick_debuff_step(cx, due, &actions, &target, combat, &items);
@@ -122,8 +118,9 @@ impl CombatController {
         items: &[InventoryItem],
     ) -> DebuffPassResult {
         let choice = loop {
-            let Some(winner) = self.choose_debuff_source(cx, due.identity, target, items, true)
-            else {
+            let Some(winner) = self.decide(cx, |decision, cx| {
+                decision.choose_debuff_source(cx, due.identity, target, items, true)
+            }) else {
                 return DebuffPassResult::Idle;
             };
             let Some(shape) = winner.path_kind else {
@@ -203,8 +200,7 @@ impl CombatController {
         DebuffPassResult::Claimed
     }
 
-    /// The wield gate for a learned debuff: the attack's own wand when the
-    /// profile switches wands to debuff, else the first profiled wand.
+    /// The wield gate for a learned debuff.
     fn prepare_for_learned_debuff(
         &mut self,
         cx: &mut Ctx<'_>,
@@ -212,22 +208,12 @@ impl CombatController {
         target: &CombatTarget,
         items: &[InventoryItem],
     ) -> bool {
-        let equipment = self.pass_equipment(cx.automation);
-        let mut attack_weapon = 0;
-        if cx.settings.switch_wands_to_debuff {
-            let (weapon, _, _) = self.resolve_wield_plan(cx, actions, target, items, &equipment);
-            if weapon != 0
-                && let Some(item) = equipment.iter().find(|item| item.object_id == weapon)
-                && CombatModeGate::mode_for(item) == CombatMode::Magic
-            {
-                attack_weapon = weapon;
-            }
-        }
+        let equipment = self.pass.equipment(cx.automation);
         let request = Prepare {
-            override_item_id: attack_weapon,
-            auto_select: attack_weapon == 0,
             captured: Some(&equipment),
-            ..Prepare::mode(CombatMode::Magic)
+            ..self.decide(cx, |decision, cx| {
+                decision.wand_for_debuffs(cx, actions, target, items, &equipment)
+            })
         };
         let gate = self.gate.clone();
         let ready = {
@@ -276,7 +262,7 @@ impl CombatController {
         };
 
         if source.kind == CombatDebuffSourceKind::Grenade && desired_offhand != 0 {
-            let equipment = self.pass_equipment(cx.automation);
+            let equipment = self.pass.equipment(cx.automation);
             if let Some(offhand) = equipment
                 .iter()
                 .find(|candidate| candidate.object_id == desired_offhand)
@@ -502,6 +488,108 @@ impl CombatController {
             pending.recovery_sent = true;
         }
     }
+}
+
+impl Decision<'_> {
+    /// The steps of the rule's chain that are due on the monster, in the
+    /// order they are cast: the first `most` of them.
+    pub(super) fn due_debuffs(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+        items: &[InventoryItem],
+        most: usize,
+    ) -> Vec<CombatDebuffStep> {
+        self.debuff_chain(cx, actions, target)
+            .into_iter()
+            .filter(|step| self.is_debuff_step_due(cx, step, target, items))
+            .take(most)
+            .collect()
+    }
+
+    /// What a learned debuff asks the gate for: the attack's own wand when
+    /// the profile switches wands to debuff, else any.
+    pub(super) fn wand_for_debuffs(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+        items: &[InventoryItem],
+        equipment: &[EquipmentItem],
+    ) -> Prepare<'static> {
+        let mut attack_weapon = 0;
+        if cx.settings.switch_wands_to_debuff {
+            let (weapon, _, _) = self.resolve_wield_plan(cx, actions, target, items, equipment);
+            if weapon != 0
+                && let Some(item) = equipment.iter().find(|item| item.object_id == weapon)
+                && CombatModeGate::mode_for(item) == CombatMode::Magic
+            {
+                attack_weapon = weapon;
+            }
+        }
+        Prepare {
+            override_item_id: attack_weapon,
+            auto_select: attack_weapon == 0,
+            ..Prepare::mode(CombatMode::Magic)
+        }
+    }
+
+    fn debuff_chain(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> Vec<CombatDebuffStep> {
+        let element = self.resolve_attack_element(cx, actions, target);
+        let extra = self.resolve_extra_vulnerability(actions, target);
+        debuff::build_chain(actions, element, extra)
+    }
+
+    /// Looks for the sources of every step of the chain at once, and of the
+    /// vulnerabilities to the elements the rule rolls. The fight stops at its
+    /// first due step and asks for that one alone; who asks for them all
+    /// would read every item's spells once a step.
+    pub(super) fn collect_debuff_sources(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) {
+        let inventory = self.pass.inventory(cx.automation);
+        let mut identities: HashSet<DebuffIdentity> = HashSet::new();
+        for actions in std::iter::once(actions.clone()).chain(rolled(actions)) {
+            let chain = self.debuff_chain(cx, &actions, target);
+            identities.extend(chain.iter().map(|step| step.identity));
+        }
+        let each = self.plan_sources(cx, target, &inventory, |input| {
+            item_debuff::sources_of_each(&identities, input)
+        });
+        self.pass.collected_sources = each
+            .into_iter()
+            .map(|(identity, sources)| ((identity, target.object_id), sources))
+            .collect();
+    }
+
+    fn plan_sources<R>(
+        &mut self,
+        cx: &mut Look<'_>,
+        target: &CombatTarget,
+        inventory: &[InventoryItem],
+        plan: impl FnOnce(&mut DebuffPlanInput<'_>) -> R,
+    ) -> R {
+        let skills = cx.automation.skills();
+        let lines = self.pass.debuff_lines(cx.automation);
+        plan(&mut DebuffPlanInput {
+            settings: cx.settings,
+            skills: &skills,
+            lines: &lines,
+            spells: cx.automation.spells(),
+            items: inventory,
+            grenades: &self.game_info.grenade_options,
+            target_distance: f64::from(target.distance),
+        })
+    }
 
     /// How badly a monster needs debuffing (`DebuffUrgency`).
     pub(super) fn debuff_urgency(
@@ -546,34 +634,21 @@ impl CombatController {
         score
     }
 
-    /// Which spells are which debuff (read once per pass).
-    pub(super) fn debuff_lines(
-        &mut self,
-        automation: &mut dyn Automation,
-    ) -> std::rc::Rc<DebuffLines> {
-        if let Some(lines) = &self.pass_debuff_lines {
-            return std::rc::Rc::clone(lines);
-        }
-        let lines = std::rc::Rc::new(DebuffLines::of(automation.spells()));
-        self.pass_debuff_lines = Some(std::rc::Rc::clone(&lines));
-        lines
-    }
-
     /// The strongest known spell of a debuff (once per pass).
     pub(super) fn find_debuff_spell(
         &mut self,
         automation: &mut dyn Automation,
         identity: DebuffIdentity,
     ) -> Option<SpellInfo> {
-        if let Some(cached) = self.pass_debuff_spells.get(&identity) {
+        if let Some(cached) = self.pass.debuff_spells.get(&identity) {
             return cached.clone();
         }
-        if !self.pass_debuff_spells_complete {
+        if !self.pass.debuff_spells_complete {
             // One walk sorts every known spell to its debuff, keeping the
             // first of the highest tier: what a walk per debuff finds.
             let mut best: std::collections::HashMap<DebuffIdentity, SpellInfo> =
                 std::collections::HashMap::new();
-            let lines = self.debuff_lines(automation);
+            let lines = self.pass.debuff_lines(automation);
             let known = automation.spells().known_combat_spells_shared();
             for spell in known.iter() {
                 let Some((found, _)) = lines.classify_learned(spell) else {
@@ -587,53 +662,42 @@ impl CombatController {
                 }
             }
             for (found, spell) in best {
-                self.pass_debuff_spells.entry(found).or_insert(Some(spell));
+                self.pass.debuff_spells.entry(found).or_insert(Some(spell));
             }
-            self.pass_debuff_spells_complete = true;
+            self.pass.debuff_spells_complete = true;
         }
         let best = self
-            .pass_debuff_spells
+            .pass
+            .debuff_spells
             .get(&identity)
             .cloned()
             .unwrap_or_default();
-        self.pass_debuff_spells.insert(identity, best.clone());
+        self.pass.debuff_spells.insert(identity, best.clone());
         best
     }
 
     fn debuff_sources(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         identity: DebuffIdentity,
         target: &CombatTarget,
         inventory: &[InventoryItem],
         log: bool,
     ) -> Vec<CombatDebuffSource> {
-        if let Some(cached) = self.pass_debuff_sources.get(&(identity, target.object_id)) {
+        let key = (identity, target.object_id);
+        if let Some(cached) = self.pass.debuff_sources.get(&key) {
             return cached.clone();
         }
-        let skills = cx.automation.skills();
-        let grenades = self.game_info.grenade_options.clone();
-        let debuff_lines = self.debuff_lines(cx.automation);
         let mut lines: Vec<String> = Vec::new();
-        let sources = {
-            let mut input = DebuffPlanInput {
-                settings: cx.settings,
-                skills: &skills,
-                lines: &debuff_lines,
-                spells: cx.automation.spells(),
-                items: inventory,
-                grenades: &grenades,
-                target_distance: f64::from(target.distance),
-            };
-            let mut sink = |line: &str| lines.push(line.to_owned());
-            item_debuff::sources(
-                identity,
-                &mut input,
-                if log { Some(&mut sink) } else { None },
-            )
+        let sources = match self.pass.collected_sources.remove(&key) {
+            Some(collected) => collected,
+            None => self.plan_sources(cx, target, inventory, |input| {
+                let mut sink = |line: &str| lines.push(line.to_owned());
+                item_debuff::sources(identity, input, if log { Some(&mut sink) } else { None })
+            }),
         };
         for line in lines {
-            self.log_line(MacroLogChannel::DebuffChoice, &line);
+            self.pass.log(MacroLogChannel::DebuffChoice, line);
         }
         // A learned debuff is the strongest tier the character can cast now:
         // the profile allows its components, the pack pays for it and the
@@ -651,15 +715,14 @@ impl CombatController {
                         && can_cast_hunt_spell(cx.automation, &source.spell, hunt_excess))
             })
             .collect();
-        self.pass_debuff_sources
-            .insert((identity, target.object_id), sources.clone());
+        self.pass.debuff_sources.insert(key, sources.clone());
         sources
     }
 
     /// The one source a step will be applied from.
-    fn choose_debuff_source(
+    pub(super) fn choose_debuff_source(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         identity: DebuffIdentity,
         target: &CombatTarget,
         inventory: &[InventoryItem],
@@ -668,13 +731,13 @@ impl CombatController {
         let sources = self.debuff_sources(cx, identity, target, inventory, log);
         sources.into_iter().find(|source| {
             !cx.settings.allow_debuff_fallback
-                || self.known_clear(target.object_id, source.path_kind)
+                || self.pass.known_clear(target.object_id, source.path_kind)
         })
     }
 
-    pub(super) fn is_debuff_step_due(
+    fn is_debuff_step_due(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         step: &CombatDebuffStep,
         target: &CombatTarget,
         inventory: &[InventoryItem],
@@ -696,7 +759,9 @@ impl CombatController {
             tolerance,
         )
     }
+}
 
+impl CombatController {
     pub(super) fn on_learned_debuff_completed(
         &mut self,
         automation: &mut dyn Automation,

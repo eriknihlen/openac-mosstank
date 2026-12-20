@@ -191,6 +191,23 @@ fn the_team_focus_and_overlay_switches_round_trip() {
     assert!(!fresh.vitals.team_overlay);
 }
 
+/// New: the weapon choice's switch is kept in the side-car, and is on when a
+/// file predates it.
+#[test]
+fn the_weapon_by_damage_switch_round_trips() {
+    let mut settings = AllSettings::default();
+    settings.combat.weapon_by_damage = false;
+    let text = SideCarDocument::capture_and_write(
+        &settings,
+        &OrdinalStringSet::new(),
+        &IgnoreCaseStringSet::new(),
+    )
+    .unwrap();
+
+    assert!(!applied(&text).combat.weapon_by_damage);
+    assert!(applied("{}").combat.weapon_by_damage);
+}
+
 /// The relog after a lost death teleport is written to the side-car, read
 /// back, and unset (`null`, or absent in an older file) until set.
 #[test]

@@ -130,10 +130,11 @@ fn rust_sources(folder: &Path, found: &mut Vec<PathBuf>) {
 fn the_plugin_embeds_no_other_programs_files() {
     // The C# embeds one resource, its own experience-cost table. The Rust
     // embeds that and the two `.af` header texts (string constants in the
-    // C#; metaf's credit block, see NOTICE.md) and its own sixteen window
+    // C#; metaf's credit block, see NOTICE.md) and its own seventeen window
     // markups (`mosstank::panel`: the C# plugin's twelve, the Comps HUD's
     // Edit items window, the Mag tab's Inventory window and its filters
-    // window, and the experience meters' window beside them), and the property names `/ub propertydump` prints (an MIT table, see NOTICE.md); nothing else.
+    // window, the experience meters' window and the Monster Rules window
+    // beside them), and the property names `/ub propertydump` prints (an MIT table, see NOTICE.md); nothing else.
     let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut sources = Vec::new();
     rust_sources(&crates, &mut sources);
@@ -169,6 +170,7 @@ fn the_plugin_embeds_no_other_programs_files() {
             "mosstank-inventory.xml",
             "mosstank-loot-editor.xml",
             "mosstank-metaeditor.xml",
+            "mosstank-monster-rules.xml",
             "mosstank-remote.xml",
             "mosstank-ub-clients.xml",
             "mosstank-ub-color.xml",

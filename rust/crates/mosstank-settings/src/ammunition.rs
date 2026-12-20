@@ -49,6 +49,30 @@ fn element(damage: MonsterDamageType) -> i32 {
     }
 }
 
+/// The element an option strikes with (`None` for a number the table does
+/// not use).
+#[must_use]
+pub fn element_of(option: &VtankAmmunitionOption) -> MonsterDamageType {
+    if option.element == PRISMATIC_OLD {
+        return MonsterDamageType::Prismatic;
+    }
+    [
+        MonsterDamageType::Pierce,
+        MonsterDamageType::Bludgeon,
+        MonsterDamageType::Slash,
+        MonsterDamageType::Acid,
+        MonsterDamageType::Electric,
+        MonsterDamageType::Cold,
+        MonsterDamageType::Fire,
+        MonsterDamageType::Harm,
+        MonsterDamageType::VoidBasic,
+        MonsterDamageType::Prismatic,
+    ]
+    .into_iter()
+    .find(|damage| element(*damage) == option.element)
+    .unwrap_or(MonsterDamageType::None)
+}
+
 /// The best option for this launcher type and element, or `None` (also
 /// with no launcher, or no table). Prismatic rows stand in for any element;
 /// the policy moves them a thousand points up or down. Ties go to the later

@@ -12,7 +12,7 @@ use super::{Arg, i, t, tl};
 use crate::tank::TankCx;
 
 /// The damage cell's cycle (`MonsterDamageCycle`).
-const MONSTER_DAMAGE_CYCLE: [MonsterDamageType; 14] = [
+pub(super) const MONSTER_DAMAGE_CYCLE: [MonsterDamageType; 14] = [
     MonsterDamageType::Pierce,
     MonsterDamageType::Bludgeon,
     MonsterDamageType::Slash,
@@ -30,7 +30,7 @@ const MONSTER_DAMAGE_CYCLE: [MonsterDamageType; 14] = [
 ];
 
 /// The extra vulnerability's cycle.
-const MONSTER_EXTRA_VULNERABILITY_CYCLE: [MonsterDamageType; 9] = [
+pub(super) const MONSTER_EXTRA_VULNERABILITY_CYCLE: [MonsterDamageType; 9] = [
     MonsterDamageType::Pierce,
     MonsterDamageType::Bludgeon,
     MonsterDamageType::Slash,
@@ -43,7 +43,7 @@ const MONSTER_EXTRA_VULNERABILITY_CYCLE: [MonsterDamageType; 9] = [
 ];
 
 /// The pet element's cycle.
-const MONSTER_PET_DAMAGE_CYCLE: [MonsterDamageType; 10] = [
+pub(super) const MONSTER_PET_DAMAGE_CYCLE: [MonsterDamageType; 10] = [
     MonsterDamageType::Pierce,
     MonsterDamageType::Bludgeon,
     MonsterDamageType::Slash,
@@ -150,6 +150,51 @@ fn cycle_damage(current: MonsterDamageType, cycle: &[MonsterDamageType]) -> Mons
     cycle[next]
 }
 
+/// The Items page's item a rule's weapon (or off hand) is: its place in
+/// `choices`, by the object, else by the name.
+pub(super) fn equipment_choice(
+    actions: &MonsterRuleActions,
+    offhand: bool,
+    choices: &[(u32, String)],
+) -> Option<usize> {
+    let (object_id, name) = if offhand {
+        (actions.offhand_object_id, &actions.offhand_name)
+    } else {
+        (actions.weapon_object_id, &actions.weapon_name)
+    };
+    (object_id != 0)
+        .then(|| choices.iter().position(|(id, _)| *id == object_id))
+        .flatten()
+        .or_else(|| {
+            (!name.is_empty())
+                .then(|| choices.iter().position(|(_, listed)| listed == name))
+                .flatten()
+        })
+}
+
+/// Puts an item (0 and no name: automatic) in a rule's weapon or off hand.
+pub(super) fn set_equipment(
+    actions: &mut MonsterRuleActions,
+    offhand: bool,
+    (object_id, name): (u32, String),
+) {
+    if offhand {
+        actions.set_offhand(object_id, name);
+    } else {
+        actions.set_weapon(object_id, name);
+    }
+}
+
+/// The rule that lists `wanted` already: the same spec, trimmed and without
+/// regard to case, or the DEFAULT row by either of its names.
+pub(super) fn listed_rule(rules: &[MonsterRule], wanted: &str) -> Option<usize> {
+    let wanted = wanted.trim();
+    rules.iter().position(|rule| {
+        mosstank_dotnet::text::ordinal::equals_ignore_case(rule.expression().trim(), wanted)
+            || (rule.is_default() && mosstank_settings::monster::is_default_name(wanted))
+    })
+}
+
 /// `EnsureDefaultMonsterRule`: row 0 is always DEFAULT.
 pub(crate) fn ensure_default_monster_rule(cx: &mut TankCx<'_>) {
     if cx.core.settings.combat.rules.is_empty() {
@@ -163,7 +208,7 @@ pub(crate) fn ensure_default_monster_rule(cx: &mut TankCx<'_>) {
 
 /// `EscapeMonsterLiteral`: a name as a literal of the monster spec.
 pub(crate) fn escape_monster_literal(value: &str) -> String {
-    const OPERATORS: &str = "%/*+-#><=&|()";
+    const OPERATORS: &str = "%/*+-#><=!&|()";
     let mut result = String::with_capacity(value.len() + 8);
     for character in value.chars() {
         if character.is_ascii_digit() || character == '\\' || OPERATORS.contains(character) {
@@ -302,6 +347,9 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.core.panel.monster_expression_draft.clear();
         }
         "AddSelectedMonster" => cx.add_selected_monster(),
+        "OpenMonsterRules" => {
+            cx.client.show_window(super::monster_rules::WINDOW, true);
+        }
         "DeleteMonsterRuleAt" => cx.delete_monster_rule_at(arg.int()),
         "CycleMonsterPriorityAt" => cx.update_monster_actions_at(arg.int(), |mut actions| {
             let mut next = actions.bounded_priority() + 1;
@@ -394,23 +442,24 @@ impl TankCx<'_> {
     /// only its first row could ever match. Specs compare as the monster
     /// spec compares names, trimmed and without regard to case.
     fn add_monster_rule(&mut self, expression: &str) {
-        let wanted = expression.trim();
-        if let Some(existing) = self.core.settings.combat.rules.iter().find(|rule| {
-            mosstank_dotnet::text::ordinal::equals_ignore_case(rule.expression().trim(), wanted)
-                || (rule.is_default() && mosstank_settings::monster::is_default_name(wanted))
-        }) {
-            self.core.panel.monster_editor_notice =
-                format!("{} is already listed.", existing.expression());
-            return;
+        self.core.panel.monster_editor_notice = match self.append_monster_rule(expression) {
+            Ok(()) => format!("Added {expression}."),
+            Err(refusal) => refusal,
+        };
+    }
+
+    /// Puts a fresh rule with this spec at the end of the list and saves it.
+    ///
+    /// # Errors
+    /// It is listed already, or the spec does not read: why, in words.
+    pub(super) fn append_monster_rule(&mut self, expression: &str) -> Result<(), String> {
+        let rules = &mut self.core.settings.combat.rules;
+        if let Some(at) = listed_rule(rules, expression) {
+            return Err(format!("{} is already listed.", rules[at].expression()));
         }
-        match MonsterRule::fresh(expression) {
-            Ok(rule) => {
-                self.core.settings.combat.rules.push(rule);
-                self.core.panel.monster_editor_notice = format!("Added {expression}.");
-                self.core.request_profile_save();
-            }
-            Err(error) => self.core.panel.monster_editor_notice = error,
-        }
+        rules.push(MonsterRule::fresh(expression)?);
+        self.core.request_profile_save();
+        Ok(())
     }
 
     /// `AddSelectedMonsterCore`.
@@ -425,7 +474,7 @@ impl TankCx<'_> {
 
     /// `TryResolveSelectedMonsterName`: a hostile creature's name, else a
     /// monster's from the object table.
-    fn resolve_selected_monster_name(&mut self) -> Option<String> {
+    pub(super) fn resolve_selected_monster_name(&mut self) -> Option<String> {
         let selected = self.client.rules().selected_object().unwrap_or(0);
         if selected == 0 {
             return None;
@@ -456,14 +505,24 @@ impl TankCx<'_> {
         let Some(at) = super::row(row, rules.len()) else {
             return;
         };
-        if rules[at].is_default() {
-            "DEFAULT cannot be removed.".clone_into(&mut self.core.panel.monster_editor_notice);
-            return;
+        self.core.panel.monster_editor_notice = match self.remove_monster_rule(at) {
+            Some(removed) => format!("Removed {}.", removed.expression()),
+            None => "DEFAULT cannot be removed.".to_owned(),
+        };
+    }
+
+    /// Takes the rule at `at` off the list and saves it; DEFAULT stays.
+    pub(super) fn remove_monster_rule(&mut self, at: usize) -> Option<MonsterRule> {
+        let rules = &mut self.core.settings.combat.rules;
+        if rules.get(at)?.is_default() {
+            return None;
         }
         let removed = rules.remove(at);
-        self.core.panel.monster_editor_notice = format!("Removed {}.", removed.expression());
         ensure_default_monster_rule(self);
+        let left = self.core.settings.combat.rules.len();
+        self.core.panel.monster_rules.rule_removed(at, left);
         self.core.request_profile_save();
+        Some(removed)
     }
 
     /// `CycleMonsterEquipmentAt`: the next of the Items page's items, then
@@ -472,31 +531,11 @@ impl TankCx<'_> {
     fn cycle_monster_equipment_at(&mut self, row: i32, offhand: bool) {
         let choices = self.monster_equipment_choices();
         self.update_monster_actions_at(row, move |mut actions| {
-            let (current_id, current_name) = if offhand {
-                (actions.offhand_object_id, &actions.offhand_name)
-            } else {
-                (actions.weapon_object_id, &actions.weapon_name)
-            };
-            let current_index = (current_id != 0)
-                .then(|| choices.iter().position(|(id, _)| *id == current_id))
-                .flatten()
-                .or_else(|| {
-                    (!current_name.is_empty())
-                        .then(|| choices.iter().position(|(_, name)| name == current_name))
-                        .flatten()
-                });
-            let next = match current_index {
+            let next = match equipment_choice(&actions, offhand, &choices) {
                 None => choices.first(),
                 Some(index) => choices.get(index + 1),
             };
-            let (object_id, name) = next.cloned().unwrap_or_default();
-            if offhand {
-                actions.offhand_object_id = object_id;
-                actions.offhand_name = name;
-            } else {
-                actions.weapon_object_id = object_id;
-                actions.weapon_name = name;
-            }
+            set_equipment(&mut actions, offhand, next.cloned().unwrap_or_default());
             actions
         });
     }
@@ -507,7 +546,7 @@ impl TankCx<'_> {
     /// from those ids, each the very object the page names, never another
     /// that shares its name. Only a profile that lists its items by name is
     /// cycled by name.
-    fn monster_equipment_choices(&mut self) -> Vec<(u32, String)> {
+    pub(super) fn monster_equipment_choices(&mut self) -> Vec<(u32, String)> {
         let owned = self.client.rules().owned_items_shared();
         let combat = &self.core.settings.combat;
         if !combat.combat_item_object_ids.is_empty() {
@@ -568,15 +607,19 @@ impl TankCx<'_> {
         if rules[destination].is_default() {
             return;
         }
-        let current = rules.remove(at);
-        let expression = current.expression().to_owned();
-        rules.insert(destination, current);
-        self.core.panel.monster_editor_notice = format!("Moved {expression}.");
+        self.core.panel.monster_editor_notice = format!("Moved {}.", rules[at].expression());
+        self.swap_monster_rules(at, destination);
+    }
+
+    /// Has two rules change places and saves the list.
+    pub(super) fn swap_monster_rules(&mut self, a: usize, b: usize) {
+        self.core.settings.combat.rules.swap(a, b);
+        self.core.panel.monster_rules.rules_swapped(a, b);
         self.core.request_profile_save();
     }
 
     /// `UpdateMonsterActionsAt`: the row's spec kept, its actions replaced.
-    fn update_monster_actions_at(
+    pub(super) fn update_monster_actions_at(
         &mut self,
         row: i32,
         update: impl FnOnce(MonsterRuleActions) -> MonsterRuleActions,

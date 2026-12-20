@@ -493,7 +493,7 @@ impl Description<'_> {
 
         let slayer = self.int(SLAYER);
         if slayer >= 1
-            && let Some(name) = lookup(&SLAYERS, slayer)
+            && let Some(name) = slayer_species(slayer)
         {
             sb.push_str(&format!(", {name} Slayer"));
         }
@@ -992,6 +992,13 @@ const DOUBLE_SPELL_EFFECTS: [(u32, u32, f64, f64); 16] = [
     (6091, MELEE_DEFENSE_BONUS, 0.09, 0.09),
     (3699, MELEE_DEFENSE_BONUS, 0.25, 0.0),
 ];
+
+/// The species a slayer of this creature type slays, as the line names it;
+/// none for one the reference has no name for.
+#[must_use]
+pub fn slayer_species(creature_type: i32) -> Option<&'static str> {
+    lookup(&SLAYERS, creature_type)
+}
 
 /// Slayer creature types (`Dictionaries.Slayers`).
 const SLAYERS: [(i32, &str); 17] = [

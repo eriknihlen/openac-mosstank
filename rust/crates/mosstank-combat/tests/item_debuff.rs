@@ -7,6 +7,7 @@ use mosstank_automation::{SpellTable, StaticSpellCatalog};
 use mosstank_combat::debuff::{DebuffIdentity, DebuffLines};
 use mosstank_combat::item_debuff::{
     CombatDebuffSource, CombatDebuffSourceKind, DebuffPlanInput, candidates, sources,
+    sources_of_each,
 };
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_formats::fixtures;
@@ -353,4 +354,49 @@ fn proc_weapon_uses_first_qualifying_appraised_non_war_spell() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].kind, CombatDebuffSourceKind::ProcWeapon);
     assert_eq!(found[0].spell.spell_id, 11);
+}
+
+/// One walk for several debuffs finds what a walk for each does, in the
+/// same order: spells, a wand and a weapon whose first proc alone counts.
+#[test]
+fn one_walk_for_several_debuffs_finds_what_a_walk_for_each_does() {
+    let imperil = spell(90, "Imperil Other VII", 300, 33);
+    let weaker = spell(93, "Imperil Other VI", 250, 33);
+    let fire = spell(91, "Fire Vulnerability Other VII", 280, 31);
+    let acid = spell(92, "Acid Vulnerability Other VII", 280, 31);
+    let all = [imperil, weaker, fire, acid];
+    let mut sword = item(801, "Proc Sword", 1, 0);
+    sword.appraised_spell_ids = vec![91, 90];
+    sword.item_spellcraft = 290;
+    let mut wand = item(800, "Imperil Wand", 0x8000, 90);
+    wand.item_spellcraft = 400;
+    let items = [wand, sword];
+    let mut settings = CombatSettings::default();
+    for item in &items {
+        settings.combat_item_object_ids.insert(item.object_id);
+    }
+    let skills = skills(&[(33, 350), (31, 350)]);
+    let (lines, grenades) = (lines(), grenades());
+    let mut spells = catalog(&all, &all);
+    let mut input = DebuffPlanInput {
+        settings: &settings,
+        skills: &skills,
+        lines: &lines,
+        spells: &mut spells,
+        items: &items,
+        grenades: &grenades,
+        target_distance: 0.0,
+    };
+    let identities = [
+        DebuffIdentity::new(MonsterActionFlags::IMPERIL, MonsterDamageType::Auto),
+        DebuffIdentity::new(MonsterActionFlags::VULNERABILITY, MonsterDamageType::Fire),
+        DebuffIdentity::new(MonsterActionFlags::YIELD, MonsterDamageType::Auto),
+    ];
+    let each = sources_of_each(&identities.into_iter().collect(), &mut input);
+    assert_eq!(each.len(), 3);
+    let counts = identities.map(|identity| {
+        assert_eq!(each[&identity], sources(identity, &mut input, None));
+        each[&identity].len()
+    });
+    assert_eq!(counts, [3, 2, 0]);
 }
