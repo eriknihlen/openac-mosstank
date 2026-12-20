@@ -132,6 +132,17 @@ fn effect<T: Copy>(table: &[SpellEffect<T>], spell: u32, key: u32) -> Option<Spe
         .copied()
 }
 
+/// The value the tables say a spell changes; none for a spell they do not
+/// have.
+#[must_use]
+pub fn changed_key(spell: u32) -> Option<u32> {
+    let long = LONG_SPELL_EFFECTS.iter().map(|e| (e.spell, e.key));
+    let double = DOUBLE_SPELL_EFFECTS.iter().map(|e| (e.spell, e.key));
+    long.chain(double)
+        .find(|&(id, _)| id == spell)
+        .map(|(_, key)| key)
+}
+
 /// `GetBuffedIntValueKey`: the value of `key` with the active spells taken
 /// off and the item's own counted.
 #[must_use]

@@ -272,7 +272,9 @@ impl CombatController {
             }
             if desired == 0 {
                 let target = self.find_target(self.target_id);
-                desired = self.select_automatic_weapon(cx, &items, &actions, &target);
+                desired = self
+                    .select_automatic_weapon(cx, &items, &actions, &target)
+                    .object_id;
                 self.planned_weapon_search_found_nothing =
                     self.nothing_listed_can_fight(cx.automation, &items, desired);
             }
@@ -635,14 +637,15 @@ impl CombatController {
         false
     }
 
-    /// The weapon the automatic walk reaches for against this monster.
+    /// The weapon the automatic walk reaches for against this monster, and
+    /// why.
     pub(super) fn select_automatic_weapon(
         &mut self,
         cx: &mut Ctx<'_>,
         items: &[EquipmentItem],
         actions: &MonsterRuleActions,
         target: &CombatTarget,
-    ) -> u32 {
+    ) -> ladder::Selection {
         let wanted: Vec<MonsterDamageType> = if matches!(
             actions.damage_type,
             MonsterDamageType::Auto | MonsterDamageType::Prismatic
@@ -723,24 +726,24 @@ impl CombatController {
                 war_trained,
                 void_trained,
                 exclude_object_id: actions.offhand_object_id,
+                strength: None,
             })
         };
 
-        let first = walk(&selectable);
-        if first.last_resort {
+        let mut chosen = walk(&selectable);
+        if chosen.step == ladder::Step::LastResort {
             self.post_attack_warning(
                 cx.automation,
                 "Warning: no weapons found that can be autoselected for current target. Add \
                  some weapons to the items list!",
             );
         }
-        let mut chosen = first.object_id;
         // A rule that swings keeps something that can strike over a wand.
-        if chosen != 0 && is_profiled_caster(items, chosen) {
+        if chosen.object_id != 0 && is_profiled_caster(items, chosen.object_id) {
             let striking =
                 walk(&|item: &EquipmentItem| selectable(item) && !CombatModeGate::is_caster(item));
             if striking.object_id != 0 {
-                chosen = striking.object_id;
+                chosen = striking;
             }
         }
         for key in consulted.into_inner() {
@@ -1087,7 +1090,9 @@ impl CombatController {
         if named != 0 {
             return named;
         }
-        let automatic = self.select_automatic_weapon(cx, owned, actions, target);
+        let automatic = self
+            .select_automatic_weapon(cx, owned, actions, target)
+            .object_id;
         if automatic != 0 {
             return automatic;
         }
@@ -1177,7 +1182,9 @@ impl CombatController {
                 .0
         };
         if weapon == 0 && actions.weapon_to_use_raw != 0 {
-            weapon = self.select_automatic_weapon(cx, equipment, actions, target);
+            weapon = self
+                .select_automatic_weapon(cx, equipment, actions, target)
+                .object_id;
         }
         let offhand = self
             .planned_secondary_for(cx, actions, equipment, weapon, inventory)
