@@ -133,7 +133,7 @@ impl CombatController {
         if !automation.equipment_available() {
             return false;
         }
-        let items = self.pass_equipment(automation);
+        let items = self.pass.equipment(automation);
         let (weapon, _) = super::equip::wielded_pair(&items);
         if weapon == 0 {
             return false;
@@ -635,7 +635,7 @@ impl CombatController {
             if !table_live {
                 continue;
             }
-            let Some((identity, _)) = self.debuff_lines(cx.automation).classify(&spell) else {
+            let Some((identity, _)) = self.pass.debuff_lines(cx.automation).classify(&spell) else {
                 continue;
             };
             if !self.debuffs.record_remote(
@@ -673,7 +673,7 @@ impl CombatController {
         if !table_live {
             return;
         }
-        let Some((identity, _)) = self.debuff_lines(automation).classify(spell) else {
+        let Some((identity, _)) = self.pass.debuff_lines(automation).classify(spell) else {
             return;
         };
         self.debuffs

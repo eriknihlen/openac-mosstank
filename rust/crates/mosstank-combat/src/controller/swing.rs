@@ -66,7 +66,7 @@ impl CombatController {
         {
             return false;
         }
-        let equipment = self.pass_equipment(cx.automation);
+        let equipment = self.pass.equipment(cx.automation);
         let is_launcher = equipment
             .iter()
             .find(|item| item.object_id == self.planned_weapon)
@@ -133,7 +133,7 @@ impl CombatController {
             return translate(outcome);
         }
 
-        let inventory = self.pass_inventory(cx.automation);
+        let inventory = self.pass.inventory(cx.automation);
         let physical_target = self.find_target(self.target_id);
         let decision = self.decision_actions();
         let physical_actions =

@@ -477,10 +477,11 @@ impl CraftingController {
             .is_some()
     }
 
-    /// The plan that would craft `count` of `result_name` now
-    /// (`ResolveRequestPlan`).
-    pub fn resolve_request_plan(
-        &mut self,
+    /// [`Self::resolve_request_plan`], only looked at: having no recipes is
+    /// not said.
+    #[must_use]
+    pub fn look_for_request_plan(
+        &self,
         turn: &mut CraftTurn<'_>,
         result_name: &str,
         count: i32,
@@ -488,7 +489,6 @@ impl CraftingController {
         if casing::is_white_space_only(result_name)
             || !turn.automation.is_available()
             || !turn.automation.items_available()
-            || !self.has_recipes()
         {
             return None;
         }
@@ -502,6 +502,28 @@ impl CraftingController {
             count,
             turn.settings.arrowhead_fletch_difficulty_excess,
         )
+    }
+
+    /// Somebody looked for a plan and counts on the answer: having no
+    /// recipes is said, once.
+    pub fn was_asked(&mut self, automation: &mut dyn Automation) {
+        if automation.is_available() && automation.items_available() {
+            let _ = self.has_recipes();
+        }
+    }
+
+    /// The plan that would craft `count` of `result_name` now
+    /// (`ResolveRequestPlan`).
+    pub fn resolve_request_plan(
+        &mut self,
+        turn: &mut CraftTurn<'_>,
+        result_name: &str,
+        count: i32,
+    ) -> Option<CraftingPlan> {
+        if !casing::is_white_space_only(result_name) {
+            self.was_asked(turn.automation);
+        }
+        self.look_for_request_plan(turn, result_name, count)
     }
 
     /// Starts a plan resolved earlier, as it was resolved

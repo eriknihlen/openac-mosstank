@@ -17,14 +17,15 @@ use mosstank_data::attack_spells::{
 };
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_settings::model::UseArcsMode;
-use mosstank_settings::monster::MonsterActionFlags;
+use mosstank_settings::monster::{MonsterActionFlags, MonsterRuleActions};
 
+use super::decision::{Decision, ForeseenSpell, Look};
 use super::swing::projectile_status;
 use super::{AttackPassOutcome, CombatController, Ctx, element_name};
 use crate::MacroLogChannel;
 use crate::gate::CombatModeGate;
 
-const NO_USABLE_ATTACK_SPELL: &str = "No usable attack spell";
+pub(super) const NO_USABLE_ATTACK_SPELL: &str = "No usable attack spell";
 
 /// Whether a spell is cast in an instant (the reference's own test).
 pub(super) fn is_vtank_instant_cast(spell: &SpellInfo) -> bool {
@@ -102,6 +103,11 @@ pub(super) fn can_cast_hunt_spell(
     i64::from(skill.current) >= i64::from(spell.difficulty) + i64::from(excess)
 }
 
+/// The same shared list is the same list; another is compared.
+fn is_same_list(kept: Option<&std::rc::Rc<[SpellInfo]>>, now: &std::rc::Rc<[SpellInfo]>) -> bool {
+    kept.is_some_and(|kept| std::rc::Rc::ptr_eq(kept, now) || **kept == **now)
+}
+
 /// What a wand attack will do, settled before the wand is wielded.
 #[derive(Debug, Clone)]
 enum MagicPlan {
@@ -111,15 +117,139 @@ enum MagicPlan {
     Fists(AttackSpellChoice),
 }
 
-impl CombatController {
+/// Which kind of spell the rule's columns ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpellArm {
+    Ring,
+    /// A bolt or an arc.
+    Bolt,
+    Streak,
+    /// A bolt or an arc, and a streak for the finishing blow.
+    BoltThenStreak,
+    /// No attack.
+    Nothing,
+}
+
+impl SpellArm {
+    /// The arm for a rule with `ring_count` monsters close enough for a
+    /// ring.
+    fn of(actions: &MonsterRuleActions, ring_count: i32, minimum_ring_targets: i32) -> Self {
+        let bolt = actions.uses_primary_attack();
+        let ring = actions.uses_ring();
+        let streak = actions.uses_streak();
+        if (ring && ring_count >= minimum_ring_targets)
+            || (ring && !bolt && !streak && ring_count > 0)
+        {
+            return Self::Ring;
+        }
+        match (bolt, streak) {
+            (true, true) => Self::BoltThenStreak,
+            (true, false) => Self::Bolt,
+            (false, true) => Self::Streak,
+            (false, false) if ring => Self::Bolt,
+            (false, false) => Self::Nothing,
+        }
+    }
+}
+
+impl Decision<'_> {
+    /// The spell a wand would attack with, as far as it can be told before
+    /// the fight. The finishing streak and the ring beside a bolt are not.
+    pub(super) fn foresee_spell(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        element: MonsterDamageType,
+        distance: f64,
+    ) -> ForeseenSpell {
+        if actions.damage_type == MonsterDamageType::Fists
+            && let Some(fists) = self.usable_tusker_fists(cx)
+        {
+            return ForeseenSpell::Cast(fists.name);
+        }
+        let only_rings =
+            actions.uses_ring() && !actions.uses_primary_attack() && !actions.uses_streak();
+        if only_rings
+            || element == MonsterDamageType::DrainAuto
+            || actions.damage_type == MonsterDamageType::Random
+        {
+            return ForeseenSpell::SettledInTheFight;
+        }
+        let streak = if SpellArm::of(actions, 0, i32::MAX) == SpellArm::Streak {
+            self.plan_streak(cx, element).map(|choice| choice.spell)
+        } else {
+            None
+        };
+        let bolt_or_arc = |decision: &mut Self, cx: &mut Look<'_>| {
+            decision
+                .choose_bolt_or_arc(cx, element, distance, false, false)
+                .map(|(_, spell)| spell)
+        };
+        match streak.or_else(|| bolt_or_arc(self, cx)) {
+            Some(spell) => ForeseenSpell::Cast(spell.name),
+            None => ForeseenSpell::Unusable(self.pass.no_usable_attack_spell_reason()),
+        }
+    }
+
+    /// Tusker Fists, when the character can cast it.
+    fn usable_tusker_fists(&mut self, cx: &mut Look<'_>) -> Option<SpellInfo> {
+        let fists = self.attack_catalog.resolve_tusker_fists()?;
+        self.with_usability(cx, |_, usable| usable(&fists))
+            .then_some(fists)
+    }
+
+    /// The strongest bolt or arc the character can use, of the shapes not
+    /// known to be blocked.
+    fn choose_bolt_or_arc(
+        &mut self,
+        cx: &mut Look<'_>,
+        element: MonsterDamageType,
+        distance: f64,
+        bolt_blocked: bool,
+        arc_blocked: bool,
+    ) -> Option<(VtankCombatSpellType, SpellInfo)> {
+        let (bolt, arc) = self.with_usability(cx, |catalog, usable| {
+            let bolt = (!bolt_blocked)
+                .then(|| catalog.resolve(element, VtankCombatSpellType::War, Some(usable)))
+                .flatten();
+            let arc = (!arc_blocked)
+                .then(|| catalog.resolve(element, VtankCombatSpellType::Arc, Some(usable)))
+                .flatten();
+            (bolt, arc)
+        });
+        Some(match (bolt, arc) {
+            (None, None) => return None,
+            (None, Some(arc)) => (VtankCombatSpellType::Arc, arc),
+            (Some(bolt), None) => (VtankCombatSpellType::War, bolt),
+            (Some(bolt), Some(arc)) => {
+                if bolt.quality() > arc.quality() {
+                    (VtankCombatSpellType::War, bolt)
+                } else if arc.quality() > bolt.quality() {
+                    (VtankCombatSpellType::Arc, arc)
+                } else if cx.settings.use_arcs == UseArcsMode::AT_RANGE {
+                    // The setting decides only an exact tie.
+                    if distance >= cx.settings.arc_range {
+                        (VtankCombatSpellType::Arc, arc)
+                    } else {
+                        (VtankCombatSpellType::War, bolt)
+                    }
+                } else if cx.settings.use_arcs == UseArcsMode::YES {
+                    (VtankCombatSpellType::Arc, arc)
+                } else {
+                    (VtankCombatSpellType::War, bolt)
+                }
+            }
+        })
+    }
+
     /// Runs `plan` with the usability test over this pass's caches.
     fn with_usability<R>(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         plan: impl FnOnce(&AttackSpellCatalog, &dyn Fn(&SpellInfo) -> bool) -> R,
     ) -> R {
-        let mut components = std::mem::take(&mut self.pass_components);
-        let mut refusals = std::mem::take(&mut self.pass_spell_refusals);
+        let mut components = std::mem::take(&mut self.pass.components);
+        let mut refusals = std::mem::take(&mut self.pass.spell_refusals);
         let result = {
             let usability = Usability {
                 automation: RefCell::new(&mut *cx.automation),
@@ -129,10 +259,10 @@ impl CombatController {
                 refusals: RefCell::new(&mut refusals),
             };
             let usable = |spell: &SpellInfo| usability.usable(spell);
-            plan(&self.attack_catalog, &usable)
+            plan(self.attack_catalog, &usable)
         };
-        self.pass_components = components;
-        self.pass_spell_refusals = refusals;
+        self.pass.components = components;
+        self.pass.spell_refusals = refusals;
         result
     }
 
@@ -141,14 +271,67 @@ impl CombatController {
         automation: &mut dyn Automation,
         spell_id: u32,
     ) -> bool {
-        if let Some(&cached) = self.pass_components.get(&spell_id) {
+        if let Some(&cached) = self.pass.components.get(&spell_id) {
             return cached;
         }
         let answer = automation.has_components(spell_id);
-        self.pass_components.insert(spell_id, answer);
+        self.pass.components.insert(spell_id, answer);
         answer
     }
 
+    /// The ring arm: admitted on the first rung's components alone.
+    fn plan_ring(
+        &mut self,
+        cx: &mut Look<'_>,
+        element: MonsterDamageType,
+    ) -> Option<AttackSpellChoice> {
+        let mut base_tier = self
+            .attack_catalog
+            .resolve_base_tier(element, VtankCombatSpellType::Ring);
+        let void_ring = matches!(
+            element,
+            MonsterDamageType::Nether | MonsterDamageType::VoidBasic
+        );
+        if base_tier.is_none() && void_ring {
+            base_tier = cx.automation.spells().try_get(VOID_RING_SPELL_ID);
+        }
+        let family = base_tier?;
+        if !self.has_casting_components(cx.automation, family.spell_id) {
+            return None;
+        }
+        let spell = self.with_usability(cx, |catalog, usable| {
+            if void_ring {
+                catalog.resolve_family_of(&family, Some(usable))
+            } else {
+                catalog.resolve(element, VtankCombatSpellType::Ring, Some(usable))
+            }
+        });
+        Some(AttackSpellChoice {
+            spell: spell.unwrap_or(family),
+            kind: VtankCombatSpellType::Ring,
+            damage_type: element,
+            cast_without_target: true,
+        })
+    }
+
+    fn plan_streak(
+        &mut self,
+        cx: &mut Look<'_>,
+        element: MonsterDamageType,
+    ) -> Option<AttackSpellChoice> {
+        self.with_usability(cx, |catalog, usable| {
+            catalog.resolve(element, VtankCombatSpellType::Streak, Some(usable))
+        })
+        .map(|spell| AttackSpellChoice {
+            spell,
+            kind: VtankCombatSpellType::Streak,
+            damage_type: element,
+            cast_without_target: false,
+        })
+    }
+}
+
+impl CombatController {
     /// Builds the attack catalog ahead of the pass that will want it, when
     /// the character's lists are not the ones it was built from: a large
     /// spellbook's catalog is a call's worth of work on its own. Whether it
@@ -169,15 +352,20 @@ impl CombatController {
         true
     }
 
+    /// Whether the attack catalog was built from the character's lists as
+    /// they are now.
+    pub(super) fn spell_catalogs_are_current(&self, automation: &mut dyn Automation) -> bool {
+        let spells = automation.spells().known_combat_spells_shared();
+        let attacks = automation.spells().known_attack_spells_shared();
+        is_same_list(self.combat_spell_snapshot.as_ref(), &spells)
+            && is_same_list(self.attack_spell_snapshot.as_ref(), &attacks)
+    }
+
     pub(super) fn refresh_spell_catalogs(&mut self, automation: &mut dyn Automation) {
         let spells = automation.spells().known_combat_spells_shared();
         let attacks = automation.spells().known_attack_spells_shared();
-        // The same shared list is the same list; another is compared.
-        let same = |kept: Option<&std::rc::Rc<[SpellInfo]>>, now: &std::rc::Rc<[SpellInfo]>| {
-            kept.is_some_and(|kept| std::rc::Rc::ptr_eq(kept, now) || **kept == **now)
-        };
-        if same(self.combat_spell_snapshot.as_ref(), &spells)
-            && same(self.attack_spell_snapshot.as_ref(), &attacks)
+        if is_same_list(self.combat_spell_snapshot.as_ref(), &spells)
+            && is_same_list(self.attack_spell_snapshot.as_ref(), &attacks)
         {
             // Equal lists: the new allocations are kept, so the next look
             // is a pointer test.
@@ -214,10 +402,10 @@ impl CombatController {
         let plan = self.plan_magic_attack(cx);
         self.planning_ahead = false;
         let target = self.target_id;
-        let blocked = self
-            .pass_clearance
-            .iter()
-            .any(|((id, _), result)| *id == target && result.status != ProjectilePathStatus::Clear);
+        let blocked =
+            self.pass.clearance.iter().any(|((id, _), result)| {
+                *id == target && result.status != ProjectilePathStatus::Clear
+            });
         if plan.is_some() || !blocked {
             self.cannot_attack_reason = None;
             self.pass_invalid_targets.remove(&target);
@@ -241,7 +429,7 @@ impl CombatController {
         if self.planned_weapon == 0 || !cx.automation.equipment_available() {
             return true;
         }
-        let equipment = self.pass_equipment(cx.automation);
+        let equipment = self.pass.equipment(cx.automation);
         equipment
             .iter()
             .find(|item| item.object_id == self.planned_weapon)
@@ -287,10 +475,8 @@ impl CombatController {
         let element = self.resolve_attack_element(cx, &actions, &target);
 
         if actions.damage_type == MonsterDamageType::Fists {
-            let fists = self.attack_catalog.resolve_tusker_fists();
-            if let Some(fists) = fists
-                && self.with_usability(cx, |_, usable| usable(&fists))
-            {
+            let fists = self.decide(cx, |decision, cx| decision.usable_tusker_fists(cx));
+            if let Some(fists) = fists {
                 if fists.is_projectile {
                     let (clear, path) = self.projectile_path_is_clear(
                         cx,
@@ -313,69 +499,62 @@ impl CombatController {
             }
         }
 
-        let flag3 = actions.uses_primary_attack();
-        let flag4 = actions.uses_ring();
-        let flag5 = actions.uses_streak();
-        let ring_count = self.ring_candidate_count;
-        let plan: Option<AttackSpellChoice>;
-
-        if (flag4 && ring_count >= cx.settings.minimum_ring_targets)
-            || (flag4 && !flag3 && !flag5 && ring_count > 0)
-        {
-            plan = if element == MonsterDamageType::DrainAuto {
-                self.plan_drain(cx, &target, true)
-            } else {
-                match self.plan_ring(cx, element) {
+        let drain = element == MonsterDamageType::DrainAuto;
+        let arm = SpellArm::of(
+            &actions,
+            self.ring_candidate_count,
+            cx.settings.minimum_ring_targets,
+        );
+        let plan = match arm {
+            SpellArm::Ring if drain => self.plan_drain(cx, &target, true),
+            SpellArm::Ring => {
+                match self.decide(cx, |decision, cx| decision.plan_ring(cx, element)) {
                     Some(ring) => Some(ring),
                     None => self.plan_bolt_or_arc(cx, element, &target),
                 }
-            };
-        } else if (flag3 && !flag5) || (!flag3 && !flag5 && flag4) {
-            plan = if element == MonsterDamageType::DrainAuto {
-                self.plan_drain(cx, &target, false)
-            } else if self.target_actions().damage_type == MonsterDamageType::Random {
-                // A rolled element names its war spell outright.
-                self.plan_rolled_war(element)
-            } else {
-                self.plan_bolt_or_arc(cx, element, &target)
-            };
-        } else if !flag3 && flag5 {
-            plan = if element == MonsterDamageType::DrainAuto {
-                self.plan_drain(cx, &target, false)
-            } else {
-                match self.plan_streak(cx, element) {
-                    Some(streak) => Some(streak),
-                    None => self.warn_no_streak(cx, element, &target),
-                }
-            };
-        } else {
-            if !flag3 || !flag5 {
+            }
+            SpellArm::Nothing => {
                 self.set_status(format!("No attack configured for {}", self.target_name));
                 self.cannot_attack_reason =
                     Some("no attack is configured for it on the Monsters tab".to_owned());
                 self.invalidate_for_pass(self.target_id);
                 return None;
             }
-            if element == MonsterDamageType::DrainAuto {
-                plan = self.plan_drain(cx, &target, false);
-            } else {
-                let streak = self.plan_streak(cx, element);
-                plan = if self.is_finishing_blow(cx, &target, streak.as_ref()) {
+            SpellArm::Bolt | SpellArm::Streak | SpellArm::BoltThenStreak if drain => {
+                self.plan_drain(cx, &target, false)
+            }
+            SpellArm::Bolt => {
+                if self.target_actions().damage_type == MonsterDamageType::Random {
+                    // A rolled element names its war spell outright.
+                    self.plan_rolled_war(element)
+                } else {
+                    self.plan_bolt_or_arc(cx, element, &target)
+                }
+            }
+            SpellArm::Streak => {
+                match self.decide(cx, |decision, cx| decision.plan_streak(cx, element)) {
+                    Some(streak) => Some(streak),
+                    None => self.warn_no_streak(cx, element, &target),
+                }
+            }
+            SpellArm::BoltThenStreak => {
+                let streak = self.decide(cx, |decision, cx| decision.plan_streak(cx, element));
+                if self.is_finishing_blow(cx, &target, streak.as_ref()) {
                     match streak {
                         Some(streak) => Some(streak),
                         None => self.warn_no_streak(cx, element, &target),
                     }
                 } else {
                     self.plan_bolt_or_arc(cx, element, &target)
-                };
+                }
             }
-        }
+        };
 
         let Some(chosen) = plan else {
             if !self.status.starts_with(NO_USABLE_ATTACK_SPELL)
-                && !self.pass_spell_refusals.is_empty()
+                && !self.pass.spell_refusals.is_empty()
             {
-                let reason = self.no_usable_attack_spell_reason();
+                let reason = self.pass.no_usable_attack_spell_reason();
                 self.set_status(reason);
             }
             if self.status.starts_with(NO_USABLE_ATTACK_SPELL) {
@@ -383,7 +562,7 @@ impl CombatController {
             }
             // Kept for a ring, it gets one more look; a monster already down
             // to its ring that still has nothing to cast is let go.
-            if !self.plan_kept_the_monster_in_play || !flag3 {
+            if !self.plan_kept_the_monster_in_play || !actions.uses_primary_attack() {
                 self.invalidate_for_pass(self.target_id);
             }
             return None;
@@ -400,7 +579,10 @@ impl CombatController {
             if !clear {
                 self.set_status(projectile_status(&path, &self.target_name));
                 let mut off = MonsterActionFlags::STREAK;
-                if !self.known_clear(self.target_id, Some(ProjectilePathKind::Arc)) {
+                if !self
+                    .pass
+                    .known_clear(self.target_id, Some(ProjectilePathKind::Arc))
+                {
                     off |= MonsterActionFlags::ATTACK;
                 }
                 self.clear_actions_for_pass(self.target_id, off);
@@ -420,57 +602,6 @@ impl CombatController {
                 damage_type: element,
                 cast_without_target: false,
             })
-    }
-
-    /// The ring arm: admitted on the first rung's components alone.
-    fn plan_ring(
-        &mut self,
-        cx: &mut Ctx<'_>,
-        element: MonsterDamageType,
-    ) -> Option<AttackSpellChoice> {
-        let mut base_tier = self
-            .attack_catalog
-            .resolve_base_tier(element, VtankCombatSpellType::Ring);
-        let void_ring = matches!(
-            element,
-            MonsterDamageType::Nether | MonsterDamageType::VoidBasic
-        );
-        if base_tier.is_none() && void_ring {
-            base_tier = cx.automation.spells().try_get(VOID_RING_SPELL_ID);
-        }
-        let family = base_tier?;
-        if !self.has_casting_components(cx.automation, family.spell_id) {
-            return None;
-        }
-        let spell = self.with_usability(cx, |catalog, usable| {
-            if void_ring {
-                catalog.resolve_family_of(&family, Some(usable))
-            } else {
-                catalog.resolve(element, VtankCombatSpellType::Ring, Some(usable))
-            }
-        });
-        Some(AttackSpellChoice {
-            spell: spell.unwrap_or(family),
-            kind: VtankCombatSpellType::Ring,
-            damage_type: element,
-            cast_without_target: true,
-        })
-    }
-
-    fn plan_streak(
-        &mut self,
-        cx: &mut Ctx<'_>,
-        element: MonsterDamageType,
-    ) -> Option<AttackSpellChoice> {
-        self.with_usability(cx, |catalog, usable| {
-            catalog.resolve(element, VtankCombatSpellType::Streak, Some(usable))
-        })
-        .map(|spell| AttackSpellChoice {
-            spell,
-            kind: VtankCombatSpellType::Streak,
-            damage_type: element,
-            cast_without_target: false,
-        })
     }
 
     fn warn_no_streak(
@@ -529,52 +660,29 @@ impl CombatController {
         let mut arc_blocked = false;
         let mut projectile_refusal: Option<String> = None;
         for _ in 0..3 {
-            let (bolt, arc) = self.with_usability(cx, |catalog, usable| {
-                let bolt = (!bolt_blocked)
-                    .then(|| catalog.resolve(element, VtankCombatSpellType::War, Some(usable)))
-                    .flatten();
-                let arc = (!arc_blocked)
-                    .then(|| catalog.resolve(element, VtankCombatSpellType::Arc, Some(usable)))
-                    .flatten();
-                (bolt, arc)
+            let choice = self.decide(cx, |decision, cx| {
+                decision.choose_bolt_or_arc(
+                    cx,
+                    element,
+                    f64::from(target.distance),
+                    bolt_blocked,
+                    arc_blocked,
+                )
             });
-
-            let (kind, spell) = match (bolt, arc) {
-                (None, None) => {
-                    self.post_attack_warning(
-                        cx.automation,
-                        &format!(
-                            "Warning: no usable attack spell detected for element \"{}\"",
-                            element_name(element)
-                        ),
-                    );
-                    let status = match projectile_refusal {
-                        Some(refusal) => refusal,
-                        None => self.no_usable_attack_spell_reason(),
-                    };
-                    self.set_status(status);
-                    return None;
-                }
-                (None, Some(arc)) => (VtankCombatSpellType::Arc, arc),
-                (Some(bolt), None) => (VtankCombatSpellType::War, bolt),
-                (Some(bolt), Some(arc)) => {
-                    if bolt.quality() > arc.quality() {
-                        (VtankCombatSpellType::War, bolt)
-                    } else if arc.quality() > bolt.quality() {
-                        (VtankCombatSpellType::Arc, arc)
-                    } else if cx.settings.use_arcs == UseArcsMode::AT_RANGE {
-                        // The setting decides only an exact tie.
-                        if f64::from(target.distance) >= cx.settings.arc_range {
-                            (VtankCombatSpellType::Arc, arc)
-                        } else {
-                            (VtankCombatSpellType::War, bolt)
-                        }
-                    } else if cx.settings.use_arcs == UseArcsMode::YES {
-                        (VtankCombatSpellType::Arc, arc)
-                    } else {
-                        (VtankCombatSpellType::War, bolt)
-                    }
-                }
+            let Some((kind, spell)) = choice else {
+                self.post_attack_warning(
+                    cx.automation,
+                    &format!(
+                        "Warning: no usable attack spell detected for element \"{}\"",
+                        element_name(element)
+                    ),
+                );
+                let status = match projectile_refusal {
+                    Some(refusal) => refusal,
+                    None => self.pass.no_usable_attack_spell_reason(),
+                };
+                self.set_status(status);
+                return None;
             };
 
             let arc_shape = kind == VtankCombatSpellType::Arc;
@@ -655,20 +763,22 @@ impl CombatController {
                 .find(|spell| spell.spell_id == spell_id)
                 .cloned()
         };
-        let spell_id = self.with_usability(cx, |_, usable| {
-            let mut castable =
-                |candidate: u32| find_known(candidate).is_some_and(|spell| usable(&spell));
-            crate::drain::select_spell(
-                health,
-                maximum_health,
-                floor,
-                target_health,
-                can_drain,
-                ring,
-                &drains,
-                &martyrs,
-                &mut castable,
-            )
+        let spell_id = self.decide(cx, |decision, cx| {
+            decision.with_usability(cx, |_, usable| {
+                let mut castable =
+                    |candidate: u32| find_known(candidate).is_some_and(|spell| usable(&spell));
+                crate::drain::select_spell(
+                    health,
+                    maximum_health,
+                    floor,
+                    target_health,
+                    can_drain,
+                    ring,
+                    &drains,
+                    &martyrs,
+                    &mut castable,
+                )
+            })
         });
         let Some(chosen) = (spell_id != 0).then(|| find_known(spell_id)).flatten() else {
             self.log_line(
@@ -694,39 +804,6 @@ impl CombatController {
             damage_type: MonsterDamageType::DrainAuto,
             cast_without_target: false,
         })
-    }
-
-    /// Why the pass found no attack spell: one clause per reason.
-    fn no_usable_attack_spell_reason(&self) -> String {
-        if self.pass_spell_refusals.is_empty() {
-            return format!("{NO_USABLE_ATTACK_SPELL}: none of the wanted kind is known");
-        }
-        let mut reasons: Vec<&str> = self
-            .pass_spell_refusals
-            .values()
-            .map(|(_, _, reason)| reason.as_str())
-            .collect();
-        reasons.sort_unstable();
-        reasons.dedup();
-        let clauses: Vec<String> = reasons
-            .iter()
-            .map(|reason| {
-                let mut group: Vec<&(String, i32, String)> = self
-                    .pass_spell_refusals
-                    .values()
-                    .filter(|(_, _, r)| r == reason)
-                    .collect();
-                group.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                let best = &group[0].0;
-                let others = group.len() - 1;
-                if others == 0 {
-                    format!("{best}: {reason}")
-                } else {
-                    format!("{best} and {others} lower: {reason}")
-                }
-            })
-            .collect();
-        format!("{NO_USABLE_ATTACK_SPELL} ({})", clauses.join("; "))
     }
 
     pub(super) fn report_given_up_target(
@@ -893,7 +970,8 @@ impl CombatController {
             return (true, clear_result());
         }
         if let Some((_, memo)) = self
-            .pass_clearance
+            .pass
+            .clearance
             .iter()
             .find(|((target, shape), _)| *target == target_object_id && *shape == kind)
         {
@@ -929,24 +1007,10 @@ impl CombatController {
             );
             result = clear_result();
         }
-        self.pass_clearance
+        self.pass
+            .clearance
             .push(((target_object_id, kind), result.clone()));
         (result.status == ProjectilePathStatus::Clear, result)
-    }
-
-    /// What the pass already knows about a flight (untested: clear).
-    pub(super) fn known_clear(
-        &self,
-        target_object_id: u32,
-        kind: Option<ProjectilePathKind>,
-    ) -> bool {
-        let Some(shape) = kind else {
-            return true;
-        };
-        self.pass_clearance
-            .iter()
-            .find(|((target, memo_shape), _)| *target == target_object_id && *memo_shape == shape)
-            .is_none_or(|(_, result)| result.status == ProjectilePathStatus::Clear)
     }
 }
 

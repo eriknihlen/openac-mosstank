@@ -2,7 +2,7 @@
 //! picks, the off-hand item, the ammunition a launcher needs, and the
 //! element the attack resolves to.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use ac_plugin_abi::combat::{CombatMode, CombatTarget};
@@ -18,6 +18,7 @@ use mosstank_settings::items::item_use_specifiers;
 use mosstank_settings::model::{CombatSettings, VitalSettings};
 use mosstank_settings::monster::{MonsterActionFlags, MonsterRuleActions, secondary_equip};
 
+use super::decision::{Decision, EquipmentPlan, Look, WeaponChoice};
 use super::{
     AmmunitionCrafting, CombatController, Ctx, VOID_MAGIC_SKILL, WAR_MAGIC_SKILL, element_name,
     is_trained, reborrow_crafting,
@@ -184,6 +185,11 @@ fn needs_inventory_offhand(actions: &MonsterRuleActions, selected: Option<u32>) 
     selected == Some(0) && (actions.offhand_object_id != 0 || !actions.offhand_name.is_empty())
 }
 
+/// Whether an item put in the main hand attacks with spells.
+pub(super) fn attacks_with_spells(item: &EquipmentItem) -> bool {
+    CombatModeGate::mode_for(item) == CombatMode::Magic
+}
+
 fn weapon_stance(actions: &MonsterRuleActions, weapon: u32, owned: &[EquipmentItem]) -> CombatMode {
     if weapon == 0 {
         return CombatMode::Magic;
@@ -248,41 +254,14 @@ impl CombatController {
         self.planned_weapon_search_found_nothing = false;
 
         let actions = self.target_actions();
-        let primary_requires_weapon = actions.uses_primary_attack() || actions.uses_ring();
-        if !primary_requires_weapon && !cx.settings.switch_wands_to_debuff {
-            return false;
+        let target = self.find_target(self.target_id);
+        if let Some(plan) = self.decide(cx, |decision, cx| {
+            decision.plan_equipment(cx, &actions, &target)
+        }) {
+            self.planned_weapon = plan.weapon;
+            self.planned_offhand = plan.offhand;
+            self.planned_weapon_search_found_nothing = plan.nothing_can_fight;
         }
-        if !cx.automation.equipment_available() {
-            return false;
-        }
-        let items = self.pass_equipment(cx.automation);
-        let desired_weapon = if actions.weapon_to_use_raw == 0 {
-            // "No weapon": a wand, and nothing is picked for it.
-            0
-        } else {
-            let (mut desired, unlisted) =
-                self.resolve_rule_weapon_object_id(cx.settings, &actions, &items);
-            if unlisted {
-                self.post_attack_warning(
-                    cx.automation,
-                    "Warning: this rule's Weapon column names an item that is not in the Items \
-                     list, so it will not be wielded. Add it to the Items list, or set the column \
-                     back to <AUTO>.",
-                );
-            }
-            if desired == 0 {
-                let target = self.find_target(self.target_id);
-                desired = self
-                    .select_automatic_weapon(cx, &items, &actions, &target)
-                    .object_id;
-                self.planned_weapon_search_found_nothing =
-                    self.nothing_listed_can_fight(cx.automation, &items, desired);
-            }
-            desired
-        };
-        self.planned_weapon = desired_weapon;
-        self.planned_offhand =
-            self.planned_secondary_for_lazy(cx, &actions, &items, desired_weapon);
         false
     }
 
@@ -320,7 +299,7 @@ impl CombatController {
         } else if damage == MonsterDamageType::Prismatic {
             prismatic = VtankPrismaticAmmoPolicy::ForcePrismatic;
         }
-        let inventory = self.pass_inventory(cx.automation);
+        let inventory = self.pass.inventory(cx.automation);
         let mut counts: HashMap<String, i32> = HashMap::new();
         for item in inventory.iter() {
             *counts.entry(item.name.clone()).or_default() += item.stack_size;
@@ -412,7 +391,7 @@ impl CombatController {
         if !cx.automation.equipment_available() || weapon == 0 {
             return false;
         }
-        let equipment = self.pass_equipment(cx.automation);
+        let equipment = self.pass.equipment(cx.automation);
         let plan = self.resolve_ammunition_plan(cx, &equipment, weapon, element);
         if plan.kind == AmmunitionPlanKind::Unavailable {
             // Said, not swallowed.
@@ -439,7 +418,7 @@ impl CombatController {
         let Some(plan) = self.gate_ammunition_plan.take() else {
             return false;
         };
-        let equipment = self.pass_equipment(cx.automation);
+        let equipment = self.pass.equipment(cx.automation);
         self.execute_ammunition_plan(cx, &equipment, &plan)
     }
 
@@ -498,6 +477,19 @@ impl CombatController {
         }
         self.set_status(format!("Waiting to craft {}", plan.name));
         true
+    }
+
+    /// The element the attack resolves to for a rule and monster (once per
+    /// pass).
+    pub(super) fn resolve_attack_element(
+        &mut self,
+        cx: &mut Ctx<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> MonsterDamageType {
+        self.decide(cx, |decision, cx| {
+            decision.resolve_attack_element(cx, actions, target)
+        })
     }
 
     pub(super) fn resolve_physical_actions(
@@ -568,7 +560,7 @@ impl CombatController {
         let mut wanted = CombatMode::Magic;
         let mut planned_weapon = 0;
         if self.planned_weapon != 0 && cx.automation.equipment_available() {
-            let equipment = self.pass_equipment(cx.automation);
+            let equipment = self.pass.equipment(cx.automation);
             if let Some(item) = equipment
                 .iter()
                 .find(|item| item.object_id == self.planned_weapon)
@@ -598,7 +590,7 @@ impl CombatController {
             .target_rule
             .as_ref()
             .map_or(MonsterDamageType::None, |rule| rule.actions().damage_type);
-        let captured = self.pass_equipment(cx.automation);
+        let captured = self.pass.equipment(cx.automation);
         let request = Prepare {
             wanted,
             override_item_id: planned_weapon,
@@ -636,12 +628,62 @@ impl CombatController {
         self.set_status(status);
         false
     }
+}
+
+impl Decision<'_> {
+    /// The weapon and off hand to fight the monster with by this rule; none
+    /// when the rule asks for no weapon, or the client cannot tell what the
+    /// character owns.
+    pub(super) fn plan_equipment(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> Option<EquipmentPlan> {
+        let primary_requires_weapon = actions.uses_primary_attack() || actions.uses_ring();
+        if !primary_requires_weapon && !cx.settings.switch_wands_to_debuff {
+            return None;
+        }
+        if !cx.automation.equipment_available() {
+            return None;
+        }
+        let items = self.pass.equipment(cx.automation);
+        let mut nothing_can_fight = false;
+        let (weapon, choice) = if actions.weapon_to_use_raw == 0 {
+            // "No weapon": a wand, and nothing is picked for it.
+            (0, WeaponChoice::AnyWand)
+        } else {
+            let (named, unlisted) =
+                self.resolve_rule_weapon_object_id(cx.settings, actions, &items);
+            if unlisted {
+                self.pass.warn(
+                    "Warning: this rule's Weapon column names an item that is not in the Items \
+                     list, so it will not be wielded. Add it to the Items list, or set the column \
+                     back to <AUTO>.",
+                );
+            }
+            if named == 0 {
+                let selection = self.select_automatic_weapon(cx, &items, actions, target);
+                nothing_can_fight =
+                    nothing_listed_can_fight(cx.automation, &items, selection.object_id);
+                (selection.object_id, WeaponChoice::Automatic(selection))
+            } else {
+                (named, WeaponChoice::Named)
+            }
+        };
+        Some(EquipmentPlan {
+            weapon,
+            choice,
+            offhand: self.planned_secondary_for_lazy(cx, actions, &items, weapon),
+            nothing_can_fight,
+        })
+    }
 
     /// The weapon the automatic walk reaches for against this monster, and
     /// why.
     pub(super) fn select_automatic_weapon(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         items: &[EquipmentItem],
         actions: &MonsterRuleActions,
         target: &CombatTarget,
@@ -689,7 +731,7 @@ impl CombatController {
             }
             for &element in &wanted {
                 let key = (element, item.object_id);
-                let answer = match self.pass_deliverable.get(&key) {
+                let answer = match self.pass.deliverable.get(&key) {
                     Some(&cached) => cached,
                     None => self.can_weapon_deliver_core(cx, item, element),
                 };
@@ -746,34 +788,17 @@ impl CombatController {
             }
         }
         if first.step == ladder::Step::LastResort {
-            self.post_attack_warning(
-                cx.automation,
+            self.pass.warn(
                 "Warning: no weapons found that can be autoselected for current target. Add \
                  some weapons to the items list!",
             );
         }
         for key in consulted.into_inner() {
             if let Some(&answer) = deliverable.borrow().get(&key) {
-                self.pass_deliverable.entry(key).or_insert(answer);
+                self.pass.deliverable.entry(key).or_insert(answer);
             }
         }
         chosen
-    }
-
-    /// Whether the automatic choice has left nothing to fight with.
-    fn nothing_listed_can_fight(
-        &self,
-        automation: &mut dyn Automation,
-        items: &[EquipmentItem],
-        chosen: u32,
-    ) -> bool {
-        if chosen != 0 && !is_profiled_caster(items, chosen) {
-            return false;
-        }
-        if is_trained(automation, WAR_MAGIC_SKILL) || is_trained(automation, VOID_MAGIC_SKILL) {
-            return false;
-        }
-        find_wielded(items).is_some_and(|worn| !CombatModeGate::is_caster(worn))
     }
 
     /// The monster's species, or -1 when nothing names it.
@@ -804,7 +829,7 @@ impl CombatController {
 
     fn can_weapon_deliver_core(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         item: &EquipmentItem,
         element: MonsterDamageType,
     ) -> bool {
@@ -820,34 +845,34 @@ impl CombatController {
 
     fn select_ammunition(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         launcher_kind: i32,
         element: MonsterDamageType,
     ) -> bool {
         let skills = cx.automation.skills();
         let options = self.game_info.ammunition_options.clone();
-        if self.pass_ammunition_counts.is_none() {
+        if self.pass.ammunition_counts.is_none() {
             let mut counts: HashMap<String, i32> = HashMap::new();
-            for item in self.pass_inventory(cx.automation).iter() {
+            for item in self.pass.inventory(cx.automation).iter() {
                 *counts.entry(item.name.clone()).or_default() += item.stack_size;
             }
-            self.pass_ammunition_counts = Some(counts);
+            self.pass.ammunition_counts = Some(counts);
         }
-        let counts = self.pass_ammunition_counts.clone().unwrap_or_default();
-        let answers = RefCell::new(std::mem::take(&mut self.pass_ammunition_answers));
+        let counts = self.pass.ammunition_counts.clone().unwrap_or_default();
+        let answers = RefCell::new(std::mem::take(&mut self.pass.ammunition_answers));
         let settings = cx.settings;
-        let crafting = RefCell::new((cx.crafting.as_deref_mut(), &mut *cx.automation));
+        let crafting = cx.crafting;
+        let automation = RefCell::new(&mut *cx.automation);
+        let asked_crafting = Cell::new(false);
         let is_available = |name: &str| -> bool {
             if let Some(&cached) = answers.borrow().get(name) {
                 return cached;
             }
-            let answer = counts.get(name).copied().unwrap_or(0) >= 1 || {
-                let mut pair = crafting.borrow_mut();
-                let (hook, automation) = &mut *pair;
-                hook.as_deref_mut().is_some_and(|hook| {
-                    hook.resolve(&mut **automation, settings, name, 1).is_some()
-                })
-            };
+            let answer = counts.get(name).copied().unwrap_or(0) >= 1
+                || crafting.is_some_and(|crafting| {
+                    asked_crafting.set(true);
+                    crafting.can_make(&mut **automation.borrow_mut(), settings, name, 1)
+                });
             answers.borrow_mut().insert(name.to_owned(), answer);
             answer
         };
@@ -861,7 +886,10 @@ impl CombatController {
             &is_available,
         )
         .is_some();
-        self.pass_ammunition_answers = answers.into_inner();
+        self.pass.ammunition_answers = answers.into_inner();
+        if asked_crafting.get() {
+            self.pass.asked_crafting();
+        }
         found
     }
 
@@ -888,7 +916,7 @@ impl CombatController {
     /// The off hand the rule will ask for (`PlannedSecondaryFor`).
     pub(super) fn planned_secondary_for(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         items: &[EquipmentItem],
         primary: u32,
@@ -905,14 +933,14 @@ impl CombatController {
     /// The same, reading the pack only when needed.
     fn planned_secondary_for_lazy(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         items: &[EquipmentItem],
         primary: u32,
     ) -> Option<u32> {
         let selected = self.resolve_secondary_equipment(cx, actions, items, primary);
         if needs_inventory_offhand(actions, selected) {
-            let inventory = self.pass_inventory(cx.automation);
+            let inventory = self.pass.inventory(cx.automation);
             Some(resolve_inventory_offhand_object_id(actions, &inventory))
         } else {
             selected
@@ -921,7 +949,7 @@ impl CombatController {
 
     fn resolve_secondary_equipment(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         items: &[EquipmentItem],
         primary: u32,
@@ -946,7 +974,7 @@ impl CombatController {
 
     fn resolve_automatic_secondary(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         items: &[EquipmentItem],
         primary: u32,
     ) -> u32 {
@@ -969,7 +997,7 @@ impl CombatController {
 
     fn select_automatic_secondary_weapon(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         items: &[EquipmentItem],
         primary: u32,
     ) -> u32 {
@@ -992,26 +1020,21 @@ impl CombatController {
     /// pass).
     pub(super) fn resolve_attack_element(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         target: &CombatTarget,
     ) -> MonsterDamageType {
-        if let Some((_, _, cached)) = self
-            .pass_elements
-            .iter()
-            .find(|(memo, id, _)| *id == target.object_id && memo == actions)
-        {
-            return *cached;
+        if let Some(known) = self.pass.element(actions, target.object_id) {
+            return known;
         }
         let resolved = self.resolve_attack_element_core(cx, actions, target);
-        self.pass_elements
-            .push((actions.clone(), target.object_id, resolved));
+        self.pass.keep_element(actions, target.object_id, resolved);
         resolved
     }
 
     fn resolve_attack_element_core(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         target: &CombatTarget,
     ) -> MonsterDamageType {
@@ -1026,7 +1049,7 @@ impl CombatController {
             return requested;
         }
 
-        let owned = self.pass_equipment(cx.automation);
+        let owned = self.pass.equipment(cx.automation);
         let weapon = self.planned_weapon_for(cx, actions, target, &owned);
         let kind = weapon_stance(actions, weapon, &owned);
         // The weapon's own element.
@@ -1040,8 +1063,7 @@ impl CombatController {
                 return cascade;
             }
             if cascade == MonsterDamageType::DrainAuto {
-                self.post_attack_warning(
-                    cx.automation,
+                self.pass.warn(
                     "Warning: autoselecting drain as damage type. If you are not a martyr mage, \
                      you probably need to add your weapons to the items tab.",
                 );
@@ -1066,17 +1088,14 @@ impl CombatController {
             {
                 continue;
             }
-            self.post_attack_warning(
-                cx.automation,
-                &format!(
-                    "Warning: no ammunition available for any of target's possible damage \
+            self.pass.warn(format!(
+                "Warning: no ammunition available for any of target's possible damage \
                      types! Using unlisted damage type: {}",
-                    element_name(unlisted)
-                ),
-            );
+                element_name(unlisted)
+            ));
             return unlisted;
         }
-        self.post_attack_warning(cx.automation, "No ammunition available at all!");
+        self.pass.warn("No ammunition available at all!");
         MonsterDamageType::None
     }
 
@@ -1084,7 +1103,7 @@ impl CombatController {
     /// in hand.
     fn planned_weapon_for(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         target: &CombatTarget,
         owned: &[EquipmentItem],
@@ -1116,12 +1135,12 @@ impl CombatController {
     /// needs ammunition of it).
     fn can_deliver_element(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         element: MonsterDamageType,
         weapon: u32,
         owned: &[EquipmentItem],
     ) -> bool {
-        if let Some(&cached) = self.pass_deliverable.get(&(element, weapon)) {
+        if let Some(&cached) = self.pass.deliverable.get(&(element, weapon)) {
             return cached;
         }
         let launcher_kind = owned
@@ -1135,15 +1154,12 @@ impl CombatController {
         } else {
             self.select_ammunition(cx, launcher_kind, element)
         };
-        self.pass_deliverable.insert((element, weapon), deliverable);
+        self.pass.deliverable.insert((element, weapon), deliverable);
         if !deliverable {
-            self.post_attack_warning(
-                cx.automation,
-                &format!(
-                    "Skipping the bow element {}: no ammunition for it.",
-                    element_name(element)
-                ),
-            );
+            self.pass.warn(format!(
+                "Skipping the bow element {}: no ammunition for it.",
+                element_name(element)
+            ));
         }
         deliverable
     }
@@ -1174,7 +1190,7 @@ impl CombatController {
     /// The weapon, off hand and element a monster would be fought with.
     pub(super) fn resolve_wield_plan(
         &mut self,
-        cx: &mut Ctx<'_>,
+        cx: &mut Look<'_>,
         actions: &MonsterRuleActions,
         target: &CombatTarget,
         inventory: &[InventoryItem],
@@ -1197,6 +1213,21 @@ impl CombatController {
             .unwrap_or(0);
         (weapon, offhand, element)
     }
+}
+
+/// Whether the automatic choice has left nothing to fight with.
+fn nothing_listed_can_fight(
+    automation: &mut dyn Automation,
+    items: &[EquipmentItem],
+    chosen: u32,
+) -> bool {
+    if chosen != 0 && !is_profiled_caster(items, chosen) {
+        return false;
+    }
+    if is_trained(automation, WAR_MAGIC_SKILL) || is_trained(automation, VOID_MAGIC_SKILL) {
+        return false;
+    }
+    find_wielded(items).is_some_and(|worn| !CombatModeGate::is_caster(worn))
 }
 
 fn select_automatic_shield(settings: &CombatSettings, items: &[EquipmentItem]) -> u32 {
