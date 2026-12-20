@@ -1613,6 +1613,168 @@ fn the_inventory_search_fits() {
     assert_within_margin(&cases, &report);
 }
 
+/// The Monster Rules window on the heavy character in the crowded town, with
+/// the whole game database (the memory limit holds its spelled names too),
+/// 150 rules with patterns among them and the pack's weapons on the Items
+/// page: opened, shown, a name typed a key at a time, a match chosen and
+/// added, a rule deleted, put back, moved and changed.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn the_monster_rules_window_fits() {
+    use ac_plugin_abi::ui::ActionValue;
+    let wasm = std::fs::read(wasm_path()).expect("the release mosstank.wasm (build it first)");
+    let game_database = game_database();
+    let names: Vec<String> =
+        mosstank_formats::gameinfo::VtankGameInfoDatabase::parse(&game_database)
+            .expect("the game database")
+            .monster_names()
+            .to_vec();
+    assert_eq!(names.len(), 2857);
+    let mut session = new_session();
+    session
+        .world
+        .profiles
+        .insert("gameinfodb.ugd", &game_database);
+    session
+        .world
+        .plugin_data
+        .insert("gamedb/last-check.txt", "2026-10-13T19:00:00.0000000Z");
+    let mut cases = Cases::default();
+    let (mut plugin, _) = Plugin::load(&wasm, DEFAULT_MEMORY_MIB).expect("load");
+    plugin.enable(&start_info(), &mut session).expect("enable");
+    log_in_heavy(&mut plugin, &mut session);
+
+    let text = |text: &str| ActionValue::Text(text.to_owned());
+    for item in heavy::inventory().iter().filter_map(|c| c.item.as_ref()) {
+        if item.item_type == 1 && session.world.automation().selected != Some(item.object_id) {
+            session.world.select_object(item.object_id);
+            let add = ui_action(&session, "AddSelectedItem", ActionValue::None);
+            send(&mut plugin, &mut session, &add);
+        }
+    }
+    for (index, name) in names.iter().step_by(19).take(150).enumerate() {
+        let name: String = name
+            .chars()
+            .flat_map(|c| {
+                (!c.is_alphabetic() && c != ' ')
+                    .then_some('\\')
+                    .into_iter()
+                    .chain([c])
+            })
+            .collect();
+        let spec = match index % 15 {
+            0 => format!("name#^{name}$"),
+            1 => format!("species==mosswart && name!={name}"),
+            _ => name,
+        };
+        for (handler, value) in [
+            ("SetMonsterExpressionDraft", text(&spec)),
+            ("AddMonsterRule", ActionValue::None),
+        ] {
+            let action = ui_action(&session, handler, value);
+            send(&mut plugin, &mut session, &action);
+        }
+    }
+    // A hundred monsters about, each another one of the database's.
+    let mut targets = heavy::hostile_targets(&heavy::surroundings(), monster());
+    for (index, target) in targets.iter_mut().enumerate() {
+        target.name.clone_from(&names[index * 23]);
+        target.species_id = 1 + i32::try_from(index % 40).expect("a small number");
+        target.species_name = format!("Species {}", index % 40);
+    }
+    session.world.automation().hostile_targets = targets;
+
+    // What an edit costs on the Monsters page, the window closed.
+    act(
+        &mut plugin,
+        &mut session,
+        &mut cases,
+        "monsters page: an edit",
+        "CycleMonsterPriorityAt",
+        ActionValue::Int(30),
+    );
+    act(
+        &mut plugin,
+        &mut session,
+        &mut cases,
+        "monster rules: open the window",
+        "OpenMonsterRules",
+        ActionValue::None,
+    );
+    for _ in 0..120 {
+        let fuel = tick(&mut plugin, &mut session);
+        cases.add("monster rules: tick (shown)", fuel);
+    }
+    // One letter matches most of the list.
+    let typed = &names[1400];
+    for end in 1..=typed.len() {
+        act(
+            &mut plugin,
+            &mut session,
+            &mut cases,
+            "monster rules: a key typed",
+            "SetMonsterRulesDraft",
+            text(&typed[..end]),
+        );
+        for _ in 0..8 {
+            let fuel = tick(&mut plugin, &mut session);
+            cases.add("monster rules: tick (typed)", fuel);
+        }
+    }
+    let most = ["e", "a", "range>5 && name==a", "nobody has this name"];
+    for (handler, value) in most
+        .iter()
+        .map(|typed| ("SetMonsterRulesDraft", text(typed)))
+        .chain([
+            ("SetMonsterRulesDraft", text("a")),
+            ("NextMonsterSuggestion", ActionValue::None),
+            ("NextMonsterSuggestion", ActionValue::None),
+            ("PreviousMonsterSuggestion", ActionValue::None),
+            ("SubmitMonsterRulesDraft", text("a")),
+            ("SelectMonsterRulesRow", ActionValue::Int(30)),
+            ("OpenMonsterRulesMenu", ActionValue::Int(30)),
+            ("PickMonsterRulesMenu", ActionValue::Int(0)),
+            ("PickMonsterRulesMenu", ActionValue::Int(1)),
+            ("OpenMonsterRulesMenu", ActionValue::Int(30)),
+            ("PickMonsterRulesMenu", ActionValue::Int(4)),
+            ("ToggleMonsterRuleImperil", ActionValue::None),
+            ("SetMonsterRuleDamage", text("Fire")),
+            ("SetMonsterRuleWeapon", text("Automatic")),
+        ])
+    {
+        let case = match &value {
+            ActionValue::Text(typed) => format!("monster rules: {handler} {typed}"),
+            _ => format!("monster rules: {handler}"),
+        };
+        act(&mut plugin, &mut session, &mut cases, &case, handler, value);
+    }
+    let shown: BTreeMap<String, String> = session
+        .world
+        .fake
+        .ui
+        .panels()
+        .find(|panel| panel.descriptor.window_id == "monster-rules")
+        .expect("the window")
+        .values
+        .iter()
+        .map(|(name, value)| (name.clone(), format!("{value:?}")))
+        .collect();
+    assert!(
+        shown["MonsterRulesNames"].matches("\", \"").count() >= 120,
+        "the rules are listed: {}",
+        shown["MonsterRulesNames"]
+    );
+    assert!(
+        shown["MonsterRulesNearbyCaption"].contains("Nearby ("),
+        "{}",
+        shown["MonsterRulesNearbyCaption"]
+    );
+    let cases = cases.all();
+    let report = report(&cases);
+    println!("{report}");
+    assert_within_margin(&cases, &report);
+}
+
 /// One click or entry on the plugin's windows, measured as `case`.
 fn act(
     plugin: &mut Plugin,
