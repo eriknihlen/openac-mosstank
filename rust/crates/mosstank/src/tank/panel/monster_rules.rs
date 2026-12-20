@@ -167,9 +167,10 @@ pub(crate) struct MonsterRulesState {
     draft: String,
     /// What the last action did.
     notice: String,
-    /// The notice is newer than the typed text, so it is shown over what
-    /// Enter would do, until the text or the match changes.
-    notice_is_newer: bool,
+    /// What the line said of Enter when the notice was given: the notice is
+    /// shown until that changes. None once the text or the match was chosen
+    /// anew.
+    noticed_over: Option<String>,
     /// The text of an Enter that added nothing, to put back in the box.
     put_back: PutBack,
     /// The chosen rule: its place in the rules.
@@ -204,7 +205,7 @@ impl Default for MonsterRulesState {
         Self {
             draft: String::new(),
             notice: "Type a monster's name, or pick one nearby.".to_owned(),
-            notice_is_newer: false,
+            noticed_over: None,
             put_back: PutBack::Nothing,
             selected: 0,
             removed: None,
@@ -227,15 +228,42 @@ impl Default for MonsterRulesState {
 /// client, which then tells of that edit as of any other; and it shows a
 /// value only when that changed. So it is first told that the box is empty,
 /// and then, in values of their own, the text again.
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default)]
 enum PutBack {
     /// There is none.
     #[default]
     Nothing,
     /// Once the client tells that it emptied the box.
     WhenEmptied(String),
-    /// When the seconds are over.
-    In(f64, String),
+    /// When the seconds are over, with the match chosen for it: it is the
+    /// one Enter was refused for.
+    In {
+        seconds: f64,
+        text: String,
+        searched: Option<Searched>,
+    },
+}
+
+/// What Enter does with the text in the box. The line under the box and
+/// Enter go by the same answer, so that nothing is added that was not shown.
+#[derive(Debug, Clone, PartialEq)]
+enum Offer {
+    /// It adds this rule, as the line says.
+    Adds { spec: String, line: String },
+    /// It adds nothing, as the rule at this place lists it already.
+    Listed { at: usize, line: String },
+    /// It adds nothing; the line, and why when it is pressed all the same.
+    Nothing { line: String, why: String },
+}
+
+impl Offer {
+    fn line(&self) -> &str {
+        match self {
+            Self::Adds { line, .. } | Self::Listed { line, .. } | Self::Nothing { line, .. } => {
+                line
+            }
+        }
+    }
 }
 
 /// A name in a notice: the line has room for about a hundred letters.
@@ -319,6 +347,9 @@ impl MonsterRulesState {
         self.name_order = None;
         self.searched = None;
         self.listing = None;
+        if let PutBack::In { searched, .. } = &mut self.put_back {
+            *searched = None;
+        }
     }
 
     /// The character left the world.
@@ -384,12 +415,6 @@ impl MonsterRulesState {
     /// The rules' regexes compiled so far.
     pub(super) fn patterns(&self) -> Rc<PatternCache> {
         Rc::clone(&self.patterns)
-    }
-
-    /// Says what an action did.
-    fn say(&mut self, notice: String) {
-        self.notice = notice;
-        self.notice_is_newer = true;
     }
 }
 
@@ -917,11 +942,9 @@ impl TankCx<'_> {
             .and_then(|row| display_order(rules).get(row).copied());
         let state = &mut self.core.panel.monster_rules;
         state.selected = next.unwrap_or(state.selected);
-        state.say(format!(
-            "Deleted {}. Undo delete puts it back.",
-            rule_name(&removed)
-        ));
+        let name = rule_name(&removed);
         state.removed = Some((at, removed));
+        self.say(format!("Deleted {name}. Undo delete puts it back."));
     }
 
     /// Undo delete: the last rule deleted here goes back to its place, as it
@@ -934,9 +957,8 @@ impl TankCx<'_> {
         let rules = &mut self.core.settings.combat.rules;
         let at = at.min(rules.len());
         rules.insert(at, rule);
-        let state = &mut self.core.panel.monster_rules;
-        state.selected = at;
-        state.say(format!("Put back {name}."));
+        self.core.panel.monster_rules.selected = at;
+        self.say(format!("Put back {name}."));
         self.core.request_profile_save();
     }
 
@@ -973,7 +995,7 @@ impl TankCx<'_> {
         // The choice is the rule shown, also when it was kept past the end.
         self.core.panel.monster_rules.selected = at;
         self.swap_monster_rules(at, neighbour);
-        self.core.panel.monster_rules.say(notice);
+        self.say(notice);
     }
 
     // ── The chosen rule ─────────────────────────────────────────────────
@@ -1196,13 +1218,25 @@ impl TankCx<'_> {
         {
             // The client's doing, not the player's.
             state.draft.clear();
-            state.put_back = PutBack::In(PUT_BACK_SECONDS, refused);
+            state.put_back = PutBack::In {
+                seconds: PUT_BACK_SECONDS,
+                text: refused,
+                searched: state.searched.take(),
+            };
             return;
         }
         if state.draft != text {
             text.clone_into(&mut state.draft);
-            state.notice_is_newer = false;
+            state.noticed_over = None;
         }
+    }
+
+    /// Says what an action did.
+    fn say(&mut self, notice: String) {
+        let over = self.offer().line().to_owned();
+        let state = &mut self.core.panel.monster_rules;
+        state.notice = notice;
+        state.noticed_over = Some(over);
     }
 
     /// What the typed text stands for, searched again only when the text,
@@ -1260,7 +1294,7 @@ impl TankCx<'_> {
             } else {
                 searched.chosen.saturating_sub(1)
             };
-            self.core.panel.monster_rules.notice_is_newer = false;
+            self.core.panel.monster_rules.noticed_over = None;
         }
     }
 
@@ -1283,44 +1317,91 @@ impl TankCx<'_> {
         format!("{draft}{rest}")
     }
 
-    /// The line under the box: what Enter does, or what the last action did.
-    fn suggestion_text(&mut self) -> String {
-        let state = &self.core.panel.monster_rules;
-        if state.notice_is_newer || casing::is_white_space_only(&state.draft) {
-            return state.notice.clone();
-        }
+    /// What Enter does now.
+    fn offer(&mut self) -> Offer {
         let searched = self.searched();
-        if let Some(chosen) = searched.chosen() {
-            let facts = &self.core.panel.monster_rules.facts;
-            let name = suggestion_name(chosen, facts);
-            let spec = suggestion_spec(chosen, facts);
-            let shown = format!("Enter adds: {}", describe(chosen, facts));
-            return if self.rule_listing(&spec).is_some() {
-                format!("{name} is already listed.")
-            } else {
-                shown
-            };
-        }
-        match &searched.answer {
-            Answer::Empty | Answer::Matches(_) => String::new(),
-            Answer::BadExpression(error) => error.clone(),
-            Answer::NoMatch => "No monster matches. Add uses your text as typed.".to_owned(),
+        let chosen = searched.chosen();
+        let same = |text: String| Offer::Nothing {
+            line: text.clone(),
+            why: text,
+        };
+        let nothing = |line: &str, why: String| Offer::Nothing {
+            line: line.to_owned(),
+            why,
+        };
+        let is_expression = match &searched.answer {
+            Answer::Matches(_) => false,
+            Answer::Expression => true,
+            Answer::Empty => return same(String::new()),
+            Answer::BadExpression(error) => return same(error.clone()),
+            Answer::NoMatch => {
+                let typed = shortened(self.core.panel.monster_rules.draft.trim());
+                let why = format!("No monster matches \"{typed}\".");
+                return nothing("No monster matches. Add uses your text as typed.", why);
+            }
             Answer::NoDatabase => {
-                "Monster list not downloaded yet. Add uses your text as typed.".to_owned()
+                return nothing(
+                    "Monster list not downloaded yet. Add uses your text as typed.",
+                    "The monster list is not downloaded yet.".to_owned(),
+                );
             }
-            Answer::Expression => {
-                let draft = self.core.panel.monster_rules.draft.trim().to_owned();
-                if self.rule_listing(&draft).is_some() {
-                    format!("{draft} is already listed.")
-                } else {
-                    "Enter adds this expression as typed.".to_owned()
-                }
+        };
+        let state = &self.core.panel.monster_rules;
+        let (spec, name, line) = match chosen {
+            Some(chosen) => (
+                suggestion_spec(chosen, &state.facts),
+                suggestion_name(chosen, &state.facts),
+                format!("Enter adds: {}", describe(chosen, &state.facts)),
+            ),
+            None if is_expression => {
+                let typed = state.draft.trim().to_owned();
+                let line = "Enter adds this expression as typed.".to_owned();
+                (typed.clone(), typed, line)
             }
+            None => return same(String::new()),
+        };
+        match self.rule_listing(&spec) {
+            Some(at) => Offer::Listed {
+                at,
+                line: format!("{} is already listed.", shortened(&name)),
+            },
+            None => Offer::Adds { spec, line },
         }
     }
 
-    /// The matches after the chosen one.
+    /// The line under the box: what Enter adds, whatever was done before;
+    /// when it adds nothing, what the last action did, and why not.
+    fn suggestion_text(&mut self) -> String {
+        if casing::is_white_space_only(&self.core.panel.monster_rules.draft) {
+            return self.core.panel.monster_rules.notice.clone();
+        }
+        let offer = self.offer();
+        let state = &self.core.panel.monster_rules;
+        match &offer {
+            Offer::Listed { line, .. } | Offer::Nothing { line, .. }
+                if state.noticed_over.as_ref() == Some(line) =>
+            {
+                state.notice.clone()
+            }
+            offer => offer.line().to_owned(),
+        }
+    }
+
+    /// The line below it: what the last action did when the first line has
+    /// no room for it, else the matches after the chosen one.
     fn also_text(&mut self) -> String {
+        if !casing::is_white_space_only(&self.core.panel.monster_rules.draft)
+            && self.core.panel.monster_rules.noticed_over.is_some()
+            && let Offer::Adds { line, .. } = self.offer()
+            && self.core.panel.monster_rules.noticed_over == Some(line)
+        {
+            return self.core.panel.monster_rules.notice.clone();
+        }
+        self.other_matches()
+    }
+
+    /// The matches after the chosen one.
+    fn other_matches(&mut self) -> String {
         let searched = self.searched();
         let Answer::Matches(matches) = &searched.answer else {
             return String::new();
@@ -1342,45 +1423,46 @@ impl TankCx<'_> {
         format!("Also: {}", names.join(SEPARATOR))
     }
 
-    /// Enter: adds the match shown, or an expression as typed. For a text
-    /// that is neither, or that cannot be added, it says why and the text
-    /// comes back.
+    /// Enter: adds what the line says. When it adds nothing it says why, and
+    /// the text comes back.
     fn enter_monster(&mut self) {
         let typed = self.core.panel.monster_rules.draft.clone();
         if casing::is_white_space_only(&typed) {
             return;
         }
-        let searched = self.searched();
-        let chosen = searched.chosen();
-        let why_not = match &searched.answer {
-            Answer::BadExpression(error) => error.clone(),
-            Answer::NoDatabase => "The monster list is not downloaded yet.".to_owned(),
-            _ => format!("No monster matches \"{}\".", shortened(typed.trim())),
+        let why = match self.offer() {
+            Offer::Adds { spec, .. } => {
+                if self.add_from_box(&spec) {
+                    return;
+                }
+                self.core.panel.monster_rules.notice.clone()
+            }
+            Offer::Listed { at, line } => {
+                self.core.panel.monster_rules.selected = at;
+                line
+            }
+            Offer::Nothing { why, .. } => why,
         };
-        let spec = match chosen {
-            Some(chosen) => suggestion_spec(chosen, &self.core.panel.monster_rules.facts),
-            None if searched.answer == Answer::Expression => typed.trim().to_owned(),
-            None => String::new(),
-        };
-        if spec.is_empty() {
-            self.core.panel.monster_rules.say(why_not);
-        } else if self.add_from_box(&spec) {
-            return;
-        }
-        let state = &mut self.core.panel.monster_rules;
-        state.notice.push_str(" Nothing was added.");
-        state.put_back = PutBack::WhenEmptied(typed);
+        self.say(format!("{why} Nothing was added."));
+        self.core.panel.monster_rules.put_back = PutBack::WhenEmptied(typed);
     }
 
     /// A text Enter did not add is the box's again, after its wait.
     pub(crate) fn put_typed_text_back(&mut self, elapsed_seconds: f64) {
         let state = &mut self.core.panel.monster_rules;
-        if let PutBack::In(left, text) = &mut state.put_back {
-            *left -= elapsed_seconds.max(0.0);
-            if *left <= 0.0 {
-                state.draft = std::mem::take(text);
-                state.put_back = PutBack::Nothing;
-            }
+        let PutBack::In {
+            seconds,
+            text,
+            searched,
+        } = &mut state.put_back
+        else {
+            return;
+        };
+        *seconds -= elapsed_seconds.max(0.0);
+        if *seconds <= 0.0 {
+            state.draft = std::mem::take(text);
+            state.searched = searched.take();
+            state.put_back = PutBack::Nothing;
         }
     }
 
@@ -1405,10 +1487,7 @@ impl TankCx<'_> {
     fn add_monster_selected_in_world(&mut self) {
         match self.resolve_selected_monster_name() {
             Some(name) => self.add_monster_named(&name),
-            None => {
-                let state = &mut self.core.panel.monster_rules;
-                state.say("Select a monster in the world first.".to_owned());
-            }
+            None => self.say("Select a monster in the world first.".to_owned()),
         }
     }
 
@@ -1427,7 +1506,7 @@ impl TankCx<'_> {
         };
         let state = &mut self.core.panel.monster_rules;
         state.selected = chosen.unwrap_or(state.selected);
-        state.say(notice);
+        self.say(notice);
         added
     }
 }

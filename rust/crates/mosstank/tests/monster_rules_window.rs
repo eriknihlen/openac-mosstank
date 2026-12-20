@@ -122,6 +122,11 @@ fn line(world: &mut World, plugin: &mut MossTank) -> String {
     world.ui_text(plugin, "MonsterRulesSuggestionText")
 }
 
+/// The line below it.
+fn also(world: &mut World, plugin: &mut MossTank) -> String {
+    world.ui_text(plugin, "MonsterRulesAlsoText")
+}
+
 /// The rules as the Monsters page lists them: their specs, in order.
 fn specs(world: &mut World, plugin: &mut MossTank) -> Vec<String> {
     world.ui_list(plugin, "MonsterNameColumn")
@@ -361,6 +366,252 @@ fn enter_that_adds_nothing_says_why_and_puts_the_text_back() {
     assert_eq!(told_of_the_box(&mut world, p, 30), [""]);
 }
 
+/// A game database asked for before arrives, the `version`th.
+fn download(world: &mut World, plugin: &mut MossTank, database: &str, version: i32) {
+    let downloaded = database.replace("\ni\n7\n", &format!("\ni\n{}\n", 7 + version));
+    world.send(
+        plugin,
+        Event::Net(NetEvent::HttpCompleted(HttpReply {
+            handle: 41,
+            status: 200,
+            reason: "OK".to_owned(),
+            body: downloaded.into_bytes(),
+            ..HttpReply::default()
+        })),
+    );
+}
+
+/// A world whose plugin can download a game database.
+fn online(name: &str) -> World {
+    let mut world = World::with_character(name);
+    world.fake.clock.utc_unix_ms = 1_790_000_000_000;
+    world.set_reply::<calls::NetHttpRequest>(&Ok(41));
+    world
+}
+
+/// A refused Enter brings the text back with the match it was refused for:
+/// the next Enter is about that one still.
+#[test]
+fn the_match_chosen_stays_chosen_while_the_text_comes_back() {
+    let (mut world, mut plugin) = opened("Chooser");
+    let p = &mut plugin;
+    enter(&mut world, p, "tusker slave");
+    type_text(&mut world, p, "tusker");
+    while !line(&mut world, p).contains("Tusker Slave") {
+        world.act(p, "NextMonsterSuggestion");
+    }
+    let before = specs(&mut world, p);
+    for _ in 0..3 {
+        world.act_text(p, "SubmitMonsterRulesDraft", "tusker");
+        type_text(&mut world, p, "");
+        // The values the client gets while the box is empty.
+        let _ = world.ui_text(p, "MonsterRulesGhostText");
+        world.ticks(p, 30);
+        assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "tusker");
+        assert_eq!(
+            line(&mut world, p),
+            "Tusker Slave is already listed. Nothing was added."
+        );
+        assert_eq!(specs(&mut world, p), before);
+    }
+    // Its rule goes: the old notice is not true any more.
+    world.act(p, "DeleteChosenMonsterRule");
+    assert!(line(&mut world, p).starts_with("Enter adds: Tusker Slave"));
+}
+
+/// The list of monsters arrives after an Enter that had to be refused: the
+/// line says what the next one adds.
+#[test]
+fn a_refusal_for_want_of_the_list_goes_when_the_list_arrives() {
+    for ticks in [0, 1, 5, 30] {
+        let mut world = online("Early");
+        let mut plugin = world.enable();
+        let p = &mut plugin;
+        world.act(p, "OpenMonsterRules");
+        world.ticks(p, 5);
+        press_enter(&mut world, p, "tusker");
+        assert_eq!(
+            line(&mut world, p),
+            "The monster list is not downloaded yet. Nothing was added."
+        );
+        world.ticks(p, ticks);
+        download(&mut world, p, &database(&MONSTERS), 1);
+        world.ticks(p, 30);
+        assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "tusker");
+        let said = line(&mut world, p);
+        assert!(said.starts_with("Enter adds: Tusker Guard"), "{said}");
+        enter(&mut world, p, "tusker");
+        assert_eq!(line(&mut world, p), "Added Tusker Guard.");
+    }
+}
+
+/// What another button did is said beside what Enter adds, not over it.
+#[test]
+fn a_notice_does_not_hide_what_enter_adds() {
+    let (mut world, mut plugin) = opened("Busy");
+    let p = &mut plugin;
+    near(&mut world, p, &[("Olthoi Ripper", 1, "Olthoi", 5.0)]);
+    type_text(&mut world, p, "tusker");
+    world.act_text(p, "AddNearbyToMonsterRules", "Olthoi Ripper");
+    assert!(line(&mut world, p).starts_with("Enter adds: "));
+    assert_eq!(
+        world.ui_text(p, "MonsterRulesAlsoText"),
+        "Added Olthoi Ripper."
+    );
+    world.act(p, "NextMonsterSuggestion");
+    assert!(
+        world
+            .ui_text(p, "MonsterRulesAlsoText")
+            .starts_with("Also: ")
+    );
+}
+
+/// Any keys in any order, with the world going on beside them: Enter adds
+/// what the line says it adds, and nothing when it says nothing of it.
+#[test]
+fn enter_adds_only_what_the_line_says() {
+    /// The box as the client has it.
+    #[derive(Default)]
+    struct TheBox {
+        text: String,
+        /// The value last heard of the plugin.
+        heard: String,
+    }
+    impl TheBox {
+        fn hear(&mut self, world: &mut World, p: &mut MossTank) {
+            let value = world.ui_text(p, "MonsterRulesDraft");
+            if value != self.heard {
+                self.text.clone_from(&value);
+                self.heard = value;
+            }
+        }
+        fn type_in(&mut self, world: &mut World, p: &mut MossTank, text: &str) {
+            text.clone_into(&mut self.text);
+            type_text(world, p, text);
+            self.hear(world, p);
+        }
+    }
+    const TEXTS: [&str; 10] = [
+        "tusker",
+        "t",
+        "o",
+        "olthoi",
+        "tusker slave",
+        "species==",
+        "range>5",
+        "zz",
+        "every",
+        " snow tusker ",
+    ];
+    let (mut added, mut refused) = (0, 0);
+    for seed in 1..=30_u64 {
+        let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut roll = |sides: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 33).unwrap() % sides
+        };
+        let mut world = online("Roller");
+        if roll(2) == 0 {
+            world.profiles.insert(FILE_NAME, &database(&MONSTERS));
+        }
+        let mut plugin = world.enable();
+        let p = &mut plugin;
+        world.act(p, "OpenMonsterRules");
+        world.ticks(p, 5);
+        let mut the_box = TheBox::default();
+        let mut did = Vec::new();
+        let mut version = 0;
+        for _ in 0..60 {
+            let op = roll(16);
+            did.push(op);
+            match op {
+                0 | 1 => {
+                    let text = TEXTS[roll(TEXTS.len())];
+                    the_box.type_in(&mut world, p, text);
+                }
+                2 => {
+                    let mut text = the_box.text.clone();
+                    text.pop();
+                    the_box.type_in(&mut world, p, &text);
+                }
+                3..=5 => world.act(p, "NextMonsterSuggestion"),
+                6 => world.act(p, "PreviousMonsterSuggestion"),
+                7 => {
+                    version += 1;
+                    let from = roll(3);
+                    download(&mut world, p, &database(&MONSTERS[from..]), version);
+                    world.ticks(p, roll(12));
+                    // The next one is asked for.
+                    world.vt(p, "gamedb update");
+                }
+                8 => {
+                    let spec = ["Tusker Slave", "Tusker Guard", "range>5"][roll(3)];
+                    world.act_text(p, "SetMonsterExpressionDraft", spec);
+                    world.act(p, "AddMonsterRule");
+                }
+                9 => {
+                    let last = world.ui_list(p, "MonsterRulesNames").len();
+                    let row = i32::try_from(roll(last)).unwrap();
+                    world.act_int(p, "SelectMonsterRulesRow", row);
+                    world.act(p, "DeleteChosenMonsterRule");
+                }
+                10 => {
+                    let species = [("Snow Tusker", 8, "Tusker"), ("Olthoi Ripper", 1, "Olthoi")];
+                    let (name, id, word) = species[roll(2)];
+                    near(&mut world, p, &[(name, id, word, 5.0)]);
+                }
+                11 => world.ticks(p, 1 + roll(30)),
+                _ => {
+                    let text = the_box.text.clone();
+                    if text.trim().is_empty() {
+                        continue;
+                    }
+                    let said = line(&mut world, p);
+                    let before = specs(&mut world, p);
+                    world.act_text(p, "SubmitMonsterRulesDraft", &text);
+                    let after = specs(&mut world, p);
+                    let name = said
+                        .strip_prefix("Enter adds: ")
+                        .map(|rest| rest.split(" \u{b7} ").next().unwrap().to_owned());
+                    let expected = if said == "Enter adds this expression as typed." {
+                        Some(text.trim().to_owned())
+                    } else {
+                        name
+                    };
+                    let now = line(&mut world, p);
+                    if let Some(expected) = expected {
+                        added += 1;
+                        assert_eq!(after.len(), before.len() + 1, "{seed} {did:?}: {said}");
+                        let spec = expected.replace("every ", "species==");
+                        let last = after.last().unwrap().replace('\\', "");
+                        assert_eq!(last, spec, "{seed} {did:?}: {said}");
+                        let start: String = expected.chars().take(40).collect();
+                        assert!(now.starts_with(&format!("Added {start}")), "{now}");
+                    } else {
+                        refused += 1;
+                        assert_eq!(after, before, "{seed} {did:?}: {said}");
+                        assert!(
+                            now.ends_with(" Nothing was added."),
+                            "{seed} {did:?}: {now}"
+                        );
+                    }
+                    the_box.type_in(&mut world, p, "");
+                }
+            }
+            // The client draws, or does not yet.
+            if roll(4) != 0 {
+                for name in ["MonsterRulesGhostText", "MonsterRulesAlsoText"] {
+                    let _ = world.ui_text(p, name);
+                }
+            }
+            the_box.hear(&mut world, p);
+        }
+    }
+    assert!(added > 50 && refused > 70, "{added} {refused}");
+}
+
 /// A long text is shortened, so that the line has room for what matters.
 #[test]
 fn a_long_text_leaves_room_for_nothing_was_added() {
@@ -407,10 +658,12 @@ fn add_takes_the_text_as_typed_even_when_a_monster_matches() {
     add_as_typed(&mut world, p, "Emote Test Drudge 2");
     assert_eq!(specs(&mut world, p).len(), 2);
     assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "Emote Test Drudge 2");
-    assert!(line(&mut world, p).contains("Unexpected token '2'"));
-    // Until the text changes.
+    assert!(also(&mut world, p).contains("Unexpected token '2'"));
+    // Enter takes the match instead, and the line goes on saying so.
+    assert!(line(&mut world, p).starts_with("Enter adds: Emote Test Drudge 2"));
     type_text(&mut world, p, "Emote Test");
     assert!(line(&mut world, p).starts_with("Enter adds: Emote Test Drudge 2"));
+    assert_eq!(also(&mut world, p), "");
 }
 
 #[test]
@@ -436,7 +689,8 @@ fn add_with_an_empty_box_and_add_selected_take_the_monster_selected() {
         specs(&mut world, p),
         ["DEFAULT", "Mu\\-miyah Lord", "Olthoi Ripper"]
     );
-    assert_eq!(line(&mut world, p), "Added Olthoi Ripper.");
+    assert_eq!(also(&mut world, p), "Added Olthoi Ripper.");
+    assert!(line(&mut world, p).starts_with("Enter adds: Snow Tusker"));
     assert_eq!(world.ui_text(p, "MonsterRulesDraft"), "snow");
 }
 
