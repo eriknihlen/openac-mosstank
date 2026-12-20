@@ -113,7 +113,9 @@ item-info line printed when an item is identified, the inventory logger,
 the Inventory window's search, the Aetheria revealer and `/ub autopack` (its
 Inventory Packer) port features of **Mag-Tools** by Mag-nus
 (https://github.com/Mag-nus/Mag-Plugins, at commit `43ee2ec`), with its
-strings and layouts. The repository carries an LGPL-2.1 licence file; its
+strings and layouts. Its spell effect tables
+(`crates/mosstank-data/src/spell_effects.rs`) also rate the weapons the
+fight chooses between. The repository carries an LGPL-2.1 licence file; its
 author gave permission (2026-09-23) to use any of the code in his
 repositories with or without attribution or licensing requirements. It is
 credited here anyway.

@@ -5,6 +5,7 @@
 //!   database's element lists.
 //! - [`item_spells`]: an appraisal's spell list, split into the item's own
 //!   and the active ones.
+//! - [`spell_effects`]: what a spell does to an item's appraised values.
 //! - [`material`]: materials by id and name.
 //! - [`tinker`]: the tinkering arithmetic and the rend table.
 //! - [`experience`]: experience targets, cost tables and the spend planner.
@@ -17,6 +18,7 @@ pub mod experience;
 pub mod item_names;
 pub mod item_spells;
 pub mod material;
+pub mod spell_effects;
 #[rustfmt::skip]
 pub mod spell_id;
 pub mod tinker;
