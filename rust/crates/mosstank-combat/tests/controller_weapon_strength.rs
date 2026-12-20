@@ -223,20 +223,20 @@ fn a_held_weapon_that_is_stronger_without_its_aura_is_kept() {
     assert!(!log.iter().any(|call| call.starts_with("Equip")), "{log:?}");
 }
 
-/// A server that does not list the aura: the held sword's number cannot be
-/// told, so it neither wins by it nor loses, and the ladder decides.
+/// Most servers count the aura and do not list it. The weak sword is in
+/// hand and reads 70, more than the 60 of the better one in the pack.
 #[test]
-fn an_aura_the_appraisal_does_not_list_leaves_the_choice_to_the_ladder() {
+fn a_held_weapon_does_not_win_by_an_aura_the_appraisal_does_not_list() {
     let mut fight = swords(
-        sword(STRONG, "Strong Sword").equipped(HAND),
-        sword(WEAK, "Weak Sword"),
+        sword(STRONG, "Strong Sword"),
+        sword(WEAK, "Weak Sword").equipped(HAND),
     );
     fight.surface.active_enchantments = vec![blood_drinker()];
-    appraise(&mut fight, STRONG, 80, &[]);
-    appraise(&mut fight, WEAK, 50, &[]);
+    appraise(&mut fight, STRONG, 60, &[]);
+    appraise(&mut fight, WEAK, 70, &[]);
     // The aura ends; what the client holds was still taken under it.
     fight.surface.active_enchantments.clear();
-    assert_eq!(weapon_chosen(&mut fight), WEAK);
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
 }
 
 /// The number from the pack counts, whatever a later look in hand says.
@@ -251,7 +251,6 @@ fn the_appraisal_from_the_pack_comes_first() {
     appraise(&mut fight, WEAK, 50, &[]);
     place(&mut fight, STRONG, true);
     fight.surface.active_enchantments = vec![blood_drinker()];
-    // Unlisted: alone it would say nothing.
     appraise(&mut fight, STRONG, 80, &[]);
     assert_eq!(weapon_chosen(&mut fight), STRONG);
     // Nor does a lower number from the hand take its place.

@@ -113,9 +113,11 @@ impl WeaponAssessments {
     }
 
     /// Whether a carried weapon that was appraised before should be
-    /// appraised again: nothing says how hard it hits, nobody wields it (in
-    /// hand the answer may be no better), and no answer has come since it
-    /// was last created, last came off, or the plugin started.
+    /// appraised again: no appraisal taken while it was put away says how
+    /// hard it hits, nobody wields it now, and no answer has come since it
+    /// was last created, last came off, or the plugin started. One taken in
+    /// hand does until then: what to take off it rests on what the client
+    /// knew of the weapon's place and the auras at that moment.
     #[must_use]
     pub fn wants_appraisal(&self, item: &InventoryItem) -> bool {
         strength::is_weapon(item.object_class)
@@ -123,14 +125,9 @@ impl WeaponAssessments {
             && item.wielder_id == 0
             && !self.answered.contains(&item.object_id)
             && self
-                .strength(&EquipmentItem {
-                    object_id: item.object_id,
-                    object_class: item.object_class,
-                    valid_locations: item.valid_locations,
-                    ammo_type: item.ammo_type,
-                    ..EquipmentItem::default()
-                })
-                .is_none()
+                .known
+                .get(&item.object_id)
+                .is_none_or(|known| known.put_away.is_none())
     }
 
     /// The character left the world.

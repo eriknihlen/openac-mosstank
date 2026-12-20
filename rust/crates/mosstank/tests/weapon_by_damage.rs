@@ -342,10 +342,10 @@ fn a_refused_appraisal_is_not_asked_for_again() {
     assert_eq!(asked(&mut world), []);
 }
 
-/// Logged in with the sword in hand, under an aura its appraisal does not
-/// explain.
+/// Logged in with the sword in hand under an aura: the number from the hand
+/// does until the sword can be appraised in the pack, which is asked once.
 #[test]
-fn a_sword_unreadable_in_hand_is_appraised_when_it_comes_off() {
+fn a_sword_read_only_in_hand_is_appraised_when_it_comes_off() {
     let (mut world, mut plugin) = appraising();
     world
         .automation()
@@ -361,6 +361,12 @@ fn a_sword_unreadable_in_hand_is_appraised_when_it_comes_off() {
     assert_eq!(asked(&mut world), [STRONG]);
     appraised(&mut world, &mut plugin, STRONG, 60, &[], false);
     assert_eq!(readied(&mut world, &mut plugin), STRONG);
+    // Known from the pack, it is not asked about again.
+    shown_in_hand(&mut world, STRONG, true);
+    placed(&mut world, &mut plugin, STRONG, true);
+    hold(&mut world, &mut plugin, STRONG, false);
+    wait(&mut world, &mut plugin);
+    assert_eq!(asked(&mut world), []);
 }
 
 /// The plugin was enabled after the client had appraised the swords.
@@ -395,8 +401,8 @@ fn nothing_is_asked_for_while_the_switch_is_off() {
 
 /// The pack's appraisal and the wield reach the plugin together: the client
 /// already shows the sword in hand, so the answer is read as one from there
-/// and the aura that runs is not explained by it. It comes right by itself
-/// when the sword comes off.
+/// and loses an aura it never had. It comes right by itself when the sword
+/// comes off.
 #[test]
 fn an_appraisal_that_arrives_with_the_wield_comes_right_when_the_sword_comes_off() {
     let (mut world, mut plugin) = appraising();
@@ -411,6 +417,8 @@ fn an_appraisal_that_arrives_with_the_wield_comes_right_when_the_sword_comes_off
     mana_list_asks(&mut world, &mut plugin, STRONG);
     wait(&mut world, &mut plugin);
     assert_eq!(asked(&mut world), []);
+    // 60 less the 20 of the aura: for now the weak one's 50 is more.
+    assert_eq!(readied(&mut world, &mut plugin), WEAK);
 
     hold(&mut world, &mut plugin, STRONG, false);
     wait_a_moment(&mut world, &mut plugin);
