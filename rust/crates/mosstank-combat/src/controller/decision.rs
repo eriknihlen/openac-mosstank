@@ -408,14 +408,22 @@ impl CombatController {
             distance: target.distance.min(reach),
             ..target.clone()
         };
-        let mut decision = Decision {
+        Some(
+            self.decision(&mut PassMemory::default())
+                .foresee(cx, actions, &target),
+        )
+    }
+
+    /// The fight's judgement with a memory of somebody else's, so asking it
+    /// changes nothing.
+    pub(super) fn decision<'a>(&'a self, pass: &'a mut PassMemory) -> Decision<'a> {
+        Decision {
             game_info: &self.game_info,
             debuffs: &self.debuffs,
             weapon_assessments: &self.weapon_assessments,
             attack_catalog: &self.attack_catalog,
             now: self.now,
-            pass: &mut PassMemory::default(),
-        };
-        Some(decision.foresee(cx, actions, &target))
+            pass,
+        }
     }
 }

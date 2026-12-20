@@ -73,6 +73,8 @@ pub struct FakeAutomation {
     pub cast_spell_ids: Vec<u32>,
     pub equipment_items: Vec<EquipmentItem>,
     pub unowned_equipment_ids: HashSet<u32>,
+    /// The equipment not appraised yet.
+    pub unassessed_ids: Vec<u32>,
     pub world_only_object_ids: HashSet<u32>,
     pub last_equip_object_id: u32,
     pub item_entries: Vec<InventoryItem>,
@@ -158,6 +160,7 @@ impl Default for FakeAutomation {
             cast_spell_ids: Vec::new(),
             equipment_items: Vec::new(),
             unowned_equipment_ids: HashSet::new(),
+            unassessed_ids: Vec::new(),
             world_only_object_ids: HashSet::new(),
             last_equip_object_id: 0,
             item_entries: Vec::new(),
@@ -487,7 +490,7 @@ impl Automation for FakeAutomation {
                 item_type: item.item_type,
                 container_id: item.container_id,
                 wielder_id: item.wielder_id,
-                last_id_time: 1,
+                last_id_time: i32::from(!self.unassessed_ids.contains(&item.object_id)),
                 is_owned: !self.unowned_equipment_ids.contains(&item.object_id),
                 spell_ids: self
                     .assessments

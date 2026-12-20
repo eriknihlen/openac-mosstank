@@ -96,6 +96,13 @@ pub fn is_profiled(settings: &CombatSettings, object_id: u32, name: &str) -> boo
     settings.combat_item_object_ids.is_empty() && settings.combat_item_names.contains(name)
 }
 
+/// Whether the automatic choice may put an item in the main hand: it is on
+/// the Items page, and its Hands allow it.
+pub(super) fn main_hand_may_use(settings: &CombatSettings, item: &EquipmentItem) -> bool {
+    is_profiled(settings, item.object_id, &item.name)
+        && item_use_specifiers::uses_for(settings, item.object_id) & 1 != 0
+}
+
 /// The weapon and the shield held now.
 pub(super) fn wielded_pair(equipment: &[EquipmentItem]) -> (u32, u32) {
     let mut weapon = 0;
@@ -214,7 +221,7 @@ fn weapon_element_of(weapon: u32, owned: &[EquipmentItem]) -> MonsterDamageType 
         .map_or(MonsterDamageType::None, own_element)
 }
 
-fn own_element(weapon: &EquipmentItem) -> MonsterDamageType {
+pub(super) fn own_element(weapon: &EquipmentItem) -> MonsterDamageType {
     weapon_element::resolve(
         weapon.imbued_effect,
         weapon.resistance_cleaving,
@@ -751,8 +758,7 @@ impl Decision<'_> {
         }
         let consulted: RefCell<Vec<(MonsterDamageType, u32)>> = RefCell::new(Vec::new());
         let selectable = |item: &EquipmentItem| {
-            is_profiled(settings, item.object_id, &item.name)
-                && item_use_specifiers::uses_for(settings, item.object_id) & 1 != 0
+            main_hand_may_use(settings, item)
                 && assessed.get(&item.object_id).copied().unwrap_or(false)
         };
         let can_deliver = |item: &EquipmentItem, element: MonsterDamageType| {
@@ -838,7 +844,7 @@ impl Decision<'_> {
             .is_due(target.object_id, identity, &vulnerability, self.now, 0.5)
     }
 
-    fn can_weapon_deliver_core(
+    pub(super) fn can_weapon_deliver_core(
         &mut self,
         cx: &mut Look<'_>,
         item: &EquipmentItem,

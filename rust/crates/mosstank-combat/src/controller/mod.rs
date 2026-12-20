@@ -13,6 +13,7 @@
 // The C#'s boolean forms are kept as written, to read beside it.
 #![allow(clippy::nonminimal_bool)]
 
+mod coverage;
 mod debuffs;
 mod decision;
 mod equip;
@@ -48,6 +49,7 @@ use crate::mover::{NO_FACE_HEADING_STAMP, NavigationMover};
 use crate::selection::CombatTargetCandidate;
 use crate::{MacroLog, MacroLogChannel, post};
 
+pub use coverage::ElementCoverage;
 use decision::PassMemory;
 pub use decision::{EquipmentPlan, ForeseenAttack, ForeseenSpell, Foresight, Look, WeaponChoice};
 pub use equip::{AmmunitionPlan, is_profiled};

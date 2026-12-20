@@ -170,6 +170,23 @@ pub mod ladder {
     const CRITICAL_STRIKE_BIT: i32 = 0x0001;
     const CRIPPLING_BLOW_BIT: i32 = 0x0002;
 
+    /// Whether an item goes where something to fight with is held.
+    #[must_use]
+    pub fn is_weapon(item: &EquipmentItem) -> bool {
+        item.valid_locations & WEAPON_READY_MASK != 0
+    }
+
+    /// Whether the schools of magic the character is trained in can cast
+    /// with this wand: void for a nether one, war for any other.
+    #[must_use]
+    pub fn can_cast_with(wand: &EquipmentItem, war_trained: bool, void_trained: bool) -> bool {
+        if wand.damage_type & NETHER_DAMAGE != 0 {
+            void_trained
+        } else {
+            war_trained
+        }
+    }
+
     /// Something a weapon brings beyond its element.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum Bonus {
@@ -418,7 +435,7 @@ pub mod ladder {
 
         for item in request.items {
             if !(request.is_profiled)(item)
-                || item.valid_locations & WEAPON_READY_MASK == 0
+                || !is_weapon(item)
                 || (request.exclude_object_id != 0 && item.object_id == request.exclude_object_id)
             {
                 continue;
@@ -431,12 +448,7 @@ pub mod ladder {
                 // Remembered as the last resort even when its school is
                 // untrained; it stands behind any weapon that can attack.
                 last_unusable = Some(item);
-                let nether = item.damage_type & NETHER_DAMAGE != 0;
-                if if nether {
-                    !request.void_trained
-                } else {
-                    !request.war_trained
-                } {
+                if !can_cast_with(item, request.war_trained, request.void_trained) {
                     // A slayer needs only one of the two schools.
                     if slays && (request.war_trained || request.void_trained) {
                         slayers.push(item);
