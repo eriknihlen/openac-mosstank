@@ -1,8 +1,10 @@
 //! Which elements the weapons on the Items page leave out
-//! (`CombatController::element_coverage`), held to what the fight then does.
+//! (`CombatController::search_element_coverage`), held to what the fight then does.
 //! New behaviour (owner, 2026-12-20), not a port.
 
 mod common;
+
+use std::cell::Cell;
 
 use ac_plugin_abi::character::Training;
 use ac_plugin_abi::items::EquipmentItem;
@@ -10,7 +12,10 @@ use common::{
     FakeAutomation, Fight, Gear, equipment, inventory_item, missile_skill, only_rule, peaceful,
     rule_with, skill, target, wand,
 };
-use mosstank_combat::controller::{ElementCoverage, ForeseenAttack, Look};
+use mosstank_automation::Automation;
+use mosstank_combat::controller::{
+    AmmunitionCrafting, CoverageSearch, ElementCoverage, ForeseenAttack, Look,
+};
 use mosstank_data::damage::MonsterDamageType as Element;
 use mosstank_formats::gameinfo::VtankGameInfoDatabase;
 use mosstank_formats::usd::{VtankCell, VtankDatabase, VtankRow};
@@ -95,12 +100,22 @@ fn built(gear: Vec<Gear>) -> Vec<EquipmentItem> {
     gear.into_iter().map(Gear::build).collect()
 }
 
+fn step(fight: &mut Fight, search: &mut CoverageSearch) -> Option<ElementCoverage> {
+    fight.controller.search_element_coverage(
+        &mut Look {
+            automation: &mut fight.surface,
+            settings: &fight.settings,
+            crafting: None,
+        },
+        search,
+    )
+}
+
+/// The answer: at most the weapons looked at, three types of launcher asked
+/// for seven elements, and a last step.
 fn coverage(fight: &mut Fight) -> Option<ElementCoverage> {
-    fight.controller.element_coverage(&mut Look {
-        automation: &mut fight.surface,
-        settings: &fight.settings,
-        crafting: None,
-    })
+    let mut search = CoverageSearch::default();
+    (0..23).find_map(|_| step(fight, &mut search))
 }
 
 fn missing(fight: &mut Fight) -> Vec<Element> {
@@ -357,6 +372,85 @@ fn what_is_missing_is_what_the_fight_cannot_strike_with() {
         let mut fight = fighter(gear, trained);
         arrows(&mut fight, &["Deadly Fire Arrow"]);
         assert_eq!(missing(&mut fight), not_struck_with(&mut fight), "{case}");
+    }
+}
+
+/// What changed while the answer was worked out counts in the next one.
+#[test]
+fn a_search_starts_over_once_it_is_answered() {
+    let mut fight = fighter(built(vec![bow(1, "Plain Bow", 0)]), &[]);
+    let mut search = CoverageSearch::default();
+    let mut answer = |fight: &mut Fight| loop {
+        if let Some(answer) = step(fight, &mut search) {
+            return answer;
+        }
+    };
+    assert_eq!(answer(&mut fight), ElementCoverage::Missing(all_but(&[])));
+    arrows(&mut fight, &["Deadly Fire Arrow"]);
+    assert_eq!(
+        answer(&mut fight),
+        ElementCoverage::Missing(all_but(&[Element::Fire]))
+    );
+}
+
+/// Whether an arrow could be made is dear to find out: one name a step, and
+/// the answer is the same.
+#[test]
+fn a_step_asks_the_crafting_about_one_arrow_at_most() {
+    struct Bench {
+        looked: Cell<usize>,
+        makes: &'static str,
+    }
+    impl AmmunitionCrafting for Bench {
+        fn resolve(
+            &mut self,
+            _: &mut dyn Automation,
+            _: &CombatSettings,
+            _: &str,
+            _: i32,
+        ) -> Option<u32> {
+            panic!("only looked at")
+        }
+        fn can_make(&self, _: &mut dyn Automation, _: &CombatSettings, name: &str, _: i32) -> bool {
+            self.looked.set(self.looked.get() + 1);
+            name == self.makes
+        }
+        fn was_asked(&mut self, _: &mut dyn Automation) {
+            panic!("only looked at")
+        }
+        fn request(&mut self, _: &mut dyn Automation, _: &CombatSettings, _: u32) -> bool {
+            panic!("only looked at")
+        }
+    }
+    for (makes, missing) in [
+        ("Deadly Fire Arrow", all_but(&[Element::Fire])),
+        ("nothing", all_but(&[])),
+    ] {
+        let mut fight = fighter(built(vec![bow(1, "Plain Bow", 0)]), &[]);
+        let bench = Bench {
+            looked: Cell::new(0),
+            makes,
+        };
+        let mut search = CoverageSearch::default();
+        let mut total = 0;
+        let answer = loop {
+            bench.looked.set(0);
+            let answer = fight.controller.search_element_coverage(
+                &mut Look {
+                    automation: &mut fight.surface,
+                    settings: &fight.settings,
+                    crafting: Some(&bench),
+                },
+                &mut search,
+            );
+            assert!(bench.looked.get() <= 1);
+            total += bench.looked.get();
+            if let Some(answer) = answer {
+                break answer;
+            }
+        };
+        assert!(total > 1);
+        assert_eq!(answer, ElementCoverage::Missing(missing), "{makes}");
     }
 }
 

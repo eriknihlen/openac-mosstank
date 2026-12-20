@@ -49,7 +49,7 @@ use crate::mover::{NO_FACE_HEADING_STAMP, NavigationMover};
 use crate::selection::CombatTargetCandidate;
 use crate::{MacroLog, MacroLogChannel, post};
 
-pub use coverage::ElementCoverage;
+pub use coverage::{CoverageSearch, ElementCoverage};
 use decision::PassMemory;
 pub use decision::{EquipmentPlan, ForeseenAttack, ForeseenSpell, Foresight, Look, WeaponChoice};
 pub use equip::{AmmunitionPlan, is_profiled};

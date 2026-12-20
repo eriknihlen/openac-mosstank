@@ -881,13 +881,21 @@ impl Decision<'_> {
         let crafting = cx.crafting;
         let automation = RefCell::new(&mut *cx.automation);
         let asked_crafting = Cell::new(false);
+        let looks = Cell::new(self.pass.crafting_looks);
+        let ran_out = Cell::new(false);
         let is_available = |name: &str| -> bool {
             if let Some(&cached) = answers.borrow().get(name) {
                 return cached;
             }
-            let answer = counts.get(name).copied().unwrap_or(0) >= 1
+            let carried = counts.get(name).copied().unwrap_or(0) >= 1;
+            if !carried && crafting.is_some() && looks.get() == Some(0) {
+                ran_out.set(true);
+                return false;
+            }
+            let answer = carried
                 || crafting.is_some_and(|crafting| {
                     asked_crafting.set(true);
+                    looks.set(looks.get().map(|left| left - 1));
                     crafting.can_make(&mut **automation.borrow_mut(), settings, name, 1)
                 });
             answers.borrow_mut().insert(name.to_owned(), answer);
@@ -904,6 +912,8 @@ impl Decision<'_> {
         )
         .is_some();
         self.pass.ammunition_answers = answers.into_inner();
+        self.pass.crafting_looks = looks.get();
+        self.pass.looks_ran_out = ran_out.get();
         if asked_crafting.get() {
             self.pass.asked_crafting();
         }

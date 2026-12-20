@@ -91,6 +91,11 @@ pub(super) struct PassMemory {
     pub(super) spell_refusals: HashMap<u32, (String, i32, String)>,
     pub(super) ammunition_counts: Option<HashMap<String, i32>>,
     pub(super) ammunition_answers: HashMap<String, bool>,
+    /// How many more times the crafting may be asked whether ammunition
+    /// could be made; none for as often as it takes.
+    pub(super) crafting_looks: Option<usize>,
+    /// It would have been asked once more: the answer given is no answer.
+    pub(super) looks_ran_out: bool,
     remarks: Vec<Remark>,
 }
 
