@@ -1159,6 +1159,7 @@ impl FakeAutomation {
         {
             return Some(WorldObject {
                 last_appraisal_unsuccessful: self.unappraisable.contains(&object_id),
+                last_id_time: i32::from(!self.unassessed.contains(&object_id)),
                 ..equipment_object(item)
             });
         }

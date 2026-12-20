@@ -10,6 +10,7 @@
 mod advanced;
 mod chrome;
 mod comps_hud;
+mod item_weapons;
 mod items;
 pub(crate) mod listings;
 mod mag;
@@ -29,6 +30,7 @@ use mosstank_formats::route::{RouteInsertMode, RouteRecallKind};
 use super::{Tank, TankCx};
 use crate::client::TankClient;
 
+pub(crate) use item_weapons::ItemWeapons;
 pub(crate) use items::ItemAdmission;
 
 /// The main window's pages (`TankTab`).
@@ -63,6 +65,8 @@ pub(crate) struct PanelState {
     /// The Monster Rules window's own state.
     pub(crate) monster_rules: monster_rules::MonsterRulesState,
     pub(crate) items: items::ItemRows,
+    /// What the Items page says of its weapons.
+    pub(crate) item_weapons: ItemWeapons,
     pub(crate) selected_item_row: i32,
     pub(crate) selected_consumable_row: i32,
     pub(crate) selected_excluded_component_row: i32,
@@ -115,6 +119,7 @@ impl Default for PanelState {
             monster_list_selected_row: 0,
             monster_rules: monster_rules::MonsterRulesState::default(),
             items: items::ItemRows::default(),
+            item_weapons: ItemWeapons::default(),
             selected_item_row: 0,
             selected_consumable_row: 0,
             selected_excluded_component_row: 0,
@@ -241,6 +246,7 @@ impl TankCx<'_> {
             .or_else(|| monster_rules::value(self, name))
             .or_else(|| monster_plan::value(self, name))
             .or_else(|| items::value(self, name))
+            .or_else(|| item_weapons::value(self, name))
             .or_else(|| route::value(self, name))
             .or_else(|| meta_tab::value(self, name))
             .or_else(|| advanced::value(self, name))

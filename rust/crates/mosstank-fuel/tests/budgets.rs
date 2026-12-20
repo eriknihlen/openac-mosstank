@@ -1915,6 +1915,147 @@ fn the_monster_rules_window_fits_a_long_list() {
     }
 }
 
+/// The Items page with every weapon of the heavy character's pack on it (some
+/// hundred and fifty), none of them with cold or acid and launchers of every
+/// type among them, so every kind of ammunition is looked for, also among
+/// what could be made: opened, shown, a weapon appraised, arrows shot, a
+/// Hands cell clicked. Shown and left alone, its columns are not worked out
+/// again, and the fight is asked again two seconds after each answer.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn the_items_page_fits_a_long_list() {
+    use ac_plugin_abi::items::EquipmentItem;
+    use ac_plugin_abi::ui::ActionValue;
+    use ac_plugin_abi::world::ObjectClass;
+    let (mut plugin, mut session, _) = monster_rules_town();
+    let mut cases = Cases::default();
+    let carried = heavy::inventory();
+    let mut weapons: Vec<&Created> = Vec::new();
+    for (index, created) in carried.iter().enumerate() {
+        let Some(item) = &created.item else { continue };
+        let launcher = item.object_class == ObjectClass::MissileWeapon;
+        if !launcher
+            && !matches!(
+                item.object_class,
+                ObjectClass::MeleeWeapon | ObjectClass::WandStaffOrb
+            )
+        {
+            continue;
+        }
+        let automation = session.world.automation();
+        // A bow, a crossbow or an atlatl.
+        let ammo_type = if launcher { 1 << (index % 3) } else { 0 };
+        for owned in &mut automation.item_entries {
+            if owned.object_id == item.object_id {
+                owned.ammo_type = ammo_type;
+            }
+        }
+        automation.equipment.push(EquipmentItem {
+            object_id: item.object_id,
+            name: item.name.clone(),
+            item_type: item.item_type,
+            valid_locations: item.valid_locations,
+            container_id: item.container_id,
+            // Slash, pierce, bludgeon, fire or lightning.
+            damage_type: if launcher {
+                0
+            } else {
+                [0x01, 0x02, 0x04, 0x10, 0x40][index % 5]
+            },
+            ammo_type,
+            stack_size: 1,
+            object_class: item.object_class,
+            imbued_effect: 1 << (index % 10),
+            slayer_creature_type: 14,
+            ..EquipmentItem::default()
+        });
+        weapons.push(created);
+    }
+    for created in &weapons {
+        session.world.select_object(created.object.object_id);
+        let add = ui_action(&session, "AddSelectedItem", ActionValue::None);
+        send(&mut plugin, &mut session, &add);
+    }
+    for (case, handler) in [
+        ("items page: open the window", "ShowMainWindow"),
+        ("items page: shown", "ShowItems"),
+    ] {
+        act(
+            &mut plugin,
+            &mut session,
+            &mut cases,
+            case,
+            handler,
+            ActionValue::None,
+        );
+    }
+    let mut asked = 0;
+    for _ in 0..480 {
+        let fuel = tick(&mut plugin, &mut session);
+        asked += fuel.imports.get("equipment_owned").copied().unwrap_or(0);
+        cases.add("items page: tick (shown)", fuel);
+    }
+    // 7.2 seconds.
+    println!("the equipment was read {asked} times in 480 ticks");
+    assert!((2..=4).contains(&asked), "{asked}");
+    for round in 0..8 {
+        let appraised = object_change(
+            ObjectChangeKind::IdentReceived,
+            9000 + round,
+            weapons[usize::try_from(round).unwrap_or(0) * 7],
+        );
+        let fuel = send(&mut plugin, &mut session, &appraised);
+        cases.add("items page: a weapon appraised", fuel);
+        for _ in 0..40 {
+            // Every shot changes the stack of arrows in the pack.
+            let automation = session.world.automation();
+            if let Some(item) = automation.item_entries.last_mut() {
+                item.stack_size += 1;
+            }
+            let fuel = tick(&mut plugin, &mut session);
+            cases.add("items page: tick (an appraisal, arrows shot)", fuel);
+        }
+    }
+    act(
+        &mut plugin,
+        &mut session,
+        &mut cases,
+        "items page: a Hands cell clicked",
+        "CycleItemHandsAt",
+        ActionValue::Int(0),
+    );
+    for _ in 0..40 {
+        let fuel = tick(&mut plugin, &mut session);
+        cases.add("items page: tick (after a click)", fuel);
+    }
+    let shown: BTreeMap<String, String> = session
+        .world
+        .fake
+        .ui
+        .panels()
+        .find(|panel| panel.descriptor.window_id == "main")
+        .expect("the window")
+        .values
+        .iter()
+        .map(|(name, value)| (name.clone(), format!("{value:?}")))
+        .collect();
+    println!(
+        "{} weapons; {} {}",
+        weapons.len(),
+        shown["ItemElementGap1"],
+        shown["ItemElementGap2"]
+    );
+    assert!(
+        shown["ItemSpecialColumn"].matches("Undead slayer").count() >= 140,
+        "{}",
+        shown["ItemSpecialColumn"]
+    );
+    let cases = cases.all();
+    let report = report(&cases);
+    println!("{report}");
+    assert_within_margin(&cases, &report);
+}
+
 /// What the Monster Rules window shows for a binding.
 fn monster_rules_value(session: &Session, name: &str) -> String {
     let panel = session

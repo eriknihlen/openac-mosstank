@@ -330,14 +330,21 @@
   </group>
 
   <group x="8" y="42" w="976" h="229" visible="{ItemsVisible}" anchor="left top right bottom">
-    <label x="4" y="8" w="327" text="Weapons / Wands / Shields / Pets" color="theme:text|#FFE8DEC3" />
-    <label x="331" y="8" w="103" text="Hands" color="theme:text|#FFE8DEC3" />
-    <list x="4" y="28" w="430" h="147" rowheight="18" anchor="left top bottom"
+    <!-- The list draws its own headings, each over its column in any theme's
+         font. The last column takes the room the others leave. -->
+    <list x="4" y="8" w="968" h="167" rowheight="18" header="true" anchor="left top right bottom"
           selected="{SelectedItemRowIndex}" onchange="{SelectItemRow}"
-          tooltip="Click a name to remove the item, or Hands to choose the hand it is used in.">
-      <column type="text" width="327" items="{ItemNameColumn}" colors="{ItemNameColors}"
-              onclick="{DeleteItemRowAt}" />
-      <column type="text" width="103" items="{ItemHandsColumn}" onclick="{CycleItemHandsAt}" />
+          tooltip="Click a name to remove the item, or Hands to choose the hand it is used in. Strength is what the automatic choice compares between weapons of one skill, without your buffs: the average damage of a swing (two-handed, of one of its strikes) or of a throw, a launcher's missile damage, or what a caster adds to spells against monsters. ? means not known yet.">
+      <column type="text" width="380" header="Weapons / Wands / Shields / Pets"
+              items="{ItemNameColumn}" colors="{ItemNameColors}" onclick="{DeleteItemRowAt}" />
+      <column type="text" width="76" header="Hands"
+              items="{ItemHandsColumn}" onclick="{CycleItemHandsAt}" />
+      <column type="text" width="80" header="Element"
+              items="{ItemElementColumn}" onclick="{SelectItemRow}" />
+      <column type="text" width="64" align="right" header="Strength"
+              items="{ItemStrengthColumn}" onclick="{SelectItemRow}" />
+      <column type="text" width="352" header="Special"
+              items="{ItemSpecialColumn}" onclick="{SelectItemRow}" />
     </list>
     <button x="4" y="189" w="126" h="25" text="Add" onclick="{AddSelectedItem}" anchor="bottom"
             tooltip="Add the item selected in your inventory, with the buffs it wants kept up." />
@@ -350,6 +357,10 @@
     <toggle x="426" y="191" w="290" h="20" text="Prefer the stronger of equal weapons"
             checked="{WeaponByDamageEnabled}" onclick="{ToggleWeaponByDamage}" anchor="bottom"
             tooltip="When the automatic choice finds several weapons of one skill equally good, take the one that hits hardest (/vt opt WeaponByDamage). VTank takes the last in the list." />
+    <label x="724" y="193" w="248" h="16" text="{ItemElementGap1}" color="theme:text|#FFE8DEC3" anchor="bottom"
+           tooltip="The elements none of these weapons can strike with. Only the ones the automatic choice may put in your main hand count, a launcher for what it has ammunition for. A wand counts only when nothing else here strikes." />
+    <label x="724" y="209" w="248" h="16" text="{ItemElementGap2}" color="theme:text|#FFE8DEC3" anchor="bottom"
+           tooltip="The elements none of these weapons can strike with. Only the ones the automatic choice may put in your main hand count, a launcher for what it has ammunition for. A wand counts only when nothing else here strikes." />
   </group>
 
   <group x="8" y="42" w="976" h="229" visible="{ConsumablesVisible}" anchor="left top right bottom">

@@ -337,11 +337,7 @@ fn reasons(
         Step::Nothing | Step::Element => vec![element_word],
         Step::Slayer if species.is_empty() => vec![element_word, "slayer of its kind".to_owned()],
         Step::Slayer => vec![element_word, format!("{species} slayer")],
-        Step::Imbue => {
-            let rends = weapon_element::resolve(item.imbued_effect, 0, 0) == element;
-            let how = if rends { "rending" } else { "cleaving" };
-            vec![format!("{element_word} {how}")]
-        }
+        Step::Imbue => vec![imbue_words(item).unwrap_or(element_word)],
         Step::Rating | Step::CasterFallback => {
             std::iter::once(element_word).chain(bonuses()).collect()
         }
@@ -351,7 +347,18 @@ fn reasons(
     }
 }
 
-fn bonus_words(bonus: Bonus) -> &'static str {
+/// The element a weapon's imbue rends or its cleaving does, when it has one.
+pub(super) fn imbue_words(item: &EquipmentItem) -> Option<String> {
+    let element = weapon_element::resolve(item.imbued_effect, item.resistance_cleaving, 0);
+    if element == MonsterDamageType::None {
+        return None;
+    }
+    let rends = weapon_element::resolve(item.imbued_effect, 0, 0) == element;
+    let how = if rends { "rending" } else { "cleaving" };
+    Some(format!("{} {how}", element_words(element)))
+}
+
+pub(super) fn bonus_words(bonus: Bonus) -> &'static str {
     match bonus {
         Bonus::ArmorRending => "armor rending",
         Bonus::CriticalStrike => "critical strike",
@@ -363,7 +370,7 @@ fn bonus_words(bonus: Bonus) -> &'static str {
 }
 
 /// A weapon's strength, with what it counts when asked.
-fn strength_words(kind: Kind, value: f64, in_full: bool) -> String {
+pub(super) fn strength_words(kind: Kind, value: f64, in_full: bool) -> String {
     let number = |value: f64| format_f64(value, "0.#").unwrap_or_default();
     let (number, counts) = match kind {
         Kind::Melee { .. } | Kind::Thrown => (number(value), " per hit"),

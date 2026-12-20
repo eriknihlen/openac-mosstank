@@ -483,6 +483,11 @@ fn describe(suggestion: Suggestion, facts: &MonsterFactTable) -> String {
         .join(SEPARATOR)
 }
 
+/// A theme's colour as a bound colour list has it.
+pub(super) fn argb(color: &ac_plugin_abi::ui::Color) -> u32 {
+    u32::from_be_bytes([0xFF, color.r, color.g, color.b])
+}
+
 /// The colours the window picks itself, for the theme's face.
 struct Colors {
     text: u32,
@@ -495,9 +500,6 @@ struct Colors {
 
 impl Colors {
     fn of(theme: &ac_plugin_abi::ui::ThemeInfo) -> Self {
-        let argb = |color: &ac_plugin_abi::ui::Color| {
-            u32::from_be_bytes([0xFF, color.r, color.g, color.b])
-        };
         let (never_used, unknown) = if theme.is_light() {
             (0xFFB3_261E, 0xFF8A_5A00)
         } else {

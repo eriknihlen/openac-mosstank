@@ -105,6 +105,33 @@ enabled after the weapon had been appraised. **Prefer the stronger of equal
 weapons** on the Items page, or `/vt opt set WeaponByDamage false`, switches
 it off (`docs/divergences.md`, COMBAT-10).
 
+## What the Items page says of the weapons
+
+Beside each weapon the Items page shows what the automatic choice goes by:
+
+- **Element**: what it strikes with, by its imbue or cleaving before the damage
+  it deals. `Ammunition` is a launcher that shoots whatever it is fed, `Spell`
+  a wand without an element of its own.
+- **Strength**: the number **Prefer the stronger of equal weapons** compares,
+  without the character's buffs. For a melee weapon it is the average damage of
+  a swing, all its strikes together (a two-handed weapon's, of one strike), for
+  a thrown one of a throw, for a bow, crossbow or atlatl its missile damage, and
+  for a caster what it adds to spells against monsters (`+12%`). Only weapons
+  of one skill are compared. `?` means it is not known: the weapon is not
+  appraised yet, or a spell on it changes the damage by an amount MossTank has
+  no number for.
+- **Special**: the slayer and its species, the rend or the cleaving, and what
+  else it is rated by (armor rending, critical strike, crippling blow, armor
+  cleaving, crushing blow, biting strike).
+
+Below the list, **No weapon for:** names the elements none of these weapons can
+strike with. Only those the automatic choice may put in the main hand count (a
+click on Hands changes that), and a launcher counts for the elements it has
+ammunition for or can have some made, by the fight's own test. A wand counts
+only for a war mage with nothing else listed that strikes, since the fight never
+picks one otherwise; a void or drain mage's spells have no element to miss, so
+nothing is said. It says `Checking weapons...` until all of them are appraised.
+
 ## The Monster Rules window
 
 The rules of the Monsters page, for people who would rather not read its

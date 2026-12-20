@@ -396,6 +396,9 @@ pub(crate) struct Memos {
     /// The route's waypoints as the route grid words them, for the
     /// waypoints they were worked out for.
     pub(crate) route_texts: Option<(Vec<mosstank_formats::route::RouteWaypoint>, Vec<String>)>,
+    /// The Items page's answer on the elements nothing covers, while it is
+    /// worked out.
+    pub(crate) coverage: mosstank_combat::controller::CoverageSearch,
 }
 
 /// The macro shell.
@@ -1370,6 +1373,7 @@ impl Tank {
                 // lost death teleport happened.
                 cx.core.pending_relog = None;
                 cx.core.combat.weapon_assessments().clear();
+                cx.core.panel.item_weapons.session_ended();
                 cx.core.end_hunt(
                     cx.client,
                     control::HuntState::Stopped,
@@ -1450,6 +1454,10 @@ impl Tank {
                 if changes_item_rows(&cx.core.settings.combat, change) {
                     cx.core.panel.items_stale = true;
                 }
+                cx.core
+                    .panel
+                    .item_weapons
+                    .on_object_changed(&cx.core.settings.combat, change);
                 cx.with_ub(|commands, call| {
                     commands
                         .tools_mut()

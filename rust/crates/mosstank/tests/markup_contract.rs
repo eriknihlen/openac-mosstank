@@ -447,6 +447,74 @@ fn the_items_tab_is_vtanks_plus_the_remove_button_and_the_weapon_switch() {
     }
 }
 
+/// A click on a name removes the item and one on Hands changes it; the cells
+/// that only tell something select the row and no more. The list draws the
+/// headings itself, so each stands over its column in every theme's font, the
+/// numbers' to the right as they are.
+#[test]
+fn the_items_list_says_what_each_column_is_and_only_two_of_them_act() {
+    let document = document("mosstank.xml");
+    let group = page(document.root_element(), "ItemsVisible");
+    let list = named(group, "list").next().unwrap();
+    assert_eq!(attr(list, "header"), Some("true"));
+    let columns: Vec<_> = named(list, "column")
+        .map(|column| {
+            (
+                attr(column, "header").unwrap(),
+                attr(column, "items").unwrap(),
+                attr(column, "onclick").unwrap(),
+                attr(column, "align"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        columns,
+        [
+            (
+                "Weapons / Wands / Shields / Pets",
+                "{ItemNameColumn}",
+                "{DeleteItemRowAt}",
+                None
+            ),
+            ("Hands", "{ItemHandsColumn}", "{CycleItemHandsAt}", None),
+            ("Element", "{ItemElementColumn}", "{SelectItemRow}", None),
+            (
+                "Strength",
+                "{ItemStrengthColumn}",
+                "{SelectItemRow}",
+                Some("right")
+            ),
+            ("Special", "{ItemSpecialColumn}", "{SelectItemRow}", None),
+        ]
+    );
+    // It takes the page's width, at every size of the window.
+    assert_eq!(number(list, "x"), 4.0);
+    assert_eq!(
+        number(list, "x") + number(list, "w"),
+        number(group, "w") - 4.0
+    );
+    assert_eq!(attr(list, "anchor"), Some("left top right bottom"));
+    // What the number is, and is not, in words.
+    let tooltip = attr(list, "tooltip").unwrap();
+    for words in ["average", "missile", "caster", "without your buffs", "?"] {
+        assert!(tooltip.contains(words), "{words}: {tooltip}");
+    }
+}
+
+/// The line about the elements nothing covers stands beside the buttons.
+#[test]
+fn the_items_page_names_the_elements_nothing_covers() {
+    let document = document("mosstank.xml");
+    let group = page(document.root_element(), "ItemsVisible");
+    // Two rows of it, for all but one of the seven elements.
+    let rows: Vec<_> = named(group, "label").collect();
+    let texts: Vec<&str> = rows.iter().map(|row| text(*row)).collect();
+    assert_eq!(texts, ["{ItemElementGap1}", "{ItemElementGap2}"]);
+    for row in rows {
+        assert!(attr(row, "tooltip").is_some_and(|tooltip| tooltip.contains("ammunition")));
+    }
+}
+
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankMarkupContractTests.cs :: BuffsTabIsVtankOnlySixControls
 #[test]
 fn the_buffs_tab_is_vtanks_six_controls() {

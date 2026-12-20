@@ -17,7 +17,8 @@ use mosstank_meta::scheduler::MacroLogChannel;
 
 use crate::tank::TankCx;
 
-/// An Items row's name, as the page's text.
+/// An Items row's name, as the page's text; a theme with colours of its own
+/// has its text colour instead.
 const ITEM_NAME_COLOR: u32 = 0x00E8_DEC3;
 /// An Items row's name when the item is kept without buffs.
 const NO_BUFFS_ITEM_NAME_COLOR: u32 = 0x00FF_0000;
@@ -338,7 +339,18 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
     let rows = &panel.items;
     match name {
         "ItemRows" | "ItemNameColumn" => tl(rows.rows.clone()),
-        "ItemNameColors" => Some(UiValue::UintList(rows.name_colors.clone())),
+        "ItemNameColors" => {
+            let mut colors = rows.name_colors.clone();
+            if let Some(palette) = cx.client.theme().palette {
+                let text = super::monster_rules::argb(&palette.text);
+                for color in &mut colors {
+                    if *color == ITEM_NAME_COLOR {
+                        *color = text;
+                    }
+                }
+            }
+            Some(UiValue::UintList(colors))
+        }
         "ItemHandsColumn" => tl(rows.hands.clone()),
         "SelectedItemRowIndex" => i(panel.selected_item_row),
         "ConsumableRows" => tl(rows.consumables.clone()),
@@ -528,6 +540,7 @@ impl TankCx<'_> {
             excluded_components: excluded,
             excluded_component_icons: icons,
         };
+        panel.item_weapons.rows_changed();
         panel.items_dirty = false;
     }
 
@@ -1309,10 +1322,12 @@ impl TankCx<'_> {
     }
 
     /// Whether a listed weapon already appraised is to be appraised again
-    /// for its strength (`WeaponByDamage`). A refusal is an answer.
+    /// for its strength: the automatic choice compares it (`WeaponByDamage`),
+    /// and the Items page shows it. A refusal is an answer.
     fn strength_wants_assessment(&mut self, item: &InventoryItem) -> bool {
+        let wanted = self.core.settings.combat.weapon_by_damage || self.items_page_shown();
         let combat = &self.core.settings.combat;
-        combat.weapon_by_damage
+        wanted
             && mosstank_combat::controller::is_profiled(combat, item.object_id, &item.name)
             && self.core.combat.weapon_assessments().wants_appraisal(item)
             && self
