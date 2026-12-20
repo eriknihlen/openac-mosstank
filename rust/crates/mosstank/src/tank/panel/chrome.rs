@@ -163,6 +163,7 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "HelpNetworkPeersEnabled" => b(s.vitals.help_network_peers),
         "TeamFocusDebuffedEnabled" => b(s.combat.team_focus_debuffed),
         "TeamOverlayEnabled" => b(s.vitals.team_overlay),
+        "WeaponByDamageEnabled" => b(s.combat.weapon_by_damage),
         "VitalStatus" => t(vital_status(cx)),
         "Vitals" => t(cx.core.panel.vitals.vitals.clone()),
         "Coverage" => t(cx.core.panel.vitals.coverage.clone()),
@@ -485,7 +486,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.core.vital_helper_recharge.reset();
             cx.core.request_profile_save();
         }
-        // The team switches go through their options, so `/vt opt` and the
+        // These switches go through their options, so `/vt opt` and the
         // page never hold two values.
         "ToggleHelpOthers" => {
             let on = cx.core.settings.vitals.help_others;
@@ -502,6 +503,10 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         "ToggleTeamOverlay" => {
             let on = cx.core.settings.vitals.team_overlay;
             set_switch(cx, mosstank_settings::options::TEAM_OVERLAY, !on);
+        }
+        "ToggleWeaponByDamage" => {
+            let on = cx.core.settings.combat.weapon_by_damage;
+            set_switch(cx, mosstank_settings::options::WEAPON_BY_DAMAGE, !on);
         }
         "RemoteFollowSelected" => cx.follow_selected_player(),
         _ => return false,

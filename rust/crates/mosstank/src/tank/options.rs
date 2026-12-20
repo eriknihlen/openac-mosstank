@@ -114,6 +114,7 @@ impl Core {
             "helpnetworkpeers" => boolean(vitals.help_network_peers),
             "teamfocusdebuffed" => boolean(combat.team_focus_debuffed),
             "teamoverlay" => boolean(vitals.team_overlay),
+            "weaponbydamage" => boolean(combat.weapon_by_damage),
             "relogwhendeathteleportlost" => boolean(self.relogs_when_death_teleport_lost()),
             "attackdistance" => number(combat.maximum_range / METERS_PER_UNIT),
             "attackminimumdistance" => number(combat.minimum_range / METERS_PER_UNIT),
@@ -303,6 +304,7 @@ impl Core {
                 "helpnetworkpeers" => vitals.help_network_peers = truthy,
                 "teamfocusdebuffed" => combat.team_focus_debuffed = truthy,
                 "teamoverlay" => vitals.team_overlay = truthy,
+                "weaponbydamage" => combat.weapon_by_damage = truthy,
                 "relogwhendeathteleportlost" => {
                     combat.relog_when_death_teleport_lost = Some(truthy);
                 }

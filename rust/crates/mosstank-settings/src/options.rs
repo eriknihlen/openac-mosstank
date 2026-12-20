@@ -71,10 +71,13 @@ pub const TEAM_OVERLAY: &str = "TeamOverlay";
 /// the teleport after a death never begins (the server has likely lost the
 /// character). Unset, it is on without a window and off with one.
 pub const RELOG_WHEN_DEATH_TELEPORT_LOST: &str = "RelogWhenDeathTeleportLost";
+/// MossTank's own option: of the weapons the automatic choice treats as
+/// equal, take the one that hits hardest; off, VTank's choice.
+pub const WEAPON_BY_DAMAGE: &str = "WeaponByDamage";
 
 /// MossTank's own options, which VTank's Settings table does not have, in
 /// the order `/vt opt list` lists them after VTank's.
-const OWN_OPTIONS: [&str; 8] = [
+const OWN_OPTIONS: [&str; 9] = [
     WALK_TO_RARE_CORPSE,
     LOOT_OWN_DEATH_CORPSE,
     SHOW_NAV_LINES,
@@ -83,6 +86,7 @@ const OWN_OPTIONS: [&str; 8] = [
     TEAM_FOCUS_DEBUFFED,
     TEAM_OVERLAY,
     RELOG_WHEN_DEATH_TELEPORT_LOST,
+    WEAPON_BY_DAMAGE,
 ];
 
 /// The one name the reference's settings table holds that nothing reads.
@@ -95,7 +99,7 @@ use VtankSettingValueType as T;
 /// Every option MossTank answers to, with its default and declared type,
 /// in catalogue order: VTank's settings plus MossTank's own
 /// ([`OWN_OPTIONS`]).
-pub const OPTIONS: [(&str, OptionDefault, VtankSettingValueType); 145] = [
+pub const OPTIONS: [(&str, OptionDefault, VtankSettingValueType); 146] = [
     ("EnableLooting", D::Bool(false), T::Bool),
     (WALK_TO_RARE_CORPSE, D::Bool(false), T::Bool),
     (LOOT_OWN_DEATH_CORPSE, D::Bool(true), T::Bool),
@@ -106,6 +110,7 @@ pub const OPTIONS: [(&str, OptionDefault, VtankSettingValueType); 145] = [
     (TEAM_OVERLAY, D::Bool(false), T::Bool),
     // On for a client without a window (a bot) until set; off with one.
     (RELOG_WHEN_DEATH_TELEPORT_LOST, D::Bool(true), T::Bool),
+    (WEAPON_BY_DAMAGE, D::Bool(true), T::Bool),
     ("EnableNav", D::Bool(false), T::Bool),
     ("EnableBuffing", D::Bool(true), T::Bool),
     ("EnableCombat", D::Bool(true), T::Bool),

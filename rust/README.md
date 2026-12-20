@@ -85,6 +85,23 @@ client sees it, but only melee attacks use it. The page's row reads
 never with a bow, crossbow, thrown weapon, wand or nothing in hand
 (`docs/divergences.md`, BUFF-6).
 
+## Which weapon the automatic choice takes
+
+Where VTank's automatic weapon choice finds several weapons equally good (the
+same slayer, imbue, rating or plain element), it takes the last on the Items
+page, or the first among equal ratings. MossTank takes the one that hits
+hardest, as long as they use the same weapon skill and shoot the same kind of
+ammunition. A weapon named on the monster's rule always wins, and the off
+hand is chosen as before.
+
+How hard a weapon hits comes from its appraisal, without the character's
+buffs: the server adds Blood Drinker and the like to the weapon in hand, so
+it would otherwise look better than the ones in the pack. When that cannot be
+told (a weapon not appraised since the plugin was enabled, or a spell
+MossTank has no number for), VTank's pick stays. **Prefer the stronger of
+equal weapons** on the Items page, or `/vt opt set WeaponByDamage false`,
+switches it off (`docs/divergences.md`, COMBAT-10).
+
 ## The UB looter
 
 A port of UtilityBelt's looter: it takes what the **active loot profile**

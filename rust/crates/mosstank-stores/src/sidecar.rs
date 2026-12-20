@@ -687,6 +687,9 @@ pub struct SideCarDocument {
     /// Attack what the team debuffed first (a MossTank extension; on when
     /// absent).
     pub combat_team_focus_debuffed: bool,
+    /// Take the hardest hitter of equal weapons (a MossTank extension; on
+    /// when absent).
+    pub combat_weapon_by_damage: bool,
     /// Whether a lost death teleport logs the character out to be entered
     /// again (a MossTank extension); `None`, written as `null`, until set.
     pub combat_relog_when_death_teleport_lost: Option<bool>,
@@ -874,6 +877,7 @@ impl SideCarDocument {
             vitals_help_network_peers: settings.vitals.help_network_peers,
             vitals_team_overlay: settings.vitals.team_overlay,
             combat_team_focus_debuffed: settings.combat.team_focus_debuffed,
+            combat_weapon_by_damage: settings.combat.weapon_by_damage,
             combat_relog_when_death_teleport_lost: settings.combat.relog_when_death_teleport_lost,
             inventory_scan_interval_seconds: inventory.scan_interval_seconds,
             inventory_give_range_meters: inventory.give_range_meters,
@@ -1012,6 +1016,7 @@ impl SideCarDocument {
         settings.vitals.help_network_peers = self.vitals_help_network_peers;
         settings.vitals.team_overlay = self.vitals_team_overlay;
         settings.combat.team_focus_debuffed = self.combat_team_focus_debuffed;
+        settings.combat.weapon_by_damage = self.combat_weapon_by_damage;
         settings.combat.relog_when_death_teleport_lost = self.combat_relog_when_death_teleport_lost;
 
         let inventory = &mut settings.inventory;
@@ -1203,6 +1208,10 @@ impl SideCarDocument {
                 (
                     "CombatTeamFocusDebuffed".into(),
                     JsonValue::Bool(self.combat_team_focus_debuffed),
+                ),
+                (
+                    "CombatWeaponByDamage".into(),
+                    JsonValue::Bool(self.combat_weapon_by_damage),
                 ),
                 (
                     "CombatRelogWhenDeathTeleportLost".into(),
@@ -1430,6 +1439,7 @@ impl SideCarDocument {
                 || version < CURRENT_VERSION,
             vitals_team_overlay: o.bool("VitalsTeamOverlay", false)?,
             combat_team_focus_debuffed: o.bool("CombatTeamFocusDebuffed", true)?,
+            combat_weapon_by_damage: o.bool("CombatWeaponByDamage", true)?,
             combat_relog_when_death_teleport_lost: o
                 .optional_bool("CombatRelogWhenDeathTeleportLost")?,
             inventory_scan_interval_seconds: o.double("InventoryScanIntervalSeconds", 0.25)?,

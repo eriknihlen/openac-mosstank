@@ -39,6 +39,7 @@ use mosstank_settings::model::{CombatSettings, VitalSettings};
 use mosstank_settings::monster::{MonsterActionFlags, MonsterRuleActions, ResolvedMonsterRule};
 use openac_plugin_compat::number::format_f32;
 
+use crate::assessments::WeaponAssessments;
 use crate::debuff::{DebuffIdentity, DebuffLines, DebuffTracker};
 use crate::failure::CombatFailureTracker;
 use crate::gate::{CombatModeGate, SharedCombatModeGate};
@@ -363,6 +364,7 @@ pub struct CombatController {
     /// stops belong to the binder.
     owns_gate_stops: bool,
     gate_ammunition_plan: Option<AmmunitionPlan>,
+    weapon_assessments: WeaponAssessments,
     swing_armed: bool,
     swing_timer_running: bool,
     swing_target_id: u32,
@@ -503,6 +505,7 @@ impl CombatController {
             gate,
             owns_gate_stops: true,
             gate_ammunition_plan: None,
+            weapon_assessments: WeaponAssessments::default(),
             swing_armed: false,
             swing_timer_running: false,
             swing_target_id: 0,
@@ -631,6 +634,12 @@ impl CombatController {
         if candidates.iter().any(sought) {
             candidates.retain(sought);
         }
+    }
+
+    /// What the weapons' appraisals said of their strength; the shell tells
+    /// it the client's object changes and placements.
+    pub fn weapon_assessments(&mut self) -> &mut WeaponAssessments {
+        &mut self.weapon_assessments
     }
 
     /// The game database every decision reads.

@@ -424,13 +424,15 @@ fn the_monsters_grid_has_vtanks_columns_in_order_with_authentic_heading_tooltips
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankMarkupContractTests.cs :: ItemsTabIsVtankOnlyPlusTheAcceptedSliceOneRemoveButton
 #[test]
-fn the_items_tab_is_vtanks_plus_the_remove_button() {
+fn the_items_tab_is_vtanks_plus_the_remove_button_and_the_weapon_switch() {
     let document = document("mosstank.xml");
     let group = page(document.root_element(), "ItemsVisible");
     assert_eq!(named(group, "list").count(), 1);
     let buttons: Vec<&str> = named(group, "button").map(text).collect();
     assert_eq!(buttons, ["Add", "Add (no buffs)", "Remove"]);
-    assert_eq!(named(group, "toggle").count(), 0);
+    // MossTank's own switch (register COMBAT-10).
+    let toggles: Vec<&str> = named(group, "toggle").map(text).collect();
+    assert_eq!(toggles, ["Prefer the stronger of equal weapons"]);
     assert_eq!(named(group, "slider").count(), 0);
     let labels: Vec<&str> = named(group, "label").map(text).collect();
     for absent in [

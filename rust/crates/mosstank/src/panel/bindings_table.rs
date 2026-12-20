@@ -252,6 +252,8 @@ pub(super) fn of(window_id: &str) -> Option<&'static [(&'static str, K)]> {
             ("AddSelectedItem", K::Action),
             ("AddSelectedItemNoBuffs", K::Action),
             ("RemoveSelectedItem", K::Action),
+            ("WeaponByDamageEnabled", K::Bool),
+            ("ToggleWeaponByDamage", K::Action),
             ("ConsumablesVisible", K::Bool),
             ("ConsumableRows", K::TextList),
             ("SelectedConsumableRowIndex", K::Int),

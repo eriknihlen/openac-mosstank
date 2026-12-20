@@ -1315,13 +1315,17 @@ impl Tank {
     }
 
     /// A placement the client announced: the equipment profile's run reads
-    /// its receipts (`PlacementObserved`); the mana list hears an item go on
-    /// or come off.
+    /// its receipts (`PlacementObserved`); the mana list and the fight's
+    /// weapon strengths hear an item go on or come off.
     pub fn on_equipment_placement(
         &mut self,
         observation: &ac_plugin_abi::items::EquipmentObservation,
     ) {
         self.mag.mana.on_equipment(observation);
+        self.core
+            .combat
+            .weapon_assessments()
+            .on_placement(observation);
         self.ub
             .commands
             .tools_mut()
@@ -1365,6 +1369,7 @@ impl Tank {
                 // The character leaves the world: a log out asked for a
                 // lost death teleport happened.
                 cx.core.pending_relog = None;
+                cx.core.combat.weapon_assessments().clear();
                 cx.core.end_hunt(
                     cx.client,
                     control::HuntState::Stopped,
@@ -1435,8 +1440,13 @@ impl Tank {
                         .on_transaction_completed(transaction.clone());
                 }
             },
-            // The name tags follow objects arriving, appraised and leaving.
+            // The name tags follow objects arriving, appraised and leaving;
+            // the fight reads how hard an appraised weapon hits.
             Event::ObjectChanged(change) => {
+                cx.core
+                    .combat
+                    .weapon_assessments()
+                    .on_object_changed(cx.client.rules(), change);
                 if changes_item_rows(&cx.core.settings.combat, change) {
                     cx.core.panel.items_stale = true;
                 }

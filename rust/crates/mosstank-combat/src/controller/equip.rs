@@ -715,6 +715,7 @@ impl CombatController {
         };
         let already_vulnerable =
             |element: MonsterDamageType| vulnerable.get(&element).copied().unwrap_or(false);
+        let strength = |item: &EquipmentItem| self.weapon_assessments.strength(item);
         let walk = |profiled: &dyn Fn(&EquipmentItem) -> bool| {
             ladder::select(&ladder::Request {
                 items: &ordered,
@@ -726,18 +727,16 @@ impl CombatController {
                 war_trained,
                 void_trained,
                 exclude_object_id: actions.offhand_object_id,
-                strength: None,
+                strength: if settings.weapon_by_damage {
+                    Some(&strength)
+                } else {
+                    None
+                },
             })
         };
 
-        let mut chosen = walk(&selectable);
-        if chosen.step == ladder::Step::LastResort {
-            self.post_attack_warning(
-                cx.automation,
-                "Warning: no weapons found that can be autoselected for current target. Add \
-                 some weapons to the items list!",
-            );
-        }
+        let first = walk(&selectable);
+        let mut chosen = first;
         // A rule that swings keeps something that can strike over a wand.
         if chosen.object_id != 0 && is_profiled_caster(items, chosen.object_id) {
             let striking =
@@ -745,6 +744,13 @@ impl CombatController {
             if striking.object_id != 0 {
                 chosen = striking;
             }
+        }
+        if first.step == ladder::Step::LastResort {
+            self.post_attack_warning(
+                cx.automation,
+                "Warning: no weapons found that can be autoselected for current target. Add \
+                 some weapons to the items list!",
+            );
         }
         for key in consulted.into_inner() {
             if let Some(&answer) = deliverable.borrow().get(&key) {
