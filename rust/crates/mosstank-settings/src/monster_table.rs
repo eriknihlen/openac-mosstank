@@ -7,7 +7,9 @@ use mosstank_data::damage::vtank_element::{from_monster_damage_type, to_monster_
 use mosstank_formats::FormatError;
 use mosstank_formats::usd::{VtankCell, VtankDatabase, VtankRow, VtankTable};
 
-use crate::monster::{MonsterActionFlags, MonsterRule, MonsterRuleActions, secondary_equip};
+use crate::monster::{
+    MonsterActionFlags, MonsterRule, MonsterRuleActions, secondary_equip, weapon_to_use,
+};
 
 /// The table's name.
 pub const TABLE_NAME: &str = "MyMonsters";
@@ -104,7 +106,7 @@ pub fn try_read(
             ),
             // Zero asks for caster handling and -1 keeps the automatic
             // choice; every other signed spelling is an object id.
-            weapon_object_id: if weapon == 0 || weapon == -1 {
+            weapon_object_id: if weapon_to_use::is_mode(weapon) {
                 0
             } else {
                 weapon.cast_unsigned()
@@ -112,12 +114,10 @@ pub fn try_read(
             weapon_to_use_raw: weapon,
             // Only the four values from Auto through None are modes; any
             // other value keeps its object-id bits.
-            offhand_object_id: if !(secondary_equip::AUTO..secondary_equip::LISTED_TYPES_END)
-                .contains(&offhand)
-            {
-                offhand.cast_unsigned()
-            } else {
+            offhand_object_id: if secondary_equip::is_mode(offhand) {
                 0
+            } else {
+                offhand.cast_unsigned()
             },
             secondary_equip_raw: offhand,
             ..MonsterRuleActions::default()
@@ -178,10 +178,10 @@ pub fn write(database: &mut VtankDatabase, rules: &[MonsterRule]) -> Result<(), 
         set_int(&mut row, 2, from_monster_damage_type(actions.damage_type))?;
         let weapon = if actions.weapon_object_id != 0 {
             actions.weapon_object_id.cast_signed()
-        } else if actions.weapon_to_use_raw > 0 {
-            -1
-        } else {
+        } else if weapon_to_use::is_mode(actions.weapon_to_use_raw) {
             actions.weapon_to_use_raw
+        } else {
+            weapon_to_use::AUTO
         };
         set_int(&mut row, 3, weapon)?;
         for (column, flag) in BOOL_COLUMNS {
@@ -201,10 +201,10 @@ pub fn write(database: &mut VtankDatabase, rules: &[MonsterRule]) -> Result<(), 
         // survive a save; only a stale object id falls back to Auto.
         let offhand = if actions.offhand_object_id != 0 {
             actions.offhand_object_id.cast_signed()
-        } else if actions.secondary_equip_raw >= secondary_equip::LISTED_TYPES_END {
-            secondary_equip::AUTO
-        } else {
+        } else if secondary_equip::is_mode(actions.secondary_equip_raw) {
             actions.secondary_equip_raw
+        } else {
+            secondary_equip::AUTO
         };
         set_int(&mut row, 19, offhand)?;
         set_int(

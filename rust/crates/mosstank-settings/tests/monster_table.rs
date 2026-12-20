@@ -408,3 +408,32 @@ fn a_drop_in_vtank_profiles_rules_become_live() {
     assert_eq!(rules[1].priority(), 4);
     assert_eq!(rules[1].actions().damage_type, MonsterDamageType::Acid);
 }
+
+/// The ids of what a character carries start at 0x80000000, negative in the
+/// table's signed numbers: an item taken off a rule again is written as
+/// automatic whatever its sign.
+#[test]
+fn an_item_taken_off_a_rule_is_written_as_automatic() {
+    for id in [0x8000_1234_u32, 0x5000_0001, 4, 0xFFFF_FFFE] {
+        let mut database = defaults::create();
+        for column in [3, 19] {
+            monsters(&mut database).rows[0].cells[column] = VtankCell::int(id.cast_signed());
+        }
+        let rules = read(&database);
+        assert_eq!(rules[0].actions().weapon_object_id, id);
+        assert_eq!(rules[0].actions().offhand_object_id, id);
+        let cleared = rules[0].with_actions(MonsterRuleActions {
+            weapon_object_id: 0,
+            offhand_object_id: 0,
+            ..rules[0].actions().clone()
+        });
+        write(&mut database, &[cleared]);
+        let actions = read(&database)[0].actions().clone();
+        assert_eq!(actions.weapon_to_use_raw, -1, "{id:#x}");
+        assert_eq!(
+            actions.secondary_equip_raw,
+            secondary_equip::AUTO,
+            "{id:#x}"
+        );
+    }
+}

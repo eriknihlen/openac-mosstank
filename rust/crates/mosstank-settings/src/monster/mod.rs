@@ -80,6 +80,28 @@ pub mod secondary_equip {
     pub const NONE: i32 = 3;
     /// The first value that is an object id.
     pub const LISTED_TYPES_END: i32 = 4;
+
+    /// Whether a stored value is one of the modes. Any other is an object
+    /// id, and those of what a character carries are negative.
+    #[must_use]
+    pub fn is_mode(raw: i32) -> bool {
+        (AUTO..LISTED_TYPES_END).contains(&raw)
+    }
+}
+
+/// The two values of the weapon column that are no object id.
+pub mod weapon_to_use {
+    /// Automatic.
+    pub const AUTO: i32 = -1;
+    /// No weapon: a wand is used.
+    pub const NONE: i32 = 0;
+
+    /// Whether a stored value is one of the modes. Any other is an object
+    /// id, and those of what a character carries are negative.
+    #[must_use]
+    pub fn is_mode(raw: i32) -> bool {
+        raw == AUTO || raw == NONE
+    }
 }
 
 /// A rule row's action columns.
@@ -130,6 +152,41 @@ impl Default for MonsterRuleActions {
 }
 
 impl MonsterRuleActions {
+    /// Puts an item in the weapon column, by its object id (0 for one known
+    /// by its name alone) and its name.
+    pub fn set_weapon(&mut self, object_id: u32, name: String) {
+        self.set_weapon_mode(weapon_to_use::AUTO);
+        if object_id != 0 {
+            self.weapon_to_use_raw = object_id.cast_signed();
+        }
+        self.weapon_object_id = object_id;
+        self.weapon_name = name;
+    }
+
+    /// Sets the weapon column to a [`weapon_to_use`] mode.
+    pub fn set_weapon_mode(&mut self, mode: i32) {
+        self.weapon_to_use_raw = mode;
+        self.weapon_object_id = 0;
+        self.weapon_name.clear();
+    }
+
+    /// [`Self::set_weapon`] for the off-hand column.
+    pub fn set_offhand(&mut self, object_id: u32, name: String) {
+        self.set_offhand_mode(secondary_equip::AUTO);
+        if object_id != 0 {
+            self.secondary_equip_raw = object_id.cast_signed();
+        }
+        self.offhand_object_id = object_id;
+        self.offhand_name = name;
+    }
+
+    /// Sets the off-hand column to a [`secondary_equip`] mode.
+    pub fn set_offhand_mode(&mut self, mode: i32) {
+        self.secondary_equip_raw = mode;
+        self.offhand_object_id = 0;
+        self.offhand_name.clear();
+    }
+
     /// The columns a brand-new row starts with: priority one, attack and
     /// streak, automatic element, no extra vulnerability, automatic weapon,
     /// off-hand and pet element.
@@ -633,5 +690,36 @@ mod tests {
         assert!(resolved.actions().uses_primary_attack());
         assert!(resolved.actions().uses_streak());
         assert_eq!(resolved.index, None);
+    }
+
+    /// An item and the column's stored value go together, whatever was there.
+    #[test]
+    fn setting_a_weapon_or_an_off_hand_sets_its_stored_value_too() {
+        const ID: u32 = 0x8000_1234;
+        let mut actions = MonsterRuleActions {
+            weapon_to_use_raw: weapon_to_use::NONE,
+            secondary_equip_raw: secondary_equip::NONE,
+            ..MonsterRuleActions::default()
+        };
+        let stored =
+            |actions: &MonsterRuleActions| (actions.weapon_to_use_raw, actions.secondary_equip_raw);
+        actions.set_weapon(ID, "Axe".to_owned());
+        actions.set_offhand(ID + 1, "Shield".to_owned());
+        assert_eq!(stored(&actions), (ID.cast_signed(), (ID + 1).cast_signed()));
+        // Automatic, as an item nobody is.
+        actions.set_weapon(0, String::new());
+        actions.set_offhand(0, String::new());
+        assert_eq!(
+            stored(&actions),
+            (weapon_to_use::AUTO, secondary_equip::AUTO)
+        );
+        // An item known by its name alone is no mode either.
+        actions.set_weapon_mode(weapon_to_use::NONE);
+        actions.set_weapon(0, "Axe".to_owned());
+        assert_eq!(actions.weapon_to_use_raw, weapon_to_use::AUTO);
+        actions.set_weapon_mode(weapon_to_use::NONE);
+        actions.set_offhand_mode(secondary_equip::AUTO_SHIELD);
+        assert_eq!(stored(&actions), (0, 1));
+        assert!(actions.weapon_name.is_empty());
     }
 }
