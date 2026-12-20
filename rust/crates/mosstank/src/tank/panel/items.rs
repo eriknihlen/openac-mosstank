@@ -1270,15 +1270,22 @@ impl TankCx<'_> {
                 .retain(|(id, _)| *id != object_id);
             return true;
         }
+        self.request_assessment(object_id);
+        false
+    }
+
+    /// Asks for an item's appraisal when the pace allows: one at a time, and
+    /// the same item again only after a wait.
+    fn request_assessment(&mut self, object_id: u32) {
         let admission = &self.core.panel.admission;
         if admission
             .retry_at(object_id)
             .is_some_and(|at| admission.time < at)
         {
-            return false;
+            return;
         }
         if admission.time < admission.next_assessment || self.client.rules().items_busy() {
-            return false;
+            return;
         }
         let result = self.client.rules().identify(object_id);
         self.note_assessment_request(object_id, &result);
@@ -1299,7 +1306,20 @@ impl TankCx<'_> {
                 };
             admission.set_retry(object_id, at);
         }
-        false
+    }
+
+    /// Whether a listed weapon already appraised is to be appraised again
+    /// for its strength (`WeaponByDamage`). A refusal is an answer.
+    fn strength_wants_assessment(&mut self, item: &InventoryItem) -> bool {
+        let combat = &self.core.settings.combat;
+        combat.weapon_by_damage
+            && mosstank_combat::controller::is_profiled(combat, item.object_id, &item.name)
+            && self.core.combat.weapon_assessments().wants_appraisal(item)
+            && self
+                .client
+                .rules()
+                .object(item.object_id)
+                .is_some_and(|world| world.last_id_time != 0 && !world.last_appraisal_unsuccessful)
     }
 
     /// `NoteAssessmentRequest`: said once per item and outcome.
@@ -1331,8 +1351,9 @@ impl TankCx<'_> {
         );
     }
 
-    /// `TickConfiguredItemAssessment`: every profile item is appraised once,
-    /// and a consumable nobody gave a kind takes the kind it is.
+    /// `TickConfiguredItemAssessment`: every profile item is appraised once
+    /// (a weapon again when its strength is not known), and a consumable
+    /// nobody gave a kind takes the kind it is.
     pub(crate) fn tick_configured_item_assessment(&mut self, elapsed: f64) {
         let admission = &mut self.core.panel.admission;
         admission.time += elapsed.max(0.0);
@@ -1354,7 +1375,9 @@ impl TankCx<'_> {
             {
                 continue;
             }
-            if !self.ensure_item_assessed(item.object_id) {
+            if self.strength_wants_assessment(item) {
+                self.request_assessment(item.object_id);
+            } else if !self.ensure_item_assessed(item.object_id) {
                 continue;
             }
             let combat = &self.core.settings.combat;

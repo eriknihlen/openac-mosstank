@@ -4,10 +4,13 @@
 
 mod common;
 
-use ac_plugin_abi::character::ActiveEnchantment;
+use ac_plugin_abi::character::{ActiveEnchantment, Training};
 use ac_plugin_abi::items::{EquipmentItem, EquipmentObservation};
 use ac_plugin_abi::world::{ItemProperties, ObjectChange, ObjectChangeKind, WeaponProfile};
-use common::{FakeAutomation, Fight, Gear, equipment, peaceful, rule_with, skill, wand};
+use common::{
+    AMMUNITION_SLOT, FakeAutomation, Fight, Gear, ammo_game_info, equipment, inventory_item,
+    missile_skill, peaceful, rule_with, skill, wand,
+};
 use mosstank_automation::Automation;
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_data::item_spells::ACTIVE_ON_ITEM;
@@ -220,20 +223,20 @@ fn a_held_weapon_that_is_stronger_without_its_aura_is_kept() {
     assert!(!log.iter().any(|call| call.starts_with("Equip")), "{log:?}");
 }
 
-/// A server that does not list the aura: the held sword's number cannot be
-/// told, so it neither wins by it nor loses, and the ladder decides.
+/// Most servers count the aura and do not list it. The weak sword is in
+/// hand and reads 70, more than the 60 of the better one in the pack.
 #[test]
-fn an_aura_the_appraisal_does_not_list_leaves_the_choice_to_the_ladder() {
+fn a_held_weapon_does_not_win_by_an_aura_the_appraisal_does_not_list() {
     let mut fight = swords(
-        sword(STRONG, "Strong Sword").equipped(HAND),
-        sword(WEAK, "Weak Sword"),
+        sword(STRONG, "Strong Sword"),
+        sword(WEAK, "Weak Sword").equipped(HAND),
     );
     fight.surface.active_enchantments = vec![blood_drinker()];
-    appraise(&mut fight, STRONG, 80, &[]);
-    appraise(&mut fight, WEAK, 50, &[]);
+    appraise(&mut fight, STRONG, 60, &[]);
+    appraise(&mut fight, WEAK, 70, &[]);
     // The aura ends; what the client holds was still taken under it.
     fight.surface.active_enchantments.clear();
-    assert_eq!(weapon_chosen(&mut fight), WEAK);
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
 }
 
 /// The number from the pack counts, whatever a later look in hand says.
@@ -248,7 +251,6 @@ fn the_appraisal_from_the_pack_comes_first() {
     appraise(&mut fight, WEAK, 50, &[]);
     place(&mut fight, STRONG, true);
     fight.surface.active_enchantments = vec![blood_drinker()];
-    // Unlisted: alone it would say nothing.
     appraise(&mut fight, STRONG, 80, &[]);
     assert_eq!(weapon_chosen(&mut fight), STRONG);
     // Nor does a lower number from the hand take its place.
@@ -279,11 +281,11 @@ fn an_appraisal_taken_just_before_the_weapon_came_off_is_one_in_hand() {
             .map(|strength| strength.value)
     };
     assert_eq!(strength(&mut fight, WEAK), Some(50.0));
-    // And one the list does not explain says nothing.
+    // And one the list does not explain is not taken for one from the pack.
     place(&mut fight, WEAK, true);
     fight.surface.equipment_items[1].equipped_location = 0;
     appraise(&mut fight, WEAK, 70, &[]);
-    assert_eq!(strength(&mut fight, WEAK), None);
+    assert_eq!(strength(&mut fight, WEAK), Some(50.0));
 }
 
 #[test]
@@ -317,12 +319,7 @@ fn the_walk_past_a_wand_takes_the_stronger_sword_too() {
         ],
         MonsterRuleActions::default(),
     );
-    fight.surface.character_skills = vec![skill(
-        34,
-        "War Magic",
-        ac_plugin_abi::character::Training::Trained,
-        300,
-    )];
+    fight.surface.character_skills = vec![skill(34, "War Magic", Training::Trained, 300)];
     appraise(&mut fight, STRONG, 60, &[]);
     appraise(&mut fight, WEAK, 50, &[]);
     assert_eq!(weapon_chosen(&mut fight), STRONG);
@@ -379,4 +376,154 @@ fn the_off_hands_automatic_pick_does_not_weigh_strength() {
         log.iter().any(|call| call == "EquipSecondary:00000002"),
         "{log:?}"
     );
+}
+
+/// An answer that cannot be read says nothing about the weapon, so what an
+/// earlier one said of it still holds, wherever either was taken.
+#[test]
+fn an_unreadable_appraisal_does_not_erase_a_readable_one() {
+    // In hand: listed first, then not.
+    let mut fight = swords(
+        sword(STRONG, "Strong Sword").equipped(HAND),
+        sword(WEAK, "Weak Sword"),
+    );
+    fight.surface.active_enchantments = vec![blood_drinker()];
+    appraise(&mut fight, WEAK, 50, &[]);
+    appraise(&mut fight, STRONG, 80, &[ACTIVE_ON_ITEM | BLOOD_DRINKER_VI]);
+    appraise(&mut fight, STRONG, 80, &[]);
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
+
+    // In the pack: a monster's Blood Loather VI is on it for a while.
+    let mut fight = two_swords();
+    appraise(&mut fight, WEAK, 50, &[]);
+    appraise(&mut fight, STRONG, 60, &[]);
+    appraise(&mut fight, STRONG, 40, &[ACTIVE_ON_ITEM | 1621]);
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
+    // A profile without a damage is no reading either.
+    appraise(&mut fight, STRONG, -1, &[]);
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
+    // The server sent the weapon again: what was read was of the old one.
+    tell(&mut fight, STRONG, ObjectChangeKind::Released);
+    assert_eq!(weapon_chosen(&mut fight), WEAK);
+}
+
+/// The client hears an appraisal with these properties.
+fn appraise_as(fight: &mut Fight, id: u32, properties: ItemProperties) {
+    fight
+        .surface
+        .assessments
+        .insert(id, (properties, Vec::new()));
+    tell(fight, id, ObjectChangeKind::IdentReceived);
+}
+
+fn bow(damage_mod: f64, elemental_bonus: Option<i32>) -> ItemProperties {
+    ItemProperties {
+        weapon: Some(WeaponProfile {
+            weapon_skill: 47,
+            damage_mod,
+            ..WeaponProfile::default()
+        }),
+        ints: elemental_bonus
+            .map(|bonus| (204, bonus))
+            .into_iter()
+            .collect(),
+        ..ItemProperties::default()
+    }
+}
+
+/// Two fire bows and a full quiver.
+fn bows() -> Fight {
+    let fire_bow = |id, name| sword(id, name).item_type(0x100).ammo(1, 1);
+    let mut fight = fight_with(
+        vec![fire_bow(STRONG, "Strong Bow"), fire_bow(WEAK, "Weak Bow")],
+        MonsterRuleActions::default(),
+    );
+    fight.surface.character_skills = vec![missile_skill()];
+    let arrows = sword(801, "Deadly Fire Arrow")
+        .combat_use(3)
+        .ammo(1, 20)
+        .valid(AMMUNITION_SLOT)
+        .equipped(AMMUNITION_SLOT);
+    fight.surface.equipment_items.push(arrows.build());
+    let mut pack = inventory_item(801, "Deadly Fire Arrow", 0x100, 0, false);
+    pack.stack_size = 20;
+    fight.surface.item_entries = vec![pack];
+    fight.controller.replace_game_info(ammo_game_info());
+    fight
+}
+
+#[test]
+fn the_stronger_of_two_equal_bows_is_wielded() {
+    let mut fight = bows();
+    appraise_as(&mut fight, STRONG, bow(2.3, Some(8)));
+    appraise_as(&mut fight, WEAK, bow(2.4, Some(2)));
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
+}
+
+/// The plain bows: their appraisal has no elemental bonus at all.
+#[test]
+fn bows_without_an_elemental_bonus_are_compared_by_the_rest() {
+    let mut fight = bows();
+    appraise_as(&mut fight, STRONG, bow(2.4, None));
+    appraise_as(&mut fight, WEAK, bow(2.3, None));
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
+}
+
+#[test]
+fn a_bow_whose_appraisal_has_no_profile_is_unknown() {
+    let mut fight = bows();
+    appraise_as(&mut fight, STRONG, bow(2.5, Some(8)));
+    appraise_as(&mut fight, WEAK, ItemProperties::default());
+    assert_eq!(weapon_chosen(&mut fight), WEAK);
+}
+
+/// Two war wands of fire.
+fn wands() -> Fight {
+    let fire = |id, name| Gear {
+        damage_type: 0x0010,
+        ..wand(id, name)
+    };
+    let mut fight = fight_with(
+        vec![fire(STRONG, "Strong Wand"), fire(WEAK, "Weak Wand")],
+        MonsterRuleActions::default(),
+    );
+    fight.surface.character_skills = vec![skill(34, "War Magic", Training::Trained, 300)];
+    fight
+}
+
+fn modifier(value: f64) -> ItemProperties {
+    ItemProperties {
+        floats: vec![(152, value)],
+        ..ItemProperties::default()
+    }
+}
+
+#[test]
+fn the_stronger_of_two_equal_wands_is_wielded() {
+    let mut fight = wands();
+    appraise_as(&mut fight, STRONG, modifier(1.12));
+    appraise_as(&mut fight, WEAK, modifier(1.05));
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
+}
+
+/// The server multiplies by 1 for a wand without a modifier.
+#[test]
+fn a_wand_without_a_modifier_is_weaker_than_one_with() {
+    let mut fight = wands();
+    appraise_as(&mut fight, STRONG, modifier(1.01));
+    appraise_as(&mut fight, WEAK, ItemProperties::default());
+    assert_eq!(weapon_chosen(&mut fight), STRONG);
+}
+
+/// A missing property says something only in an appraisal that succeeded:
+/// the client tells of a refused one as a plain change.
+#[test]
+fn a_wand_whose_appraisal_failed_is_unknown() {
+    let mut fight = wands();
+    appraise_as(&mut fight, STRONG, modifier(1.01));
+    // What the client knows of it has no modifier either.
+    let described = (ItemProperties::default(), Vec::new());
+    fight.surface.assessments.insert(WEAK, described);
+    tell(&mut fight, WEAK, ObjectChangeKind::Updated);
+    assert_eq!(weapon_chosen(&mut fight), WEAK);
 }

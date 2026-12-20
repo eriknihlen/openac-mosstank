@@ -5,8 +5,9 @@
 //! It must not count the character's buffs: the damage the server reports
 //! for a weapon in hand includes the auras of whoever wields it, so a held
 //! weapon would beat a better one in the pack. [`Numbers::of_assessment`]
-//! takes the spells active on the weapon off again, and answers nothing when
-//! one of them cannot be.
+//! takes them off again, whether the server lists them on the weapon or not
+//! (by default it does not), and answers nothing when the amount of one is
+//! not known.
 
 use ac_plugin_abi::character::ActiveEnchantment;
 use ac_plugin_abi::items::EquipmentItem;
@@ -24,6 +25,11 @@ const ATTACK_TYPE: u32 = 47;
 /// The elemental damage bonus of a launcher (a property id).
 const ELEMENTAL_DAMAGE_BONUS: u32 = 204;
 
+/// The resistance to magic (a property id), and what it is from for a weapon
+/// no spell reaches.
+const RESIST_MAGIC: u32 = 36;
+const RESISTS_ALL_MAGIC: i32 = 9999;
+
 /// The double slashes and thrusts, main hand and off hand.
 const DOUBLE_STRIKE: i32 = 0x0020 | 0x0080 | 0x0800 | 0x2000;
 /// The triple ones.
@@ -37,9 +43,60 @@ const WEAPON_FAMILIES: [u32; 5] = [154, 155, 323, 325, 473];
 /// Loather lines, the Spirit Thirst cantrips and the rare Spirit Drinker.
 const CASTER_FAMILIES: [u32; 4] = [155, 323, 473, 695];
 
+/// The Blood Drinker and Spirit Drinker lines. As a weapon's own spell they add
+/// nothing that counts: the character's own aura of the line stands in for it.
+/// The effect tables say the same of the levels they have (VI and up).
+const BLOOD_DRINKER_LINE: u32 = 154;
+/// See [`BLOOD_DRINKER_LINE`].
+const SPIRIT_DRINKER_LINE: u32 = 695;
+
 /// Prodigal Blood Drinker: the effect table takes 300 off for it, but the
 /// spell's own description says 50, so the table cannot undo it.
 const PRODIGAL_BLOOD_DRINKER: u32 = 3688;
+
+/// The Blood Drinkers the effect tables lack, the low levels and the ones
+/// others cast, with the damage each adds by the spell's own description.
+/// One more (5998) is left out: its description says less than its level.
+const MORE_BLOOD_DRINKERS: [(u32, i32); 13] = [
+    (35, 2),
+    (1612, 4),
+    (1613, 8),
+    (1614, 12),
+    (1615, 16),
+    (5990, 2),
+    (5991, 4),
+    (5992, 8),
+    (5993, 12),
+    (5994, 16),
+    (5995, 20),
+    (5996, 22),
+    (5997, 24),
+];
+/// The same for the Spirit Drinkers, with what each adds to a caster's
+/// modifier; 6023 is left out for the same reason.
+const MORE_SPIRIT_DRINKERS: [(u32, f64); 13] = [
+    (3253, 0.01),
+    (3254, 0.02),
+    (3255, 0.03),
+    (3256, 0.04),
+    (3257, 0.05),
+    (6015, 0.01),
+    (6016, 0.02),
+    (6017, 0.03),
+    (6018, 0.04),
+    (6019, 0.05),
+    (6020, 0.06),
+    (6021, 0.07),
+    (6022, 0.08),
+];
+
+/// What a spell adds by one of these tables.
+fn added<T: Copy>(table: &[(u32, T)], spell: u32) -> Option<T> {
+    table
+        .iter()
+        .find(|(id, _)| *id == spell)
+        .map(|&(_, adds)| adds)
+}
 
 /// How a weapon's strength is worked out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,13 +149,21 @@ pub struct Strength {
 /// What one assessment says of a weapon's strength, with the spells active
 /// on it taken off and its own cantrips counted.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Numbers {
-    /// The most damage and the variance.
-    damage: Option<(f64, f64)>,
-    skill: u32,
-    strikes: i32,
-    launcher: Option<f64>,
-    versus_monsters: Option<f64>,
+pub struct Numbers(Read);
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Read {
+    /// A melee or missile weapon's.
+    Weapon {
+        skill: u32,
+        /// The average damage of one strike.
+        average: f64,
+        strikes: i32,
+        /// The missile value, for a launcher.
+        missile: f64,
+    },
+    /// A caster's modifier against monsters.
+    Caster(f64),
 }
 
 /// Whether a class of object is a weapon with a strength.
@@ -111,13 +176,13 @@ pub fn is_weapon(class: ObjectClass) -> bool {
 }
 
 impl Numbers {
-    /// Reads an assessment of a weapon.
+    /// Reads a successful assessment of a weapon.
     ///
     /// `running` is what ran on the wielder when it was taken, empty for a
     /// weapon nobody wielded. `family_of` names a spell's family. The answer
-    /// is none when a spell that changed the numbers cannot be taken off
-    /// them: one the effect tables do not have, or one that runs on the
-    /// wielder and that the assessment does not list.
+    /// is none when the assessment does not tell the weapon's damage or the
+    /// skill it takes, and when a spell that changes the numbers, active on
+    /// the weapon or its own, does so by an amount nobody knows.
     #[must_use]
     pub fn of_assessment(
         class: ObjectClass,
@@ -130,70 +195,161 @@ impl Numbers {
             return None;
         }
         let caster = class == ObjectClass::WandStaffOrb;
-        let undone = spells.active.iter().all(|&spell| {
-            match changed_key(spell) {
-                Some(key) => key != strength_key(caster) || spell != PRODIGAL_BLOOD_DRINKER,
-                // Not in the tables: harmless only when it is known to
-                // change something else.
-                None => family_of(spell).is_some_and(|family| !families(caster).contains(&family)),
+        let counted = strength_key(caster);
+        // A spell the tables do not have is harmless only when it is known
+        // to change something else.
+        let harmless =
+            |family: Option<u32>| family.is_some_and(|family| !families(caster).contains(&family));
+        let counts = |aura: &ActiveEnchantment| match changed_key(aura.spell_id) {
+            Some(key) => key == counted,
+            None => families(caster).contains(&aura.family),
+        };
+        let mut spells = spells.clone();
+        if enchantable(properties) {
+            let unlisted = unlisted_auras(running, &spells.active, counts, family_of);
+            spells.active.extend(unlisted);
+        }
+        let undone = spells.active.iter().all(|&spell| match changed_key(spell) {
+            Some(key) => key != counted || spell != PRODIGAL_BLOOD_DRINKER,
+            None => {
+                let known = if caster {
+                    added(&MORE_SPIRIT_DRINKERS, spell).is_some()
+                } else {
+                    added(&MORE_BLOOD_DRINKERS, spell).is_some()
+                };
+                known || harmless(family_of(spell))
             }
         });
-        let listed = running.iter().all(|aura| {
-            let counts = match changed_key(aura.spell_id) {
-                Some(key) => key == strength_key(caster),
-                None => families(caster).contains(&aura.family),
-            };
-            !counts || spells.active.contains(&aura.spell_id)
+        let line = if caster {
+            SPIRIT_DRINKER_LINE
+        } else {
+            BLOOD_DRINKER_LINE
+        };
+        let own_known = spells.own.iter().all(|&spell| {
+            changed_key(spell).is_some() || {
+                let family = family_of(spell);
+                family == Some(line) || harmless(family)
+            }
         });
-        if !undone || !listed {
+        if !undone || !own_known {
             return None;
         }
-
-        // A caster's assessment has no weapon profile. A negative damage is
-        // one the server does not tell.
-        let profile = properties.weapon.as_ref().filter(|w| w.damage >= 0);
-        let damage = profile.map(|w| spell_effects::buffed_int(w.damage, spells, key::MAX_DAMAGE));
-        Some(Self {
-            damage: damage
-                .zip(profile)
-                .map(|(damage, w)| (f64::from(damage), w.damage_variance)),
-            skill: profile.map_or(0, |w| w.weapon_skill),
-            strikes: strikes(properties.int(ATTACK_TYPE).unwrap_or(0)),
-            launcher: damage
-                .zip(profile)
-                .zip(properties.int(ELEMENTAL_DAMAGE_BONUS))
-                .map(|((damage, w), bonus)| {
-                    spell_effects::missile_damage(damage, w.damage_mod, bonus)
-                }),
-            versus_monsters: properties
-                .floats
-                .iter()
-                .find(|(id, _)| *id == key::ELEMENTAL_VS_MONSTERS)
-                .map(|&(_, value)| {
-                    spell_effects::buffed_double(value, spells, key::ELEMENTAL_VS_MONSTERS)
-                }),
-        })
+        if caster {
+            Some(Self(Read::Caster(modifier(properties, &spells))))
+        } else {
+            weapon(properties, &spells).map(Self)
+        }
     }
 
-    /// The strength of a weapon of this kind; none when the assessment does
-    /// not say it, or not with which skill.
+    /// The strength of a weapon of this kind; none for a kind the assessed
+    /// weapon is not.
     #[must_use]
     pub fn strength(&self, kind: Kind) -> Option<Strength> {
-        let average = || {
-            self.damage
-                .map(|(most, variance)| most * (1.0 - variance / 2.0))
-        };
-        let value = match kind {
-            Kind::Melee { two_handed: true } | Kind::Thrown => average(),
-            Kind::Melee { two_handed: false } => {
-                average().map(|damage| damage * f64::from(self.strikes))
-            }
-            Kind::Launcher => self.launcher,
-            Kind::Caster => self.versus_monsters,
-        }?;
-        let skill = if kind == Kind::Caster { 0 } else { self.skill };
-        (skill != 0 || kind == Kind::Caster).then_some(Strength { value, skill })
+        match (self.0, kind) {
+            (Read::Caster(value), Kind::Caster) => Some(Strength { value, skill: 0 }),
+            (
+                Read::Weapon {
+                    skill,
+                    average,
+                    strikes,
+                    missile,
+                },
+                Kind::Melee { .. } | Kind::Thrown | Kind::Launcher,
+            ) => Some(Strength {
+                value: match kind {
+                    Kind::Melee { two_handed: false } => average * f64::from(strikes),
+                    Kind::Launcher => missile,
+                    _ => average,
+                },
+                skill,
+            }),
+            _ => None,
+        }
     }
+}
+
+/// Whether the wielder's auras reach the weapon: not one that resists all
+/// magic.
+fn enchantable(properties: &ItemProperties) -> bool {
+    properties.int(RESIST_MAGIC).unwrap_or(0) < RESISTS_ALL_MAGIC
+}
+
+/// The auras on the wielder that the server counted in the numbers without
+/// listing them, which most servers do: of each family that is not listed,
+/// the strongest, as only that one counts.
+fn unlisted_auras(
+    running: &[ActiveEnchantment],
+    listed: &[u32],
+    counts: impl Fn(&ActiveEnchantment) -> bool,
+    family_of: &mut dyn FnMut(u32) -> Option<u32>,
+) -> Vec<u32> {
+    let mut strongest: Vec<&ActiveEnchantment> = Vec::new();
+    for aura in running.iter().filter(|aura| counts(aura)) {
+        if listed
+            .iter()
+            .any(|&spell| spell == aura.spell_id || family_of(spell) == Some(aura.family))
+        {
+            continue;
+        }
+        match strongest
+            .iter_mut()
+            .find(|other| other.family == aura.family)
+        {
+            Some(other) if aura.tier > other.tier => *other = aura,
+            Some(_) => {}
+            None => strongest.push(aura),
+        }
+    }
+    strongest.iter().map(|aura| aura.spell_id).collect()
+}
+
+/// A caster's modifier against monsters. The server takes 1 for a caster
+/// without the property, and then has nothing to report an aura through.
+fn modifier(properties: &ItemProperties, spells: &ItemSpells) -> f64 {
+    let property = properties
+        .floats
+        .iter()
+        .find(|(id, _)| *id == key::ELEMENTAL_VS_MONSTERS);
+    match property {
+        Some(&(_, value)) => {
+            let more: f64 = spells
+                .active
+                .iter()
+                .filter_map(|&spell| added(&MORE_SPIRIT_DRINKERS, spell))
+                .sum();
+            spell_effects::buffed_double(value - more, spells, key::ELEMENTAL_VS_MONSTERS)
+        }
+        None => {
+            let own = ItemSpells {
+                own: spells.own.clone(),
+                active: Vec::new(),
+            };
+            spell_effects::buffed_double(1.0, &own, key::ELEMENTAL_VS_MONSTERS)
+        }
+    }
+}
+
+/// A melee or missile weapon's numbers; none when the assessment has no
+/// weapon profile, keeps the damage to itself (a negative one) or names no
+/// skill. A launcher without an elemental bonus has a bonus of nothing.
+fn weapon(properties: &ItemProperties, spells: &ItemSpells) -> Option<Read> {
+    let profile = properties
+        .weapon
+        .as_ref()
+        .filter(|w| w.damage >= 0 && w.weapon_skill != 0)?;
+    let more: i32 = spells
+        .active
+        .iter()
+        .filter_map(|&spell| added(&MORE_BLOOD_DRINKERS, spell))
+        .sum();
+    let damage = spell_effects::buffed_int(profile.damage - more, spells, key::MAX_DAMAGE);
+    let bonus = properties.int(ELEMENTAL_DAMAGE_BONUS).unwrap_or(0);
+    Some(Read::Weapon {
+        skill: profile.weapon_skill,
+        average: f64::from(damage) * (1.0 - profile.damage_variance / 2.0),
+        strikes: strikes(properties.int(ATTACK_TYPE).unwrap_or(0)),
+        missile: spell_effects::missile_damage(damage, profile.damage_mod, bonus),
+    })
 }
 
 /// How many times one attack of this type strikes.
@@ -264,6 +420,13 @@ mod tests {
         }
     }
 
+    fn ranked(spell_id: u32, family: u32, tier: i32) -> ActiveEnchantment {
+        ActiveEnchantment {
+            tier,
+            ..running(spell_id, family)
+        }
+    }
+
     /// The families of the spells these tests put on a weapon that the
     /// tables do not have.
     fn family(spell: u32) -> Option<u32> {
@@ -271,8 +434,19 @@ mod tests {
             49 => Some(158),   // Swift Killer I
             1621 => Some(155), // Blood Loather VI
             2452 => Some(323), // Greater Thorns
+            35 => Some(154),   // Blood Drinker I
+            1613 => Some(154), // Blood Drinker III
+            1615 => Some(154), // Blood Drinker V
             5995 => Some(154), // Blood Drinker Other VI
+            5998 => Some(154), // an Incantation of Blood Drinker Other
             2415 => Some(325), // Eye of the Hunter
+            2486 => Some(323), // Blood Thirst
+            3252 => Some(323), // Spirit Thirst
+            3253 => Some(695), // Spirit Drinker I
+            3257 => Some(695), // Spirit Drinker V
+            6021 => Some(695), // Spirit Drinker Other VII
+            2576 => Some(261), // Major Strength
+            81 => Some(121),   // Flame Bolt II
             _ => None,
         }
     }
@@ -346,7 +520,6 @@ mod tests {
     #[test]
     fn a_launcher_is_the_item_lines_missile_value() {
         let mut bow = profile(10, 0.0, 2.3);
-        assert_eq!(strength(Kind::Launcher, &bow, &[], &[]), None);
         bow.ints = vec![(204, 12)];
         assert!(close(
             strength(Kind::Launcher, &bow, &[], &[]),
@@ -354,13 +527,45 @@ mod tests {
         ));
     }
 
+    /// The item line has no number for such a bow; the server adds nothing
+    /// for it, so its strength is the rest.
+    #[test]
+    fn a_launcher_without_an_elemental_bonus_has_a_bonus_of_nothing() {
+        let bow = profile(10, 0.0, 2.3);
+        assert!(close(
+            strength(Kind::Launcher, &bow, &[], &[]),
+            10.0 + 130.0 / 3.0
+        ));
+        // Without a profile there is nothing to add to.
+        assert_eq!(
+            strength(Kind::Launcher, &ItemProperties::default(), &[], &[]),
+            None
+        );
+    }
+
     #[test]
     fn a_caster_is_its_modifier_against_monsters() {
         assert!(close(strength(Kind::Caster, &wand(1.12), &[], &[]), 1.12));
-        assert_eq!(
-            strength(Kind::Caster, &ItemProperties::default(), &[], &[]),
-            None
-        );
+    }
+
+    /// The server multiplies by 1 for a caster without the property, adds
+    /// the spells to that, and reports no aura through it.
+    #[test]
+    fn a_caster_without_a_modifier_has_one_of_1() {
+        let plain = ItemProperties::default();
+        assert!(close(strength(Kind::Caster, &plain, &[], &[]), 1.0));
+        // Major Spirit Thirst, its own.
+        assert!(close(strength(Kind::Caster, &plain, &[3250], &[]), 1.03));
+        // Nothing was added to a property that is not there.
+        assert!(close(
+            strength(
+                Kind::Caster,
+                &plain,
+                &[ACTIVE_ON_ITEM | SPIRIT_DRINKER_VI],
+                &[running(SPIRIT_DRINKER_VI, 695)],
+            ),
+            1.0
+        ));
     }
 
     #[test]
@@ -374,17 +579,27 @@ mod tests {
     fn the_skill_is_the_assessments() {
         let read = |class, properties: &ItemProperties| {
             Numbers::of_assessment(class, properties, &ItemSpells::default(), &[], &mut family)
-                .unwrap()
+        };
+        let skill = |numbers: Option<Numbers>, kind| {
+            numbers
+                .and_then(|numbers| numbers.strength(kind))
+                .map(|strength| strength.skill)
         };
         let mut sword = profile(60, 0.0, 1.0);
-        let strength = read(ObjectClass::MeleeWeapon, &sword).strength(MELEE);
-        assert_eq!(strength.map(|s| s.skill), Some(44));
-        // One the server does not tell cannot be compared with any other.
-        sword.weapon.as_mut().unwrap().weapon_skill = 0;
-        assert_eq!(read(ObjectClass::MeleeWeapon, &sword).strength(MELEE), None);
+        assert_eq!(
+            skill(read(ObjectClass::MeleeWeapon, &sword), MELEE),
+            Some(44)
+        );
         // A caster has none to tell.
-        let strength = read(ObjectClass::WandStaffOrb, &wand(1.12)).strength(Kind::Caster);
-        assert_eq!(strength.map(|s| s.skill), Some(0));
+        assert_eq!(
+            skill(read(ObjectClass::WandStaffOrb, &wand(1.12)), Kind::Caster),
+            Some(0)
+        );
+        // One the server does not tell cannot be compared with any other:
+        // the answer is no answer, not half of one.
+        sword.weapon.as_mut().unwrap().weapon_skill = 0;
+        assert_eq!(read(ObjectClass::MeleeWeapon, &sword), None);
+        assert_eq!(read(ObjectClass::MissileWeapon, &wand(1.12)), None);
     }
 
     #[test]
@@ -423,16 +638,17 @@ mod tests {
         ));
     }
 
+    /// Most servers count the wielder's auras and do not say so.
     #[test]
-    fn an_aura_the_assessment_does_not_list_leaves_it_unknown() {
+    fn an_aura_the_assessment_does_not_list_is_taken_off_too() {
         let sword = profile(70, 0.0, 1.0);
         let blood_drinker = [running(BLOOD_DRINKER_VI, 154)];
-        assert_eq!(strength(MELEE, &sword, &[], &blood_drinker), None);
+        assert!(close(strength(MELEE, &sword, &[], &blood_drinker), 50.0));
         let spirit_drinker = [running(SPIRIT_DRINKER_VI, 695)];
-        assert_eq!(
+        assert!(close(
             strength(Kind::Caster, &wand(1.16), &[], &spirit_drinker),
-            None
-        );
+            1.10
+        ));
         // Neither is the other's business: a bot runs both.
         assert!(close(strength(MELEE, &sword, &[], &spirit_drinker), 70.0));
         assert!(close(
@@ -447,7 +663,7 @@ mod tests {
     fn a_damage_spell_the_tables_lack_leaves_it_unknown() {
         let sword = profile(70, 0.0, 1.0);
         for spell in [
-            5995, // listed, and running on the wielder
+            5998, // another's incantation, whose text and level disagree
             1621, // a monster's, on the weapon itself
             2452, // the weapon's own
             2415, // a bow's modifier
@@ -463,6 +679,131 @@ mod tests {
         assert!(close(
             strength(MELEE, &sword, &[ACTIVE_ON_ITEM | 49], &[]),
             70.0
+        ));
+    }
+
+    /// Blood Thirst gives 2 and the tables do not know it, so the weapon in
+    /// the pack would read 2 too low.
+    #[test]
+    fn an_own_damage_spell_the_tables_lack_leaves_it_unknown() {
+        let sword = profile(70, 0.0, 1.0);
+        for spell in [2486, 2452, 9999] {
+            assert_eq!(strength(MELEE, &sword, &[spell], &[]), None, "{spell}");
+        }
+        assert_eq!(strength(Kind::Caster, &wand(1.1), &[3252], &[]), None);
+    }
+
+    #[test]
+    fn a_weapons_ordinary_spells_leave_it_known() {
+        // Blood Drinker VI, Heart Seeker VI, Defender VI, Swift Killer I, a
+        // strength cantrip and the Flame Bolt it casts on strike.
+        let spells = [1616, 1592, 1605, 49, 2576, 81];
+        assert!(close(
+            strength(MELEE, &profile(70, 0.0, 1.0), &spells, &[]),
+            70.0
+        ));
+        // Spirit Drinker VI, Hermetic Link VI and the others.
+        let spells = [3258, 1480, 1605, 2576, 81];
+        assert!(close(strength(Kind::Caster, &wand(1.1), &spells, &[]), 1.1));
+        // A spell of the other kind's line is not the weapon's business.
+        assert!(close(
+            strength(MELEE, &profile(70, 0.0, 1.0), &[3253], &[]),
+            70.0
+        ));
+    }
+
+    /// The character's own aura stands in for it, as for level VI and up,
+    /// which the tables give no bonus either.
+    #[test]
+    fn an_own_low_level_blood_or_spirit_drinker_adds_nothing() {
+        let sword = profile(70, 0.0, 1.0);
+        assert!(close(strength(MELEE, &sword, &[35], &[]), 70.0));
+        assert!(close(strength(Kind::Caster, &wand(1.1), &[3253], &[]), 1.1));
+    }
+
+    /// The levels the effect tables lack, and the ones others cast: a weapon
+    /// in hand under one of them must not look better than one in the pack.
+    #[test]
+    fn a_low_level_or_anothers_aura_is_taken_off() {
+        for (spell, added) in [(35, 2.0), (1613, 8.0), (1615, 16.0), (5995, 20.0)] {
+            let held = strength(
+                MELEE,
+                &profile(26, 0.0, 1.0),
+                &[ACTIVE_ON_ITEM | spell],
+                &[running(spell, 154)],
+            );
+            assert!(close(held, 26.0 - added), "{spell}: {held:?}");
+        }
+        for (spell, added) in [(3253, 0.01), (3257, 0.05), (6021, 0.07)] {
+            let held = strength(
+                Kind::Caster,
+                &wand(1.2),
+                &[ACTIVE_ON_ITEM | spell],
+                &[running(spell, 695)],
+            );
+            assert!(close(held, 1.2 - added), "{spell}: {held:?}");
+        }
+    }
+
+    /// Of one family only the strongest counts, in whatever order they run.
+    #[test]
+    fn of_two_unlisted_auras_of_a_family_the_stronger_is_taken_off() {
+        let (low, high) = (ranked(1613, 154, 3), ranked(1615, 154, 5));
+        for both in [[low.clone(), high.clone()], [high, low]] {
+            assert!(close(
+                strength(MELEE, &profile(26, 0.0, 1.0), &[], &both),
+                10.0
+            ));
+        }
+        // Another family's counts beside it: the weapon's own Major Blood
+        // Thirst, which it casts on whoever holds it.
+        assert!(close(
+            strength(
+                MELEE,
+                &profile(30, 0.0, 1.0),
+                &[2586],
+                &[ranked(1615, 154, 5), ranked(2586, 323, 2)],
+            ),
+            14.0
+        ));
+    }
+
+    /// The server adds no aura to a weapon that resists all magic.
+    #[test]
+    fn an_unenchantable_weapon_has_no_aura_to_take_off() {
+        let mut sword = profile(70, 0.0, 1.0);
+        sword.ints.push((36, 9999));
+        assert!(close(
+            strength(MELEE, &sword, &[], &[running(BLOOD_DRINKER_VI, 154)]),
+            70.0
+        ));
+        sword.ints[0].1 = 150;
+        assert!(close(
+            strength(MELEE, &sword, &[], &[running(BLOOD_DRINKER_VI, 154)]),
+            50.0
+        ));
+    }
+
+    /// One whose amount nobody knows cannot be taken off.
+    #[test]
+    fn an_unlisted_aura_of_an_unknown_amount_leaves_it_unknown() {
+        for aura in [running(3688, 473), running(5998, 154)] {
+            assert_eq!(strength(MELEE, &profile(70, 0.0, 1.0), &[], &[aura]), None);
+        }
+    }
+
+    /// A weapon may cast its own low Blood Drinker on whoever holds it; under
+    /// a stronger one it runs, adds nothing, and the server leaves it out.
+    #[test]
+    fn a_surpassed_aura_the_assessment_leaves_out_changes_nothing() {
+        assert!(close(
+            strength(
+                MELEE,
+                &profile(36, 0.0, 1.0),
+                &[1613, ACTIVE_ON_ITEM | 1615],
+                &[running(1615, 154), running(1613, 154)],
+            ),
+            20.0
         ));
     }
 

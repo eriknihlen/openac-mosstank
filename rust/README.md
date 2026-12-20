@@ -97,10 +97,13 @@ hand is chosen as before.
 How hard a weapon hits comes from its appraisal, without the character's
 buffs: the server adds Blood Drinker and the like to the weapon in hand, so
 it would otherwise look better than the ones in the pack. When that cannot be
-told (a weapon not appraised since the plugin was enabled, or a spell
-MossTank has no number for), VTank's pick stays. **Prefer the stronger of
-equal weapons** on the Items page, or `/vt opt set WeaponByDamage false`,
-switches it off (`docs/divergences.md`, COMBAT-10).
+told (a weapon not appraised yet, or a spell MossTank has no number for),
+VTank's pick stays. MossTank appraises a listed weapon again by itself when
+that can help: once after it was tinkered or imbued, once after it came out
+of the hand if it was only ever appraised there, and once when the plugin was
+enabled after the weapon had been appraised. **Prefer the stronger of equal
+weapons** on the Items page, or `/vt opt set WeaponByDamage false`, switches
+it off (`docs/divergences.md`, COMBAT-10).
 
 ## The Monster Rules window
 
