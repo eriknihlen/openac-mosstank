@@ -398,6 +398,49 @@ enum NextStep {
     Attack(ForeseenAttack),
 }
 
+/// What the fight would do to a monster, being worked out
+/// ([`CombatController::search_foresight`]).
+#[allow(missing_debug_implementations)]
+pub struct ForesightSearch {
+    actions: MonsterRuleActions,
+    target: CombatTarget,
+    /// The fight's clock as it began, seconds.
+    now: f64,
+    /// What rests on the monsters, with the debuffs foreseen.
+    landed: DebuffTracker,
+    pass: PassMemory,
+    steps: usize,
+    debuffs: Vec<CombatDebuffSource>,
+}
+
+/// What a step of the search came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ForesightStep {
+    /// Nothing is foreseen before the attack spells known are sorted.
+    SpellsNotSorted,
+    /// There is more to ask.
+    GoesOn,
+    /// The answer.
+    Found(Foresight),
+}
+
+/// The rule as the fight has it with each element it rolls, when those
+/// differ in the debuffs.
+pub(super) fn rolled(actions: &MonsterRuleActions) -> Vec<MonsterRuleActions> {
+    if actions.damage_type != MonsterDamageType::Random
+        || !actions.flags.intersects(MonsterActionFlags::VULNERABILITY)
+    {
+        return Vec::new();
+    }
+    RANDOM_DAMAGE_CYCLE
+        .into_iter()
+        .map(|damage_type| MonsterRuleActions {
+            damage_type,
+            ..actions.clone()
+        })
+        .collect()
+}
+
 impl Decision<'_> {
     /// The next step, and what it has the character take in hand (0: it
     /// leaves the hands alone).
@@ -407,14 +450,22 @@ impl Decision<'_> {
         actions: &MonsterRuleActions,
         target: &CombatTarget,
     ) -> (NextStep, u32) {
+        self.next_debuff(cx, actions, target)
+            .unwrap_or_else(|| self.foresee_attack(cx, actions, target))
+    }
+
+    /// The same while a debuff is due; none when the attack is next.
+    fn next_debuff(
+        &mut self,
+        cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> Option<(NextStep, u32)> {
         let items = self.pass.inventory(cx.automation);
         let due = self.due_debuffs(cx, actions, target, &items, 1);
         let source = due
             .first()
-            .and_then(|step| self.choose_debuff_source(cx, step.identity, target, &items, false));
-        let Some(source) = source else {
-            return self.foresee_attack(cx, actions, target);
-        };
+            .and_then(|step| self.choose_debuff_source(cx, step.identity, target, &items, false))?;
         let hand = if source.uses_item() {
             source.item_object_id
         } else if cx.automation.equipment_available() {
@@ -422,13 +473,13 @@ impl Decision<'_> {
             let request = self.wand_for_debuffs(cx, actions, target, &items, &equipment);
             let Some(wand) = readied(cx, &equipment, &request) else {
                 let debuff = Some(source.identity);
-                return (NextStep::Attack(ForeseenAttack::NoWand { debuff }), 0);
+                return Some((NextStep::Attack(ForeseenAttack::NoWand { debuff }), 0));
             };
             wand
         } else {
             0
         };
-        (NextStep::Debuff(Box::new(source)), hand)
+        Some((NextStep::Debuff(Box::new(source)), hand))
     }
 
     fn foresee_attack(
@@ -624,15 +675,8 @@ impl CombatController {
     }
 
     /// What the fight would do to a monster met with a rule of these
-    /// actions: the fight's own decisions, asked step by step with a memory
-    /// of their own, so nothing is said and the fight goes on as if nobody
-    /// had asked. Each debuff foreseen counts as landed and what it is cast
-    /// with as in hand for the steps after it, as they do in the fight. None
-    /// while the attack spells known are not sorted yet
-    /// ([`Self::warm_spell_catalogs`]).
-    ///
-    /// Walls in the way are not looked at: where everybody stands when the
-    /// shot is made is the fight's to see.
+    /// actions, all of it in one call: [`Self::search_foresight`] to its end.
+    /// None while the attack spells known are not sorted yet.
     #[must_use]
     pub fn foresee(
         &self,
@@ -640,74 +684,116 @@ impl CombatController {
         actions: &MonsterRuleActions,
         target: &CombatTarget,
     ) -> Option<Foresight> {
+        let mut search = self.begin_foresight(actions, target);
+        loop {
+            match self.search_foresight(cx, &mut search) {
+                ForesightStep::SpellsNotSorted => return None,
+                ForesightStep::GoesOn => {}
+                ForesightStep::Found(found) => return Some(found),
+            }
+        }
+    }
+
+    /// Begins to work out what the fight would do to a monster met with a
+    /// rule of these actions. What rests on the monster counts as it is now.
+    #[must_use]
+    pub fn begin_foresight(
+        &self,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> ForesightSearch {
+        ForesightSearch {
+            actions: actions.clone(),
+            target: target.clone(),
+            now: self.now,
+            landed: self.debuffs.clone(),
+            pass: PassMemory::default(),
+            steps: 0,
+            debuffs: Vec::new(),
+        }
+    }
+
+    /// Goes on by one step: the fight's own decisions, asked with a memory
+    /// of their own, so nothing is said and the fight goes on as if nobody
+    /// had asked. Each debuff foreseen counts as landed and what it is cast
+    /// with as in hand for the steps after it, as they do in the fight. A
+    /// step is about what the fight decides in one pass, as a call has a
+    /// budget and the fight takes a pass for each as well.
+    ///
+    /// The search is over when it found the answer, and void when the attack
+    /// spells known are not sorted ([`Self::warm_spell_catalogs`]).
+    ///
+    /// Walls in the way are not looked at: where everybody stands when the
+    /// shot is made is the fight's to see.
+    pub fn search_foresight(
+        &self,
+        cx: &mut Look<'_>,
+        search: &mut ForesightSearch,
+    ) -> ForesightStep {
         if !self.spell_catalogs_are_current(cx.automation) {
-            return None;
+            return ForesightStep::SpellsNotSorted;
         }
-        let mut landed = self.debuffs.clone();
-        let mut pass = PassMemory::default();
-        let mut debuffs: Vec<CombatDebuffSource> = Vec::new();
-        let mut attack = ForeseenAttack::None;
-        for step in 0..MOST_STEPS {
-            let mut decision = Decision {
-                debuffs: &landed,
-                ..self.decision(&mut pass)
-            };
-            if step == 0 {
-                decision.collect_debuff_sources(cx, actions, target);
-            }
-            let (mut next, hand) = decision.next_step(cx, actions, target);
-            if let NextStep::Debuff(again) = &next
-                && debuffs.iter().any(|seen| seen.identity == again.identity)
-            {
-                // It wears off before the rest is cast: listed once.
-                (next, _) = decision.foresee_attack(cx, actions, target);
-            }
-            // The fight decides again with the item in hand.
-            if pass.take_in_hand(cx.automation, hand) {
-                continue;
-            }
-            match next {
-                NextStep::Debuff(source) => {
-                    landed.record_applied(
-                        target.object_id,
-                        source.identity,
-                        &source.spell,
-                        self.now,
-                    );
-                    pass.elements.clear();
-                    debuffs.push(*source);
-                }
-                NextStep::Attack(last) => {
-                    attack = last;
-                    break;
-                }
-            }
+        let ForesightSearch {
+            actions,
+            target,
+            now,
+            landed,
+            pass,
+            steps,
+            debuffs,
+        } = search;
+        let mut decision = Decision {
+            debuffs: landed,
+            now: *now,
+            ..self.decision(pass)
+        };
+        *steps += 1;
+        if *steps == 1 {
+            decision.collect_debuff_sources(cx, actions, target);
+            return ForesightStep::GoesOn;
         }
+        let (mut next, hand) = decision.next_step(cx, actions, target);
+        if let NextStep::Debuff(again) = &next
+            && debuffs.iter().any(|seen| seen.identity == again.identity)
+        {
+            // It wears off before the rest is cast: listed once.
+            (next, _) = decision.foresee_attack(cx, actions, target);
+        }
+        let gives_up = *steps > MOST_STEPS;
+        // The fight decides again with the item in hand.
+        if !gives_up && pass.take_in_hand(cx.automation, hand) {
+            return ForesightStep::GoesOn;
+        }
+        let mut attack = match next {
+            NextStep::Attack(attack) => attack,
+            NextStep::Debuff(_) if gives_up => ForeseenAttack::None,
+            NextStep::Debuff(source) => {
+                landed.record_applied(target.object_id, source.identity, &source.spell, *now);
+                pass.elements.clear();
+                debuffs.push(*source);
+                return ForesightStep::GoesOn;
+            }
+        };
         // A rolled element's vulnerability is cast in between the attacks,
         // and stops the macro as well when there is no wand for it. It alone
         // does not have the monster taken up.
-        if (attack != ForeseenAttack::None || !debuffs.is_empty())
-            && actions.damage_type == MonsterDamageType::Random
-            && actions.flags.intersects(MonsterActionFlags::VULNERABILITY)
-        {
+        if attack != ForeseenAttack::None || !debuffs.is_empty() {
             let mut decision = Decision {
-                debuffs: &landed,
-                ..self.decision(&mut pass)
+                debuffs: landed,
+                now: *now,
+                ..self.decision(pass)
             };
-            let stops = RANDOM_DAMAGE_CYCLE.into_iter().find_map(|damage_type| {
-                let rolled = MonsterRuleActions {
-                    damage_type,
-                    ..actions.clone()
-                };
-                match decision.next_step(cx, &rolled, target).0 {
-                    NextStep::Attack(stop @ ForeseenAttack::NoWand { debuff: Some(_) }) => {
-                        Some(stop)
-                    }
-                    _ => None,
+            let stops = rolled(actions).into_iter().find_map(|rolled| {
+                match decision.next_debuff(cx, &rolled, target)?.0 {
+                    NextStep::Attack(stop) => Some(stop),
+                    NextStep::Debuff(_) => None,
                 }
             });
             attack = stops.unwrap_or(attack);
         }
-        Some(Foresight { debuffs, attack })
+        ForesightStep::Found(Foresight {
+            debuffs: std::mem::take(debuffs),
+            attack,
+        })
     }
 }

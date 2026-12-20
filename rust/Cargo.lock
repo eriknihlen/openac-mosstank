@@ -2165,6 +2165,7 @@ version = "0.8.15"
 dependencies = [
  "ac-plugin-abi",
  "mosstank",
+ "mosstank-combat",
  "mosstank-data",
  "mosstank-formats",
  "mosstank-mag",

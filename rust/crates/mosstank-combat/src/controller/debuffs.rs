@@ -2,6 +2,8 @@
 //! (a learned spell, a wand, a proc or a grenade), with the flight checked
 //! and the wield gate run; the item debuff watched to its end.
 
+use std::collections::HashSet;
+
 use ac_plugin_abi::combat::{AttackHeight, CombatMode, CombatSnapshot, CombatStatus, CombatTarget};
 use ac_plugin_abi::items::{EquipmentItem, EquipmentStatus, InventoryItem};
 use ac_plugin_abi::magic::{CastGate, SpellInfo};
@@ -16,7 +18,7 @@ use mosstank_dotnet::text::ordinal;
 use mosstank_settings::model::CombatSettings;
 use mosstank_settings::monster::{MonsterActionFlags, MonsterRuleActions};
 
-use super::decision::{Decision, Look};
+use super::decision::{Decision, Look, rolled};
 use super::equip::resolve_inventory_offhand_object_id;
 use super::magic::can_cast_hunt_spell;
 use super::swing::projectile_status;
@@ -544,9 +546,10 @@ impl Decision<'_> {
         debuff::build_chain(actions, element, extra)
     }
 
-    /// Looks for the sources of every step of the chain at once. The fight
-    /// stops at its first due step and asks for that one alone; who asks
-    /// for them all would read every item's spells once a step.
+    /// Looks for the sources of every step of the chain at once, and of the
+    /// vulnerabilities to the elements the rule rolls. The fight stops at its
+    /// first due step and asks for that one alone; who asks for them all
+    /// would read every item's spells once a step.
     pub(super) fn collect_debuff_sources(
         &mut self,
         cx: &mut Look<'_>,
@@ -554,8 +557,11 @@ impl Decision<'_> {
         target: &CombatTarget,
     ) {
         let inventory = self.pass.inventory(cx.automation);
-        let chain = self.debuff_chain(cx, actions, target);
-        let identities = chain.iter().map(|step| step.identity).collect();
+        let mut identities: HashSet<DebuffIdentity> = HashSet::new();
+        for actions in std::iter::once(actions.clone()).chain(rolled(actions)) {
+            let chain = self.debuff_chain(cx, &actions, target);
+            identities.extend(chain.iter().map(|step| step.identity));
+        }
         let each = self.plan_sources(cx, target, &inventory, |input| {
             item_debuff::sources_of_each(&identities, input)
         });

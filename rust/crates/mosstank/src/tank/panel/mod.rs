@@ -17,6 +17,7 @@ mod mag;
 mod mag_filters;
 mod meta_tab;
 mod monster_plan;
+pub(crate) use monster_plan::PlanSearch;
 pub(crate) mod monster_rules;
 pub(crate) mod monsters;
 mod profiles_tab;
@@ -259,6 +260,9 @@ impl TankCx<'_> {
 
     /// One handler; false for a name no page answers.
     pub(crate) fn ui_act(&mut self, name: &str, arg: &Arg) -> bool {
+        if !monster_rules::is_for_the_box(name) {
+            self.core.panel.monster_rules.plan.outdate();
+        }
         let before = self.persisted_option_values();
         let handled = self.ui_act_on_page(name, arg);
         self.keep_persisted_options_in_step(&before);

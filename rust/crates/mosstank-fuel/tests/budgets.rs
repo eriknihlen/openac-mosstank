@@ -301,14 +301,21 @@ fn buff_description(family: &str, tier: i32) -> String {
 }
 
 /// The spell table: the 6266 spells of the generated id table, with
-/// families, ranks, schools and texts the size of the client's.
+/// families, ranks, schools and texts the size of the client's. The debuffs
+/// are as the client has them, so that the fight knows them for debuffs.
 fn spell_table() -> Vec<SpellInfo> {
+    // Apart from the debuffs' families.
+    const FIRST_FAMILY: u32 = 10_000;
+    let debuffs: HashMap<u32, SpellInfo> = mosstank_combat::testing::debuff_spells()
+        .into_iter()
+        .map(|spell| (spell.spell_id, spell))
+        .collect();
     let mut families: HashMap<String, u32> = HashMap::new();
     mosstank_data::spell_id::ALL
         .iter()
         .map(|entry| {
             let name = entry.name.unwrap_or(entry.ident).to_owned();
-            let next = u32::try_from(families.len()).unwrap_or(0) + 1;
+            let next = u32::try_from(families.len()).unwrap_or(0) + FIRST_FAMILY;
             let family = *families.entry(family_key(&name)).or_insert(next);
             let tier = tier_of(&name);
             let war = WAR_WORDS.iter().any(|word| name.contains(word));
@@ -322,6 +329,13 @@ fn spell_table() -> Vec<SpellInfo> {
                 31
             };
             let self_buff = name.contains(" Self") && !war;
+            if let Some(debuff) = debuffs.get(&entry.id) {
+                return SpellInfo {
+                    description: buff_description(&family_key(&name), tier),
+                    formula_component_ids: vec![0x2B, 0x31, 0x40, 0x4F, 0x56],
+                    ..debuff.clone()
+                };
+            }
             SpellInfo {
                 spell_id: entry.id,
                 description: buff_description(&family_key(&name), tier),
@@ -1915,21 +1929,18 @@ fn the_monster_rules_window_fits_a_long_list() {
     }
 }
 
-/// The Items page with every weapon of the heavy character's pack on it (some
-/// hundred and fifty), none of them with cold or acid and launchers of every
-/// type among them, so every kind of ammunition is looked for, also among
-/// what could be made: opened, shown, a weapon appraised, arrows shot, a
-/// Hands cell clicked. Shown and left alone, its columns are not worked out
-/// again, and the fight is asked again two seconds after each answer.
-#[test]
-#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
-fn the_items_page_fits_a_long_list() {
+/// Makes `most` weapons of the pack known to the client, launchers of every
+/// type among them and none with cold or acid, and lists them on the Items
+/// page.
+fn list_weapons<'c>(
+    plugin: &mut Plugin,
+    session: &mut Session,
+    carried: &'c [Created],
+    most: usize,
+) -> Vec<&'c Created> {
     use ac_plugin_abi::items::EquipmentItem;
     use ac_plugin_abi::ui::ActionValue;
     use ac_plugin_abi::world::ObjectClass;
-    let (mut plugin, mut session, _) = monster_rules_town();
-    let mut cases = Cases::default();
-    let carried = heavy::inventory();
     let mut weapons: Vec<&Created> = Vec::new();
     for (index, created) in carried.iter().enumerate() {
         let Some(item) = &created.item else { continue };
@@ -1970,12 +1981,97 @@ fn the_items_page_fits_a_long_list() {
             ..EquipmentItem::default()
         });
         weapons.push(created);
+        if weapons.len() == most {
+            break;
+        }
     }
     for created in &weapons {
         session.world.select_object(created.object.object_id);
-        let add = ui_action(&session, "AddSelectedItem", ActionValue::None);
-        send(&mut plugin, &mut session, &add);
+        let add = ui_action(session, "AddSelectedItem", ActionValue::None);
+        send(plugin, session, &add);
     }
+    weapons
+}
+
+/// What the bot will do to the monster selected, by rules that ask for every
+/// debuff, with few and with many weapons listed: as dear as it gets with a
+/// rolled element, whose vulnerabilities are all looked at.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn what_the_bot_will_do_fits_with_any_number_of_weapons() {
+    use ac_plugin_abi::ui::ActionValue;
+    let mut all = Vec::new();
+    for listed in [10, 30, usize::MAX] {
+        let (mut plugin, mut session, _) = monster_rules_town();
+        let mut cases = Cases::default();
+        let carried = heavy::inventory();
+        let weapons = list_weapons(&mut plugin, &mut session, &carried, listed).len();
+        let press = |plugin: &mut Plugin, session: &mut Session, handler: &str, value| {
+            let action = ui_action(session, handler, value);
+            send(plugin, session, &action);
+        };
+        press(
+            &mut plugin,
+            &mut session,
+            "OpenMonsterRules",
+            ActionValue::None,
+        );
+        let target = session.world.automation().hostile_targets[40].object_id;
+        session.world.select_object(target);
+        for switch in [
+            "Imperil",
+            "Vulnerability",
+            "Yield",
+            "Fester",
+            "Broadside",
+            "GravityWell",
+            "Weakening",
+            "Festering",
+            "Corruption",
+            "Destructive",
+            "Corrosion",
+        ] {
+            let handler = format!("ToggleMonsterRule{switch}");
+            press(&mut plugin, &mut session, &handler, ActionValue::None);
+        }
+        for damage in ["Automatic", "Fire", "Random"] {
+            press(
+                &mut plugin,
+                &mut session,
+                "SetMonsterRuleDamage",
+                ActionValue::Text(damage.to_owned()),
+            );
+            for _ in 0..240 {
+                let fuel = tick(&mut plugin, &mut session);
+                cases.add(&format!("a plan: {weapons} weapons, {damage}"), fuel);
+            }
+            let rows: Vec<String> = (1..=5)
+                .map(|row| monster_rules_value(&session, &format!("MonsterPlanText{row}")))
+                .collect();
+            println!("{weapons} weapons, {damage}: {}", rows.join(" / "));
+            assert!(rows[1].contains("peril"), "a plan with debuffs: {rows:?}");
+        }
+        all.extend(cases.all());
+    }
+    let report = report(&all);
+    println!("{report}");
+    assert_within_margin(&all, &report);
+}
+
+/// The Items page with every weapon of the heavy character's pack on it (some
+/// hundred and fifty), none of them with cold or acid and launchers of every
+/// type among them, so every kind of ammunition is looked for, also among
+/// what could be made: opened, shown, a weapon appraised, arrows shot, a
+/// Hands cell clicked. Shown and left alone, its columns are not worked out
+/// again, and the fight is asked again two seconds after each answer.
+#[test]
+#[ignore = "needs the release module: scripts/check.sh runs it after the WebAssembly build"]
+fn the_items_page_fits_a_long_list() {
+    use ac_plugin_abi::ui::ActionValue;
+    let (mut plugin, mut session, _) = monster_rules_town();
+    let mut cases = Cases::default();
+    let carried = heavy::inventory();
+    let weapons = list_weapons(&mut plugin, &mut session, &carried, usize::MAX);
     for (case, handler) in [
         ("items page: open the window", "ShowMainWindow"),
         ("items page: shown", "ShowItems"),

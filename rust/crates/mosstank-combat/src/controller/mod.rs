@@ -52,8 +52,8 @@ use crate::{MacroLog, MacroLogChannel, post};
 pub use coverage::{CoverageSearch, ElementCoverage};
 use decision::PassMemory;
 pub use decision::{
-    EquipmentPlan, ForeseenAmmunition, ForeseenAttack, ForeseenSpell, Foresight, Look, Meeting,
-    Reach, WeaponChoice,
+    EquipmentPlan, ForeseenAmmunition, ForeseenAttack, ForeseenSpell, Foresight, ForesightSearch,
+    ForesightStep, Look, Meeting, Reach, WeaponChoice,
 };
 pub use equip::{AmmunitionPlan, is_profiled};
 

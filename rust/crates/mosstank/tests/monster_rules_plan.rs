@@ -502,6 +502,45 @@ fn it_is_worked_out_only_while_shown_and_twice_a_second() {
     assert!((3..=5).contains(&asked), "{asked} in two seconds");
 }
 
+/// The answer is worked out over some ticks: what changes meanwhile never
+/// makes one that is half of the old settings and half of the new, and the
+/// new one is there half a second later.
+#[test]
+fn a_change_in_the_middle_never_mixes_two_answers() {
+    let start = || {
+        let (mut world, mut plugin) = caster();
+        for switch in ["Imperil", "Yield", "Vulnerability"] {
+            world.act(&mut plugin, &format!("ToggleMonsterRule{switch}"));
+        }
+        select(&mut world, &mut plugin, DRUDGE);
+        (world, plugin)
+    };
+    let (mut world, mut plugin) = start();
+    let with_wand = rows(&mut world, &mut plugin);
+    assert!(with_wand[1].contains("peril"), "{with_wand:?}");
+    world.act(&mut plugin, "RemoveSelectedItem");
+    look(&mut world, &mut plugin);
+    let without = rows(&mut world, &mut plugin);
+    assert!(without[1].contains("needs a wand"), "{without:?}");
+    for tick in 0..40 {
+        let (mut world, mut plugin) = start();
+        let p = &mut plugin;
+        world.ticks(p, tick);
+        world.act(p, "RemoveSelectedItem");
+        let mut waited = 0;
+        loop {
+            let shown = rows(&mut world, p);
+            if shown == without {
+                break;
+            }
+            assert_eq!(shown, with_wand, "{tick} ticks on");
+            waited += 1;
+            assert!(waited < 45, "{tick} ticks on");
+            world.tick(p);
+        }
+    }
+}
+
 /// The same fight with the window closed and with it open on the monster:
 /// the same casts and swings, the same chat, the same warnings.
 #[test]

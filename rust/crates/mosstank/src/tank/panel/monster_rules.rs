@@ -314,6 +314,7 @@ impl MonsterRulesState {
     /// Another game database: what was looked up in the old one is void.
     pub(crate) fn database_changed(&mut self, database: VtankGameInfoDatabase) {
         self.facts.replace(database);
+        self.plan.outdate();
         self.heard = None;
         self.name_order = None;
         self.searched = None;
@@ -689,6 +690,15 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "MonsterRuleOffhand" => t(cx.chosen_equipment(true)),
         _ => None,
     }
+}
+
+/// Whether a handler is about what stands in the box alone, which no rule
+/// and no setting depends on.
+pub(super) fn is_for_the_box(name: &str) -> bool {
+    matches!(
+        name,
+        "SetMonsterRulesDraft" | "PreviousMonsterSuggestion" | "NextMonsterSuggestion"
+    )
 }
 
 pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {

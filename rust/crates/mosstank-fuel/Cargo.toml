@@ -23,6 +23,7 @@ wasmtime = { version = "=48.0.5", default-features = false, features = ["runtime
 # The plugin's own test client (crates/mosstank/tests/common), which the
 # measurement drives the built module against.
 mosstank.workspace = true
+mosstank-combat.workspace = true
 mosstank-stores.workspace = true
 mosstank-formats.workspace = true
 mosstank-data.workspace = true

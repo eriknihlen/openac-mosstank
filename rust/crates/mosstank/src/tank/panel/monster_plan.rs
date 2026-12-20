@@ -9,8 +9,8 @@ use ac_plugin_abi::items::EquipmentItem;
 use ac_plugin_abi::ui::UiValue;
 use ac_plugin_abi::world::{SelectionChange, selection_source};
 use mosstank_combat::controller::{
-    ForeseenAmmunition, ForeseenAttack, ForeseenSpell, Foresight, Look, Meeting, Reach,
-    WeaponChoice,
+    ForeseenAmmunition, ForeseenAttack, ForeseenSpell, Foresight, ForesightSearch, ForesightStep,
+    Look, Meeting, Reach, WeaponChoice,
 };
 use mosstank_combat::debuff::{self, DebuffIdentity};
 use mosstank_combat::item_debuff::CombatDebuffSource;
@@ -54,6 +54,17 @@ pub(crate) struct PlanState {
     followed: u32,
     /// What something other than the player selected last, 0 for nothing.
     not_the_players: u32,
+    /// Counts what makes an answer being worked out void.
+    changes: u64,
+}
+
+/// An answer being worked out, and what it is about.
+#[allow(missing_debug_implementations)]
+pub(crate) struct PlanSearch {
+    met: Meeting,
+    search: ForesightSearch,
+    /// [`PlanState::changes`] as it began.
+    changes: u64,
 }
 
 impl PlanState {
@@ -62,6 +73,13 @@ impl PlanState {
     pub(super) fn forget(&mut self) {
         self.rows.clear();
         self.followed = 0;
+        self.outdate();
+    }
+
+    /// The rules or the settings are others, or may be: an answer that is
+    /// half worked out would be half of the old ones, and is begun again.
+    pub(crate) fn outdate(&mut self) {
+        self.changes += 1;
     }
 
     /// The client says who selected what. The fight selects the monsters it
@@ -97,11 +115,19 @@ pub(super) fn value(cx: &TankCx<'_>, name: &str) -> Option<UiValue> {
 
 impl TankCx<'_> {
     /// Asks the fight about the monster selected in the world, while the
-    /// window is shown and twice a second at most. A monster the player
-    /// newly selected has its rule chosen, once.
+    /// window is shown and twice a second at most, a step of the answer a
+    /// tick. A monster the player newly selected has its rule chosen, once.
     pub(crate) fn ask_what_the_bot_will_do(&mut self, elapsed_seconds: f64) {
         let plan = &mut self.core.panel.monster_rules.plan;
         plan.due -= elapsed_seconds.max(0.0);
+        if let Some(search) = self.core.memo.plan.take() {
+            let selected = self.client.rules().selected_object().unwrap_or(0);
+            if search.changes == plan.changes && search.met.target.object_id == selected {
+                self.go_on_with_plan(search);
+                return;
+            }
+            plan.due = 0.0;
+        }
         if plan.due > 0.0 {
             return;
         }
@@ -129,26 +155,63 @@ impl TankCx<'_> {
                 self.core.panel.monster_rules.choose(at);
             }
         }
-        let mut rows = vec![("Monster", monster_in_words(&met))];
         let priority = met.rule.priority();
-        if met.reach == Reach::LeftAlone {
-            let text = "None: the hunt under way leaves it alone".to_owned();
-            rows.push(("Attack", text));
+        let why_not = if met.reach == Reach::LeftAlone {
+            "None: the hunt under way leaves it alone".to_owned()
         } else if priority < 0 {
-            let text = format!("None: priority {priority} leaves these monsters alone");
-            rows.push(("Attack", text));
+            format!("None: priority {priority} leaves these monsters alone")
         } else {
-            let Some(foresight) = self.foresee(&met) else {
-                // The spells are still being sorted.
-                return;
-            };
-            let debuffs = self.debuffs_in_words(&foresight, met.rule.actions());
-            rows.push(("Debuffs", debuffs));
-            rows.push((
-                "Attack",
-                self.attack_in_words(&foresight.attack, &met.target),
-            ));
+            let core = &mut *self.core;
+            core.memo.plan = Some(PlanSearch {
+                search: (core.combat).begin_foresight(met.rule.actions(), &met.target),
+                changes: core.panel.monster_rules.plan.changes,
+                met,
+            });
+            return;
+        };
+        self.show_plan(vec![
+            ("Monster", monster_in_words(&met)),
+            ("Attack", why_not),
+        ]);
+    }
+
+    /// A step of the answer being worked out, shown once it is whole.
+    fn go_on_with_plan(&mut self, mut plan: PlanSearch) {
+        if !self.client.mag().ui_view_visible(WINDOW) {
+            return;
         }
+        let core = &mut *self.core;
+        let step = core.combat.search_foresight(
+            &mut Look {
+                automation: self.client.rules(),
+                settings: &core.settings.combat,
+                crafting: Some(&CraftingHook {
+                    crafting: &mut core.crafting,
+                    inventory: &core.settings.inventory,
+                    vitals: &core.settings.vitals,
+                }),
+            },
+            &mut plan.search,
+        );
+        let foresight = match step {
+            ForesightStep::SpellsNotSorted => return,
+            ForesightStep::GoesOn => {
+                core.memo.plan = Some(plan);
+                return;
+            }
+            ForesightStep::Found(foresight) => foresight,
+        };
+        let met = &plan.met;
+        let debuffs = self.debuffs_in_words(&foresight, met.rule.actions());
+        let attack = self.attack_in_words(&foresight.attack, &met.target);
+        self.show_plan(vec![
+            ("Monster", monster_in_words(met)),
+            ("Debuffs", debuffs),
+            ("Attack", attack),
+        ]);
+    }
+
+    fn show_plan(&mut self, rows: Vec<Row>) {
         self.core.panel.monster_rules.plan.rows = rows
             .into_iter()
             .flat_map(|(caption, text)| {
@@ -170,24 +233,6 @@ impl TankCx<'_> {
             .into_iter()
             .find(|target| target.object_id == selected)
             .filter(|target| !target.is_dead && !casing::is_white_space_only(&target.name))
-    }
-
-    /// The fight's own answer.
-    fn foresee(&mut self, met: &Meeting) -> Option<Foresight> {
-        let core = &mut *self.core;
-        core.combat.foresee(
-            &mut Look {
-                automation: self.client.rules(),
-                settings: &core.settings.combat,
-                crafting: Some(&CraftingHook {
-                    crafting: &mut core.crafting,
-                    inventory: &core.settings.inventory,
-                    vitals: &core.settings.vitals,
-                }),
-            },
-            met.rule.actions(),
-            &met.target,
-        )
     }
 
     fn debuffs_in_words(&mut self, foresight: &Foresight, actions: &MonsterRuleActions) -> String {

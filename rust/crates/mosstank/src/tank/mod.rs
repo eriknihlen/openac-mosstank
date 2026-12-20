@@ -399,6 +399,8 @@ pub(crate) struct Memos {
     /// The Items page's answer on the elements nothing covers, while it is
     /// worked out.
     pub(crate) coverage: mosstank_combat::controller::CoverageSearch,
+    /// What the bot will do to the monster selected, while it is worked out.
+    pub(crate) plan: Option<panel::PlanSearch>,
 }
 
 /// The macro shell.

@@ -273,6 +273,7 @@ impl Core {
         if !options::is_known(name) {
             return Ok(false);
         }
+        self.panel.monster_rules.plan.outdate();
         let canonical = options::canonical(name).unwrap_or(name).to_owned();
         let key = casing::to_lower_invariant(&canonical);
         let truthy = value.is_truthy();
