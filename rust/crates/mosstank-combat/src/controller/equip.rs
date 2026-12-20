@@ -13,6 +13,7 @@ use mosstank_automation::surface::is_assessed;
 use mosstank_data::attack_spells::resolve_magic_damage_mode;
 use mosstank_data::damage::{MonsterDamageType, UNLISTED_ELEMENT_ORDER};
 use mosstank_data::weapon::{element as weapon_element, ladder, launcher_type};
+use mosstank_formats::gameinfo::VtankAmmunitionOption;
 use mosstank_settings::ammunition::{self, VtankPrismaticAmmoPolicy};
 use mosstank_settings::items::item_use_specifiers;
 use mosstank_settings::model::{CombatSettings, VitalSettings};
@@ -57,6 +58,8 @@ pub struct AmmunitionPlan {
     pub notice: String,
     /// The crafting plan.
     pub craft: Option<u32>,
+    /// The element it strikes with, or the one there is none of.
+    pub element: MonsterDamageType,
 }
 
 impl AmmunitionPlan {
@@ -67,6 +70,7 @@ impl AmmunitionPlan {
             name: String::new(),
             notice: String::new(),
             craft: None,
+            element: MonsterDamageType::None,
         }
     }
 }
@@ -214,7 +218,7 @@ fn weapon_element_of(weapon: u32, owned: &[EquipmentItem]) -> MonsterDamageType 
         .map_or(MonsterDamageType::None, own_element)
 }
 
-fn own_element(weapon: &EquipmentItem) -> MonsterDamageType {
+pub(super) fn own_element(weapon: &EquipmentItem) -> MonsterDamageType {
     weapon_element::resolve(
         weapon.imbued_effect,
         weapon.resistance_cleaving,
@@ -222,13 +226,23 @@ fn own_element(weapon: &EquipmentItem) -> MonsterDamageType {
     )
 }
 
-/// The element a weapon that swings or shoots strikes with: its own, or the
-/// wanted one for a launcher that shoots what it is fed.
-pub(super) fn strikes_with(weapon: &EquipmentItem, wanted: MonsterDamageType) -> MonsterDamageType {
-    match own_element(weapon) {
-        MonsterDamageType::None => wanted,
-        own => own,
-    }
+/// The stance to fight in with the weapon planned (none for one the
+/// character does not own), and the weapon to ask the gate for.
+pub(super) fn stance_for(weapon: u32, equipment: &[EquipmentItem]) -> (CombatMode, u32) {
+    equipment
+        .iter()
+        .find(|item| weapon != 0 && item.object_id == weapon)
+        .map_or((CombatMode::Magic, 0), |item| {
+            (CombatModeGate::mode_for(item), weapon)
+        })
+}
+
+/// The ammunition in the quiver, while it holds some.
+pub(super) fn quiver(equipment: &[EquipmentItem]) -> Option<&EquipmentItem> {
+    equipment
+        .iter()
+        .find(|item| item.equipped_location == 0x0080_0000)
+        .filter(|stack| stack.stack_size > 0)
 }
 
 /// The gate's ammunition question, answered by the fight.
@@ -279,115 +293,22 @@ impl CombatController {
     fn resolve_ammunition_plan(
         &mut self,
         cx: &mut Ctx<'_>,
-        equipment_items: &[EquipmentItem],
-        desired_weapon: u32,
+        equipment: &[EquipmentItem],
+        weapon: u32,
         configured_damage: MonsterDamageType,
     ) -> AmmunitionPlan {
-        let launcher = equipment_items
-            .iter()
-            .find(|item| item.object_id == desired_weapon)
-            .cloned()
-            .unwrap_or_default();
-        let launcher_kind = launcher_type(&launcher);
-        if launcher_kind == 0 {
-            return AmmunitionPlan::satisfied();
+        let target = self.find_target(self.target_id);
+        let actions = self.target_actions();
+        let mut plan = self.decide(cx, |decision, cx| {
+            decision.plan_ammunition(cx, equipment, weapon, configured_damage, &actions, &target)
+        });
+        if plan.kind == AmmunitionPlanKind::Craft {
+            plan.craft = cx
+                .crafting
+                .as_deref_mut()
+                .and_then(|hook| hook.resolve(&mut *cx.automation, cx.settings, &plan.name, 1));
         }
-        if !self.game_info.is_loaded {
-            return AmmunitionPlan {
-                kind: AmmunitionPlanKind::Unavailable,
-                notice: "Ammunition database is unavailable".to_owned(),
-                ..AmmunitionPlan::satisfied()
-            };
-        }
-
-        let mut damage = configured_damage;
-        let mut prismatic = VtankPrismaticAmmoPolicy::NoPrismatic;
-        if damage == MonsterDamageType::Auto {
-            let target = self.find_target(self.target_id);
-            let actions = self.target_actions();
-            damage = self.resolve_attack_element(cx, &actions, &target);
-            prismatic = VtankPrismaticAmmoPolicy::Any;
-        } else if damage == MonsterDamageType::Prismatic {
-            prismatic = VtankPrismaticAmmoPolicy::ForcePrismatic;
-        }
-        let inventory = self.pass.inventory(cx.automation);
-        let mut counts: HashMap<String, i32> = HashMap::new();
-        for item in inventory.iter() {
-            *counts.entry(item.name.clone()).or_default() += item.stack_size;
-        }
-        let craftable: RefCell<HashMap<String, Option<u32>>> = RefCell::new(HashMap::new());
-        let skills = cx.automation.skills();
-        let settings = cx.settings;
-        let crafting = RefCell::new((cx.crafting.as_deref_mut(), &mut *cx.automation));
-        let is_available = |name: &str| -> bool {
-            if counts.get(name).copied().unwrap_or(0) >= 1 {
-                return true;
-            }
-            let mut cache = craftable.borrow_mut();
-            if let Some(cached) = cache.get(name) {
-                return cached.is_some();
-            }
-            let resolved = {
-                let mut pair = crafting.borrow_mut();
-                let (hook, automation) = &mut *pair;
-                hook.as_deref_mut()
-                    .and_then(|hook| hook.resolve(&mut **automation, settings, name, 1))
-            };
-            cache.insert(name.to_owned(), resolved);
-            resolved.is_some()
-        };
-        let options = self.game_info.ammunition_options.clone();
-        let selected = ammunition::select(
-            &options,
-            launcher_kind,
-            damage,
-            prismatic,
-            cx.settings.use_special_ammo,
-            &skills,
-            &is_available,
-        );
-        let Some(option) = selected else {
-            return AmmunitionPlan {
-                kind: AmmunitionPlanKind::Unavailable,
-                notice: format!("No {damage:?} ammunition is available"),
-                ..AmmunitionPlan::satisfied()
-            };
-        };
-
-        // The stack in the quiver satisfies the row while it holds some.
-        if let Some(current) = equipment_items
-            .iter()
-            .find(|item| item.equipped_location == 0x0080_0000)
-            && current.stack_size > 0
-            && current.name == option.name
-        {
-            return AmmunitionPlan::satisfied();
-        }
-
-        let mut desired: Option<&EquipmentItem> = None;
-        for item in equipment_items {
-            if item.name == option.name
-                && item.stack_size > desired.map_or(0, |current| current.stack_size)
-            {
-                desired = Some(item);
-            }
-        }
-        match desired {
-            Some(stack) if stack.object_id != 0 => AmmunitionPlan {
-                kind: AmmunitionPlanKind::Wield,
-                object_id: stack.object_id,
-                name: option.name.clone(),
-                notice: String::new(),
-                craft: None,
-            },
-            _ => AmmunitionPlan {
-                kind: AmmunitionPlanKind::Craft,
-                object_id: 0,
-                name: option.name.clone(),
-                notice: String::new(),
-                craft: craftable.borrow().get(&option.name).copied().flatten(),
-            },
-        }
+        plan
     }
 
     /// The gate's `AmmunitionStale`: whether the weapon about to be readied
@@ -568,18 +489,12 @@ impl CombatController {
 
     pub(super) fn try_prepare_attack(&mut self, cx: &mut Ctx<'_>) -> bool {
         self.attack_has_no_usable_weapon = false;
-        let mut wanted = CombatMode::Magic;
-        let mut planned_weapon = 0;
-        if self.planned_weapon != 0 && cx.automation.equipment_available() {
-            let equipment = self.pass.equipment(cx.automation);
-            if let Some(item) = equipment
-                .iter()
-                .find(|item| item.object_id == self.planned_weapon)
-            {
-                wanted = CombatModeGate::mode_for(item);
-                planned_weapon = self.planned_weapon;
-            }
-        }
+        let (wanted, planned_weapon) =
+            if self.planned_weapon != 0 && cx.automation.equipment_available() {
+                stance_for(self.planned_weapon, &self.pass.equipment(cx.automation))
+            } else {
+                (CombatMode::Magic, 0)
+            };
 
         // Nothing listed can fight this monster: said once, and the monster
         // is left to the rules below the attack.
@@ -860,8 +775,20 @@ impl Decision<'_> {
         launcher_kind: i32,
         element: MonsterDamageType,
     ) -> bool {
+        self.choose_ammunition(cx, launcher_kind, element, VtankPrismaticAmmoPolicy::Any)
+            .is_some()
+    }
+
+    /// The best ammunition of an element the character has or can make for
+    /// this kind of launcher.
+    fn choose_ammunition(
+        &mut self,
+        cx: &mut Look<'_>,
+        launcher_kind: i32,
+        element: MonsterDamageType,
+        prismatic: VtankPrismaticAmmoPolicy,
+    ) -> Option<&VtankAmmunitionOption> {
         let skills = cx.automation.skills();
-        let options = self.game_info.ammunition_options.clone();
         if self.pass.ammunition_counts.is_none() {
             let mut counts: HashMap<String, i32> = HashMap::new();
             for item in self.pass.inventory(cx.automation).iter() {
@@ -869,8 +796,8 @@ impl Decision<'_> {
             }
             self.pass.ammunition_counts = Some(counts);
         }
-        let counts = self.pass.ammunition_counts.clone().unwrap_or_default();
         let answers = RefCell::new(std::mem::take(&mut self.pass.ammunition_answers));
+        let counts = self.pass.ammunition_counts.as_ref();
         let settings = cx.settings;
         let crafting = cx.crafting;
         let automation = RefCell::new(&mut *cx.automation);
@@ -879,7 +806,8 @@ impl Decision<'_> {
             if let Some(&cached) = answers.borrow().get(name) {
                 return cached;
             }
-            let answer = counts.get(name).copied().unwrap_or(0) >= 1
+            let held = counts.and_then(|counts| counts.get(name)).copied();
+            let answer = held.unwrap_or(0) >= 1
                 || crafting.is_some_and(|crafting| {
                     asked_crafting.set(true);
                     crafting.can_make(&mut **automation.borrow_mut(), settings, name, 1)
@@ -887,21 +815,98 @@ impl Decision<'_> {
             answers.borrow_mut().insert(name.to_owned(), answer);
             answer
         };
+        let game_info = self.game_info;
         let found = ammunition::select(
-            &options,
+            &game_info.ammunition_options,
             launcher_kind,
             element,
-            VtankPrismaticAmmoPolicy::Any,
+            prismatic,
             cx.settings.use_special_ammo,
             &skills,
             &is_available,
-        )
-        .is_some();
+        );
         self.pass.ammunition_answers = answers.into_inner();
         if asked_crafting.get() {
             self.pass.asked_crafting();
         }
         found
+    }
+
+    /// What to feed the weapon for the element the rule asks for; nothing
+    /// for one that is no launcher.
+    pub(super) fn plan_ammunition(
+        &mut self,
+        cx: &mut Look<'_>,
+        equipment: &[EquipmentItem],
+        weapon: u32,
+        configured_damage: MonsterDamageType,
+        actions: &MonsterRuleActions,
+        target: &CombatTarget,
+    ) -> AmmunitionPlan {
+        let launcher_kind = equipment
+            .iter()
+            .find(|item| item.object_id == weapon)
+            .map_or(0, launcher_type);
+        if launcher_kind == 0 {
+            return AmmunitionPlan::satisfied();
+        }
+        if !self.game_info.is_loaded {
+            return AmmunitionPlan {
+                kind: AmmunitionPlanKind::Unavailable,
+                notice: "Ammunition database is unavailable".to_owned(),
+                ..AmmunitionPlan::satisfied()
+            };
+        }
+
+        let (damage, prismatic) = match configured_damage {
+            MonsterDamageType::Auto => (
+                self.resolve_attack_element(cx, actions, target),
+                VtankPrismaticAmmoPolicy::Any,
+            ),
+            MonsterDamageType::Prismatic => (
+                MonsterDamageType::Prismatic,
+                VtankPrismaticAmmoPolicy::ForcePrismatic,
+            ),
+            configured => (configured, VtankPrismaticAmmoPolicy::NoPrismatic),
+        };
+        let Some(option) = self.choose_ammunition(cx, launcher_kind, damage, prismatic) else {
+            return AmmunitionPlan {
+                kind: AmmunitionPlanKind::Unavailable,
+                notice: format!("No {damage:?} ammunition is available"),
+                element: damage,
+                ..AmmunitionPlan::satisfied()
+            };
+        };
+        let chosen = AmmunitionPlan {
+            name: option.name.clone(),
+            element: ammunition::element_of(option),
+            ..AmmunitionPlan::satisfied()
+        };
+
+        // The stack in the quiver satisfies the row while it holds some.
+        if quiver(equipment).is_some_and(|stack| stack.name == chosen.name) {
+            return chosen;
+        }
+
+        let mut desired: Option<&EquipmentItem> = None;
+        for item in equipment {
+            if item.name == chosen.name
+                && item.stack_size > desired.map_or(0, |current| current.stack_size)
+            {
+                desired = Some(item);
+            }
+        }
+        match desired {
+            Some(stack) if stack.object_id != 0 => AmmunitionPlan {
+                kind: AmmunitionPlanKind::Wield,
+                object_id: stack.object_id,
+                ..chosen
+            },
+            _ => AmmunitionPlan {
+                kind: AmmunitionPlanKind::Craft,
+                ..chosen
+            },
+        }
     }
 
     /// The weapon a rule names, honoured only while it is a profiled item;

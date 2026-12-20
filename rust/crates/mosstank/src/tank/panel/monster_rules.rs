@@ -13,6 +13,7 @@ use ac_plugin_abi::ui::UiValue;
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_dotnet::collections::fold_ignore_case;
 use mosstank_dotnet::text::{casing, ordinal};
+use mosstank_formats::gameinfo::VtankGameInfoDatabase;
 use mosstank_settings::monster::problems::{ProblemSearch, RuleProblem};
 use mosstank_settings::monster::suggest::{self, Answer, NameOrder, Suggestion};
 use mosstank_settings::monster::{
@@ -188,6 +189,12 @@ pub(crate) struct MonsterRulesState {
     equipment: Option<Equipment>,
     /// What the bot will do to the monster selected in the world.
     pub(crate) plan: PlanState,
+    /// What the window knows of the monsters. It sees them farther off than
+    /// the fight does, and what it learns of them must not reach the fight:
+    /// a rule on a species matches only once the fight has met one.
+    facts: MonsterFactTable,
+    /// How many of the fight's words the window has (their revision).
+    heard: Option<u64>,
 }
 
 impl Default for MonsterRulesState {
@@ -207,6 +214,8 @@ impl Default for MonsterRulesState {
             patterns: Rc::default(),
             equipment: None,
             plan: PlanState::default(),
+            facts: MonsterFactTable::default(),
+            heard: None,
         }
     }
 }
@@ -269,7 +278,9 @@ impl MonsterRulesState {
     }
 
     /// Another game database: what was looked up in the old one is void.
-    pub(crate) fn database_changed(&mut self) {
+    pub(crate) fn database_changed(&mut self, database: VtankGameInfoDatabase) {
+        self.facts.replace(database);
+        self.heard = None;
         self.name_order = None;
         self.searched = None;
         self.listing = None;
@@ -311,6 +322,22 @@ impl MonsterRulesState {
         if self.nearby != nearby {
             self.nearby = nearby;
             self.nearby_revision += 1;
+        }
+    }
+
+    /// What the window knows of the monsters.
+    pub(super) fn facts(&self) -> &MonsterFactTable {
+        &self.facts
+    }
+
+    /// The species the fight has met, the window knows too.
+    fn hear_from(&mut self, fight: &MonsterFactTable) {
+        if self.heard == Some(fight.words_revision()) {
+            return;
+        }
+        self.heard = Some(fight.words_revision());
+        for (species, word) in fight.species_words() {
+            self.facts.learn(species, Some(word));
         }
     }
 
@@ -705,7 +732,7 @@ enum NoteKind {
 
 impl TankCx<'_> {
     /// Reads the monsters near the character, while the window is shown and
-    /// twice a second at most, and learns their species' words.
+    /// twice a second at most, and learns their species' words for itself.
     pub(crate) fn look_for_nearby_monsters(&mut self, elapsed_seconds: f64) {
         let state = &mut self.core.panel.monster_rules;
         state.nearby_due -= elapsed_seconds.max(0.0);
@@ -720,10 +747,7 @@ impl TankCx<'_> {
         targets.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         let mut names: Vec<String> = Vec::new();
         for target in targets {
-            self.core
-                .settings
-                .combat
-                .monster_facts
+            (self.core.panel.monster_rules.facts)
                 .learn(target.species_id, Some(&target.species_name));
             if !casing::is_white_space_only(&target.name)
                 && !names
@@ -751,7 +775,7 @@ impl TankCx<'_> {
             state.patterns.allow(1);
             listing.problems.go_on(
                 &combat.rules,
-                &combat.monster_facts,
+                &state.facts,
                 &state.patterns,
                 PROBLEM_WORK_A_PUSH,
             );
@@ -763,8 +787,9 @@ impl TankCx<'_> {
     fn listing(&mut self) -> &Listing {
         let core = &mut *self.core;
         let rules = &core.settings.combat.rules;
-        let facts = &core.settings.combat.monster_facts;
         let state = &mut core.panel.monster_rules;
+        state.hear_from(&core.settings.combat.monster_facts);
+        let facts = &state.facts;
         let is_current = state.listing.as_ref().is_some_and(|listing| {
             listing.words_revision == facts.words_revision()
                 && listing.specs.len() == rules.len()
@@ -966,7 +991,9 @@ impl TankCx<'_> {
             return (text.to_owned(), NoteKind::Plain);
         }
         let text = match plain {
-            Some(name) => monster_facts(&name, &combat.monster_facts).join(SEPARATOR),
+            Some(name) => {
+                monster_facts(&name, &self.core.panel.monster_rules.facts).join(SEPARATOR)
+            }
             None => format!("Used when {}", rule.expression()),
         };
         (text, NoteKind::Plain)
@@ -1128,8 +1155,9 @@ impl TankCx<'_> {
     /// it). While the text stays, so does the chosen match.
     fn searched(&mut self) -> &mut Searched {
         let core = &mut *self.core;
-        let facts = &core.settings.combat.monster_facts;
         let state = &mut core.panel.monster_rules;
+        state.hear_from(&core.settings.combat.monster_facts);
+        let facts = &state.facts;
         let last = state
             .searched
             .take()
@@ -1188,7 +1216,7 @@ impl TankCx<'_> {
         let Some(chosen @ Suggestion::Monster(_)) = self.searched().chosen() else {
             return String::new();
         };
-        let name = suggestion_name(chosen, &self.core.settings.combat.monster_facts);
+        let name = suggestion_name(chosen, &self.core.panel.monster_rules.facts);
         let draft = &self.core.panel.monster_rules.draft;
         let rest: String = name.chars().skip(draft.chars().count()).collect();
         if rest.is_empty()
@@ -1208,7 +1236,7 @@ impl TankCx<'_> {
         }
         let searched = self.searched();
         if let Some(chosen) = searched.chosen() {
-            let facts = &self.core.settings.combat.monster_facts;
+            let facts = &self.core.panel.monster_rules.facts;
             let name = suggestion_name(chosen, facts);
             let spec = suggestion_spec(chosen, facts);
             let shown = format!("Enter adds: {}", describe(chosen, facts));
@@ -1251,7 +1279,7 @@ impl TankCx<'_> {
         if after.is_empty() {
             return String::new();
         }
-        let facts = &self.core.settings.combat.monster_facts;
+        let facts = &self.core.panel.monster_rules.facts;
         let names: Vec<String> = after
             .into_iter()
             .map(|found| suggestion_name(found, facts))
@@ -1266,7 +1294,7 @@ impl TankCx<'_> {
         let chosen = searched.chosen();
         let is_expression = searched.answer == Answer::Expression;
         let spec = match chosen {
-            Some(chosen) => suggestion_spec(chosen, &self.core.settings.combat.monster_facts),
+            Some(chosen) => suggestion_spec(chosen, &self.core.panel.monster_rules.facts),
             None if is_expression => self.core.panel.monster_rules.draft.trim().to_owned(),
             None => return,
         };

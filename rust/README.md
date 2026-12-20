@@ -141,10 +141,14 @@ of the same profile, so a change in one shows in the other.
   world: the rule it gets, the debuffs due on it in the order they are cast,
   and the attack, with the weapon and why it was picked (`Silver Fire Sword,
   fire, 52 per hit; next best Iron Fire Sword, 47`). The fight's own decisions
-  are asked, as if the monster were in reach, and asking changes nothing. What
-  is settled only during the fight is not shown: whether a wall is in the way,
-  the finishing streak, a ring (it counts the monsters about), a drain, and
-  the element of a rule with random damage. Selecting a monster selects its
+  are asked step by step, each debuff counted as landed for what follows, and
+  asking changes nothing. A monster too far off is shown as it will be met at
+  the attack distance, and said to be out of reach. Where the fight cannot do
+  what the rule asks, it says so: no wand on the Items page, or a launcher
+  without ammunition of the element, which shoots on with what is in the
+  quiver. What is settled only during the fight is not shown: whether a wall
+  is in the way, the finishing streak, a ring (it counts the monsters about),
+  a drain, and the element of a rule with random damage. Selecting a monster selects its
   rule once; one the bot selects to attack leaves your rule selected.
 
 ## The UB looter

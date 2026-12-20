@@ -8,7 +8,10 @@ use ac_plugin_abi::combat::CombatTarget;
 use ac_plugin_abi::items::EquipmentItem;
 use ac_plugin_abi::ui::UiValue;
 use ac_plugin_abi::world::{SelectionChange, selection_source};
-use mosstank_combat::controller::{ForeseenAttack, ForeseenSpell, Foresight, Look, WeaponChoice};
+use mosstank_combat::controller::{
+    ForeseenAmmunition, ForeseenAttack, ForeseenSpell, Foresight, Look, Meeting, Reach,
+    WeaponChoice,
+};
 use mosstank_combat::debuff::{self, DebuffIdentity};
 use mosstank_combat::item_debuff::CombatDebuffSource;
 use mosstank_data::damage::MonsterDamageType;
@@ -26,6 +29,9 @@ use crate::tank::rules::CraftingHook;
 
 /// How often the fight is asked while the window is shown, seconds.
 const ASK_SECONDS: f64 = 0.5;
+
+/// Why the fight has no wand to cast with.
+const NO_WAND_LISTED: &str = "none you carry is on the Items page";
 
 const HINT: &str = "Select a monster to see what the bot will do.";
 
@@ -107,15 +113,11 @@ impl TankCx<'_> {
             self.core.panel.monster_rules.plan.rows.clear();
             return;
         };
-        self.core
-            .settings
-            .combat
-            .monster_facts
-            .learn(target.species_id, Some(&target.species_name));
         // A regex is dear to compile: one a tick, until the answer is known.
         let patterns = self.core.panel.monster_rules.patterns();
         patterns.allow(1);
-        let resolved = (self.core.settings.combat).resolve_rule_with(&target, &patterns);
+        let core = &*self.core;
+        let met = (core.combat).meet(&core.settings.combat, &target, &patterns);
         let plan = &mut self.core.panel.monster_rules.plan;
         if patterns.ran_out() {
             plan.due = 0.0;
@@ -123,27 +125,29 @@ impl TankCx<'_> {
         }
         if target.object_id != plan.followed && target.object_id != plan.not_the_players {
             plan.followed = target.object_id;
-            if let Some(at) = resolved.index {
+            if let Some(at) = met.rule.index {
                 self.core.panel.monster_rules.choose(at);
             }
         }
-        let mut rows = vec![("Monster", rule_words(&target, &resolved.rule))];
-        if resolved.priority() < 0 {
-            let text = format!(
-                "None: priority {} leaves these monsters alone",
-                resolved.priority()
-            );
+        let mut rows = vec![("Monster", monster_in_words(&met))];
+        let priority = met.rule.priority();
+        if met.reach == Reach::LeftAlone {
+            let text = "None: the hunt under way leaves it alone".to_owned();
+            rows.push(("Attack", text));
+        } else if priority < 0 {
+            let text = format!("None: priority {priority} leaves these monsters alone");
             rows.push(("Attack", text));
         } else {
-            let Some(foresight) = self.foresee(resolved.actions(), &target) else {
+            let Some(foresight) = self.foresee(&met) else {
                 // The spells are still being sorted.
                 return;
             };
+            let debuffs = self.debuffs_in_words(&foresight, met.rule.actions());
+            rows.push(("Debuffs", debuffs));
             rows.push((
-                "Debuffs",
-                self.debuffs_in_words(&foresight, resolved.actions()),
+                "Attack",
+                self.attack_in_words(&foresight.attack, &met.target),
             ));
-            rows.push(("Attack", self.attack_in_words(&foresight.attack, &target)));
         }
         self.core.panel.monster_rules.plan.rows = rows
             .into_iter()
@@ -169,11 +173,7 @@ impl TankCx<'_> {
     }
 
     /// The fight's own answer.
-    fn foresee(
-        &mut self,
-        actions: &MonsterRuleActions,
-        target: &CombatTarget,
-    ) -> Option<Foresight> {
+    fn foresee(&mut self, met: &Meeting) -> Option<Foresight> {
         let core = &mut *self.core;
         core.combat.foresee(
             &mut Look {
@@ -185,13 +185,29 @@ impl TankCx<'_> {
                     vitals: &core.settings.vitals,
                 }),
             },
-            actions,
-            target,
+            met.rule.actions(),
+            &met.target,
         )
     }
 
     fn debuffs_in_words(&mut self, foresight: &Foresight, actions: &MonsterRuleActions) -> String {
-        if foresight.debuffs.is_empty() {
+        let mut names: Vec<String> = foresight
+            .debuffs
+            .iter()
+            .map(|source| self.debuff_in_words(source))
+            .collect();
+        if let ForeseenAttack::NoWand {
+            debuff: Some(stopped_at),
+        } = foresight.attack
+        {
+            let name = debuff_words(stopped_at);
+            names.push(format!("{name} needs a wand, and {NO_WAND_LISTED}"));
+        } else if actions.damage_type == MonsterDamageType::Random
+            && actions.flags.intersects(MonsterActionFlags::VULNERABILITY)
+        {
+            names.push("a vulnerability to each element rolled".to_owned());
+        }
+        if names.is_empty() {
             let asks = !debuff::required(actions).is_empty();
             return if asks {
                 "None to cast now: it has them already, or no usable spell does it"
@@ -200,11 +216,6 @@ impl TankCx<'_> {
             }
             .to_owned();
         }
-        let names: Vec<String> = foresight
-            .debuffs
-            .iter()
-            .map(|source| self.debuff_in_words(source))
-            .collect();
         let mut text = names.join(", ");
         if let Some(first) = text.get_mut(..1) {
             first.make_ascii_uppercase();
@@ -223,28 +234,33 @@ impl TankCx<'_> {
     }
 
     fn attack_in_words(&mut self, attack: &ForeseenAttack, target: &CombatTarget) -> String {
-        let (weapon, choice, element, spell) = match attack {
+        let (weapon, choice, element, ammunition, spell) = match attack {
             ForeseenAttack::None => {
                 return "None: Attack, Streak and Ring are off in this rule".to_owned();
             }
             ForeseenAttack::NoWeapon => {
                 return "None: nothing on the Items page can be used against it".to_owned();
             }
+            ForeseenAttack::NoWand { debuff: None } => {
+                return format!("None: it needs a wand, and {NO_WAND_LISTED}; the macro stops");
+            }
+            ForeseenAttack::NoWand { debuff: Some(_) } => {
+                return "None: the macro stops there".to_owned();
+            }
             ForeseenAttack::With {
                 weapon,
                 choice,
                 element,
+                ammunition,
                 spell,
-            } => (weapon.as_deref(), choice, *element, spell),
+            } => (weapon.as_deref(), choice, *element, ammunition, spell),
         };
         let held = weapon.map(|item| self.item_display_name(item.object_id, &item.name));
         let first = match (spell, held) {
             (Some(ForeseenSpell::Unusable(reason)), _) => return reason.clone(),
             (None, held) => held.unwrap_or_default(),
             (Some(ForeseenSpell::Cast(spell)), Some(wand)) => format!("{spell} with {wand}"),
-            (Some(ForeseenSpell::Cast(spell)), None) => {
-                format!("{spell} with the wand in hand, or the first on the Items page")
-            }
+            (Some(ForeseenSpell::Cast(spell)), None) => spell.clone(),
             (Some(ForeseenSpell::SettledInTheFight), Some(wand)) => {
                 format!("{wand}, the spell picked during the fight")
             }
@@ -252,16 +268,20 @@ impl TankCx<'_> {
                 "A spell picked during the fight".to_owned()
             }
         };
+        if let Some(shot) = ammunition.as_ref().and_then(without_ammunition) {
+            return first + &shot;
+        }
         let mut parts = vec![first];
         let why = match choice {
             WeaponChoice::Automatic(why) => Some(why).filter(|why| why.object_id != 0),
             WeaponChoice::AnyWand | WeaponChoice::Named => None,
         };
         let (Some(item), Some(why)) = (weapon, why) else {
-            parts.push(element_words(element));
+            parts.extend(element_words(element));
             if *choice == WeaponChoice::Named {
                 parts.push("named by the rule".to_owned());
             }
+            parts.extend(ammunition.as_ref().and_then(made_first));
             return parts.join(", ");
         };
         parts.extend(reasons(
@@ -270,6 +290,7 @@ impl TankCx<'_> {
             element,
             &self.species_words(target),
         ));
+        parts.extend(ammunition.as_ref().and_then(made_first));
         let Some((strength, kind)) = why.strength.zip(Kind::of(item)) else {
             return parts.join(", ");
         };
@@ -285,18 +306,24 @@ impl TankCx<'_> {
 
     fn species_words(&self, target: &CombatTarget) -> String {
         if target.species_name.is_empty() {
-            self.core
-                .settings
-                .combat
-                .monster_facts
-                .species(&target.name)
+            self.core.panel.monster_rules.facts().species(&target.name)
         } else {
             target.species_name.clone()
         }
     }
 }
 
-/// The monster and the rule it gets.
+/// The monster, the rule it gets and whether the fight can take it up where
+/// it stands.
+fn monster_in_words(met: &Meeting) -> String {
+    let rule = rule_words(&met.target, &met.rule.rule);
+    match met.reach {
+        Reach::InReach | Reach::LeftAlone => rule,
+        Reach::TooFar => format!("{rule}; out of reach now"),
+        Reach::TooClose => format!("{rule}; too close now"),
+    }
+}
+
 fn rule_words(target: &CombatTarget, rule: &MonsterRule) -> String {
     let name = target.name.trim();
     let rule = rule_name(rule);
@@ -311,16 +338,55 @@ fn rule_words(target: &CombatTarget, rule: &MonsterRule) -> String {
 
 fn debuff_words(identity: DebuffIdentity) -> String {
     if identity.flag == MonsterActionFlags::VULNERABILITY {
-        format!("{} vulnerability", element_words(identity.damage_type))
+        let element = element_words(identity.damage_type).unwrap_or_default();
+        format!("{element} vulnerability")
     } else {
         debuff::label(identity)
     }
 }
 
-fn element_words(element: MonsterDamageType) -> String {
-    match element {
+/// An element in words; none when nothing says which it is.
+fn element_words(element: MonsterDamageType) -> Option<String> {
+    Some(match element {
+        MonsterDamageType::None => return None,
         MonsterDamageType::Random => "a new element each time".to_owned(),
         other => damage_words(other).to_lowercase(),
+    })
+}
+
+/// What a launcher does without the ammunition it wants, after its name;
+/// none when it has some.
+fn without_ammunition(ammunition: &ForeseenAmmunition) -> Option<String> {
+    let (lacks, quiver) = match ammunition {
+        ForeseenAmmunition::Carried(_) | ForeseenAmmunition::Made(_) => return None,
+        ForeseenAmmunition::Missing { wanted, quiver } => {
+            let lacks = match wanted {
+                MonsterDamageType::None | MonsterDamageType::Random | MonsterDamageType::Fists => {
+                    "but no ammunition for it".to_owned()
+                }
+                wanted => format!(
+                    "but no {} ammunition",
+                    element_words(*wanted).unwrap_or_default()
+                ),
+            };
+            (lacks, quiver)
+        }
+        ForeseenAmmunition::NoDatabase { quiver } => (
+            "but the list of ammunition is not downloaded yet".to_owned(),
+            quiver,
+        ),
+    };
+    Some(match quiver {
+        Some(loaded) => format!(", {lacks}: it shoots the {loaded} in the quiver"),
+        None => format!(", {lacks} and an empty quiver"),
+    })
+}
+
+/// The ammunition that has to be made before the first shot.
+fn made_first(ammunition: &ForeseenAmmunition) -> Option<String> {
+    match ammunition {
+        ForeseenAmmunition::Made(name) => Some(format!("once {name} is made")),
+        _ => None,
     }
 }
 
@@ -331,23 +397,34 @@ fn reasons(
     element: MonsterDamageType,
     species: &str,
 ) -> Vec<String> {
-    let element_word = element_words(element);
+    let word = || element_words(element).into_iter();
     let bonuses = || ladder::bonuses_of(item).map(|bonus| bonus_words(bonus).to_owned());
     match step {
-        Step::Nothing | Step::Element => vec![element_word],
-        Step::Slayer if species.is_empty() => vec![element_word, "slayer of its kind".to_owned()],
-        Step::Slayer => vec![element_word, format!("{species} slayer")],
+        Step::Nothing | Step::Element => word().collect(),
+        Step::Slayer => {
+            let slayer = if species.is_empty() {
+                "slayer of its kind".to_owned()
+            } else {
+                format!("{species} slayer")
+            };
+            word().chain([slayer]).collect()
+        }
         Step::Imbue => {
-            let rends = weapon_element::resolve(item.imbued_effect, 0, 0) == element;
-            let how = if rends { "rending" } else { "cleaving" };
-            vec![format!("{element_word} {how}")]
+            // The weapon's own element, which the ammunition need not have.
+            let rends = weapon_element::resolve(item.imbued_effect, 0, 0);
+            let (own, how) = if rends == MonsterDamageType::None {
+                let cleaves = weapon_element::resolve(0, item.resistance_cleaving, 0);
+                (cleaves, "cleaving")
+            } else {
+                (rends, "rending")
+            };
+            let imbue = element_words(own).map(|own| format!("{own} {how}"));
+            word().filter(|_| own != element).chain(imbue).collect()
         }
-        Step::Rating | Step::CasterFallback => {
-            std::iter::once(element_word).chain(bonuses()).collect()
-        }
-        Step::AnyLauncher | Step::LastResort => {
-            vec![element_word, "nothing listed suits it better".to_owned()]
-        }
+        Step::Rating | Step::CasterFallback => word().chain(bonuses()).collect(),
+        Step::AnyLauncher | Step::LastResort => word()
+            .chain(["nothing listed suits it better".to_owned()])
+            .collect(),
     }
 }
 

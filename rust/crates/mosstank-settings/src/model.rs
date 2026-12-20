@@ -334,31 +334,38 @@ impl CombatSettings {
     /// from the fact table, not the live object.
     #[must_use]
     pub fn resolve_rule(&self, target: &CombatTarget) -> ResolvedMonsterRule {
-        self.resolve_rule_keeping(target, None)
+        let species = self.monster_facts.species(&target.name);
+        self.resolve_rule_as(target, &species, None)
     }
 
-    /// [`Self::resolve_rule`], the regexes of the rules kept in
-    /// `patterns`. The answer counts only when those did not run out.
+    /// Which rule this monster will match once the fight has scanned it and
+    /// so learned its species' word. The regexes of the rules are kept in
+    /// `patterns`, and the answer counts only when those did not run out.
     #[must_use]
-    pub fn resolve_rule_with(
+    pub fn resolve_rule_once_met(
         &self,
         target: &CombatTarget,
         patterns: &PatternCache,
     ) -> ResolvedMonsterRule {
-        self.resolve_rule_keeping(target, Some(patterns))
+        let species = self.monster_facts.species_once_met(
+            &target.name,
+            target.species_id,
+            &target.species_name,
+        );
+        self.resolve_rule_as(target, &species, Some(patterns))
     }
 
-    fn resolve_rule_keeping(
+    fn resolve_rule_as(
         &self,
         target: &CombatTarget,
+        species: &str,
         patterns: Option<&PatternCache>,
     ) -> ResolvedMonsterRule {
-        let species = self.monster_facts.species(&target.name);
         let setting = |name: &str| self.dynamic_settings.get(name).cloned();
         let context = MonsterExpressionContext {
             name: &target.name,
             type_id: target.weenie_class_id,
-            species: &species,
+            species,
             maximum_health: self.monster_facts.maximum_health(&target.name),
             range: target.distance,
             has_shield: target.has_shield,

@@ -12,34 +12,54 @@ use ac_plugin_abi::items::EquipmentItem;
 use ac_plugin_abi::magic::CastCompletion;
 use ac_plugin_abi::world::{ItemProperties, ObjectChange, ObjectChangeKind, WeaponProfile};
 use common::{
-    FakeAutomation, Fight, Gear, ammo_game_info, equipment, in_mode, inventory_item,
-    learned_debuff, missile_skill, only_rule, peaceful, rule_with, skill, spell, target,
-    wielded_caster,
+    AMMUNITION_SLOT, FakeAutomation, Fight, Gear, ammo_game_info, equipment, in_mode,
+    inventory_item, learned_debuff, missile_skill, only_rule, peaceful, rule_with, skill, spell,
+    target, wielded_caster,
 };
 use mosstank_automation::Automation;
 use mosstank_combat::controller::{
-    AmmunitionCrafting, ForeseenAttack, ForeseenSpell, Foresight, Look, WeaponChoice,
+    AmmunitionCrafting, CombatTurn, ForeseenAmmunition, ForeseenAttack, ForeseenSpell, Foresight,
+    Look, Meeting, Reach, WeaponChoice,
 };
+use mosstank_combat::debuff::DebuffIdentity;
+use mosstank_combat::hunt::HuntScope;
 use mosstank_combat::item_debuff::CombatDebuffSourceKind;
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_data::weapon::ladder::{Beaten, Step};
 use mosstank_settings::model::CombatSettings;
-use mosstank_settings::monster::{MonsterActionFlags, MonsterRuleActions, secondary_equip};
+use mosstank_settings::monster::{
+    MonsterActionFlags, MonsterRuleActions, PatternCache, secondary_equip,
+};
 
 const MONSTER: u32 = 10;
 
-/// Asks about the monster by the rule it gets, with no crafting.
-fn foresee(fight: &mut Fight, monster: &CombatTarget) -> Option<Foresight> {
-    let actions = fight.settings.resolve_rule(monster).actions().clone();
+/// Where and by which rule the fight takes the monster up.
+fn meet(fight: &Fight, monster: &CombatTarget) -> Meeting {
+    let patterns = PatternCache::default();
+    fight.controller.meet(&fight.settings, monster, &patterns)
+}
+
+/// Asks about the monster as the window does.
+fn foresee_with(
+    fight: &mut Fight,
+    bench: Option<&dyn AmmunitionCrafting>,
+    monster: &CombatTarget,
+) -> Option<Foresight> {
+    let met = meet(fight, monster);
     fight.controller.foresee(
         &mut Look {
             automation: &mut fight.surface,
             settings: &fight.settings,
-            crafting: None,
+            crafting: bench,
         },
-        &actions,
-        monster,
+        met.rule.actions(),
+        &met.target,
     )
+}
+
+/// The same with no crafting.
+fn foresee(fight: &mut Fight, monster: &CombatTarget) -> Option<Foresight> {
+    foresee_with(fight, None, monster)
 }
 
 /// The same once the fight has sorted the character's spells.
@@ -151,6 +171,51 @@ fn two_swords() -> Fight {
     fight
 }
 
+/// A Fire Rending sword, an Armor Rending one and a wand, against a rule that
+/// casts the fire vulnerability first.
+fn two_imbues() -> Fight {
+    let mut fight = fighter(
+        vec![
+            equipment(1, "Fire Rend Sword", 0x10),
+            equipment(2, "Armor Rend Sword", 0x10),
+            common::wand(3, "Plain Wand"),
+        ],
+        MonsterDamageType::Fire,
+    );
+    fight.surface.equipment_items[0].imbued_effect = 0x200;
+    fight.surface.equipment_items[1].imbued_effect = 0x4;
+    fight.settings.combat_item_order_ids = vec![1, 2, 3];
+    fight.surface.known_combat_spells = vec![learned_debuff(92, "Fire Vulnerability Other VII")];
+    fight.settings.rules = settings(
+        MonsterActionFlags::ATTACK | MonsterActionFlags::VULNERABILITY,
+        MonsterDamageType::Fire,
+    )
+    .rules;
+    fight
+}
+
+/// A Frost Bow and a stack of fire arrows.
+fn frost_bow() -> Fight {
+    let mut fight = fighter(
+        vec![
+            Gear::new(700, "Frost Bow", 0x08)
+                .item_type(0x100)
+                .ammo(1, 1),
+        ],
+        MonsterDamageType::Fire,
+    );
+    fight.surface.character_skills = vec![missile_skill()];
+    let arrows = equipment(701, "Fixture Fire Arrow", 0x10)
+        .item_type(0x100)
+        .valid(AMMUNITION_SLOT)
+        .ammo(0x40, 50);
+    fight.surface.equipment_items.push(arrows.build());
+    let mut stack = inventory_item(701, "Fixture Fire Arrow", 0x100, 0, false);
+    stack.stack_size = 50;
+    fight.surface.item_entries.push(stack);
+    fight
+}
+
 /// A bow with no arrows at all.
 fn empty_bow() -> Fight {
     let mut fight = fighter(
@@ -161,8 +226,8 @@ fn empty_bow() -> Fight {
     fight
 }
 
-/// One tick, the server answering the last cast at once.
-fn step(fight: &mut Fight) {
+/// The server answers the last cast, and the gate's clocks go on.
+fn answer_and_advance(fight: &mut Fight) {
     let cast = fight.surface.last_targeted_cast;
     if cast.0 != 0 && fight.surface.last_cast_completion.spell_id != cast.0 {
         fight.surface.last_cast_completion = CastCompletion {
@@ -177,6 +242,11 @@ fn step(fight: &mut Fight) {
         .gate()
         .borrow_mut()
         .advance_pass(&mut fight.surface, 0.25);
+}
+
+/// One tick, the server answering the last cast at once.
+fn step(fight: &mut Fight) {
+    answer_and_advance(fight);
     fight.tick(0.25);
 }
 
@@ -202,7 +272,11 @@ fn the_debuffs_and_the_spell_foreseen_are_the_ones_cast_in_that_order() {
     else {
         panic!("{seen:?}");
     };
-    assert_eq!(weapon, None);
+    assert_eq!(
+        weapon.map(|wand| wand.object_id),
+        Some(990),
+        "the wand in hand"
+    );
     assert_eq!(element, MonsterDamageType::Fire);
     assert_eq!(
         spell,
@@ -302,6 +376,135 @@ fn a_rule_without_an_attack_foresees_none() {
     assert_eq!(seen.attack, ForeseenAttack::None);
 }
 
+/// The attack foreseen, and the weapon's id.
+fn attack(fight: &mut Fight) -> (u32, ForeseenAttack) {
+    let attack = foreseen(fight).attack;
+    let weapon = match &attack {
+        ForeseenAttack::With { weapon, .. } => weapon.as_ref().map_or(0, |item| item.object_id),
+        _ => 0,
+    };
+    (weapon, attack)
+}
+
+/// The vulnerability is up when the weapon is chosen, and then the Armor
+/// Rending sword is the better one.
+#[test]
+fn the_weapon_is_the_one_for_after_the_debuffs() {
+    let mut fight = two_imbues();
+    assert_eq!(foreseen(&mut fight).debuffs.len(), 1);
+    assert_eq!(attack(&mut fight).0, 2);
+    fight.toggle();
+    for _ in 0..16 {
+        step(&mut fight);
+    }
+    assert_eq!(fight.surface.cast_spell_ids, [92]);
+    assert!(fight.surface.begin_count > 0);
+    assert_eq!(fight.surface.last_equip_object_id, 2);
+    // Without the debuff it is the other.
+    fight = two_imbues();
+    fight.settings.rules = settings(MonsterActionFlags::ATTACK, MonsterDamageType::Fire).rules;
+    assert_eq!(attack(&mut fight).0, 1);
+}
+
+/// A bow strikes with what it shoots.
+#[test]
+fn the_element_of_a_launcher_is_its_ammunitions() {
+    let ForeseenAttack::With {
+        element,
+        ammunition,
+        ..
+    } = attack(&mut frost_bow()).1
+    else {
+        panic!("an attack");
+    };
+    assert_eq!(element, MonsterDamageType::Fire);
+    assert_eq!(
+        ammunition,
+        Some(ForeseenAmmunition::Carried("Fixture Fire Arrow".to_owned()))
+    );
+}
+
+/// With none of the wanted ammunition the fight warns and shoots on with
+/// what the quiver holds.
+#[test]
+fn ammunition_that_is_missing_is_said_to_be() {
+    let missing = |fight: &mut Fight| match attack(fight).1 {
+        ForeseenAttack::With {
+            element,
+            ammunition: Some(ForeseenAmmunition::Missing { wanted, quiver }),
+            ..
+        } => (element, wanted, quiver),
+        other => panic!("{other:?}"),
+    };
+    let cold = |fight: &mut Fight| {
+        fight.settings.rules = settings(MonsterActionFlags::ATTACK, MonsterDamageType::Cold).rules;
+    };
+    let mut fight = frost_bow();
+    cold(&mut fight);
+    let none = MonsterDamageType::None;
+    assert_eq!(missing(&mut fight), (none, MonsterDamageType::Cold, None));
+    fight.surface.equipment_items[1].equipped_location = AMMUNITION_SLOT;
+    assert_eq!(
+        missing(&mut fight),
+        (
+            MonsterDamageType::Fire,
+            MonsterDamageType::Cold,
+            Some("Fixture Fire Arrow".to_owned())
+        )
+    );
+    fight.toggle();
+    for _ in 0..8 {
+        step(&mut fight);
+    }
+    assert!(fight.surface.begin_count > 0, "it shoots on");
+    assert!(
+        fight
+            .surface
+            .posted_system_messages
+            .iter()
+            .any(|line| line.contains("No Cold ammunition is available"))
+    );
+}
+
+/// A learned debuff takes a wand, and so does a spell: without one the fight
+/// asks for one and the macro stops.
+#[test]
+fn a_wand_that_is_not_there_is_not_promised() {
+    let mut fight = two_imbues();
+    fight.settings.combat_item_order_ids.clear();
+    let seen = foreseen(&mut fight);
+    assert!(seen.debuffs.is_empty());
+    let debuff = Some(DebuffIdentity::new(
+        MonsterActionFlags::VULNERABILITY,
+        MonsterDamageType::Fire,
+    ));
+    assert_eq!(seen.attack, ForeseenAttack::NoWand { debuff });
+    fight.toggle();
+    step(&mut fight);
+    assert!(!fight.controller.enabled());
+    assert!(fight.surface.cast_spell_ids.is_empty());
+
+    let mut fight = caster();
+    fight.surface.equipment_items.clear();
+    fight.settings.rules = settings(MonsterActionFlags::ATTACK, MonsterDamageType::Fire).rules;
+    assert_eq!(
+        foreseen(&mut fight).attack,
+        ForeseenAttack::NoWand { debuff: None }
+    );
+    // Nor is one that is in hand missed.
+    fight.surface.equipment_items = vec![wielded_caster(990)];
+    assert_eq!(attack(&mut fight).0, 990);
+    // A rolled element's vulnerability takes one too.
+    let mut fight = two_imbues();
+    fight.settings.combat_item_order_ids.clear();
+    let both = MonsterActionFlags::ATTACK | MonsterActionFlags::VULNERABILITY;
+    fight.settings.rules = settings(both, MonsterDamageType::Random).rules;
+    assert!(matches!(
+        attack(&mut fight).1,
+        ForeseenAttack::NoWand { debuff: Some(_) }
+    ));
+}
+
 /// What rests on the monsters about, on both healths or on a roll is not
 /// told before the fight; neither is a spell that cannot be cast.
 #[test]
@@ -349,6 +552,56 @@ fn a_monster_out_of_reach_is_foreseen_as_if_it_had_come() {
     assert_eq!(near.debuffs.len(), 2);
 }
 
+/// The rule is the one for the distance where the fight takes the monster
+/// up, by the species it will have learned by then.
+#[test]
+fn the_rule_is_the_one_for_where_the_monster_is_met() {
+    let mut fight = caster();
+    fight.settings.maximum_range = 12.0;
+    fight.settings.minimum_range = 2.0;
+    fight.settings.monster_facts = common::fixture_facts();
+    let named = |spec| rule_with(spec, fight.settings.rules[0].actions().clone());
+    fight.settings.rules = vec![
+        named("range>20"),
+        named("range<3"),
+        named("species==Rabbit && range<12"),
+        named("DEFAULT"),
+    ];
+    let mut rabbit = target(MONSTER, "Black Rabbit", 60.0, 0.0);
+    rabbit.species_id = 25;
+    "Rabbit".clone_into(&mut rabbit.species_name);
+    for (distance, rule, reach) in [
+        (60.0, 2, Reach::TooFar),
+        (12.0, 3, Reach::InReach),
+        (8.0, 2, Reach::InReach),
+        (1.0, 1, Reach::TooClose),
+    ] {
+        rabbit.distance = distance;
+        let met = meet(&fight, &rabbit);
+        assert_eq!(
+            (met.rule.index, met.reach),
+            (Some(rule), reach),
+            "{distance}"
+        );
+        let at = f64::from(met.target.distance);
+        assert!((2.0..=12.0).contains(&at), "{distance} met at {at}");
+    }
+    // Asking taught the fight nothing.
+    assert_eq!(fight.settings.monster_facts.species_word(25), None);
+    // A hunt has a distance of its own, and leaves what it does not seek.
+    let hunt = |name: &str, defend| HuntScope::new(&[name.to_owned()], Some(30.0), defend, true);
+    rabbit.distance = 25.0;
+    for (scope, reach, rule) in [
+        (hunt("rabbit", 0.0), Reach::InReach, 0),
+        (hunt("drudge", 0.0), Reach::LeftAlone, 0),
+        (hunt("drudge", 4.0), Reach::TooFar, 2),
+    ] {
+        fight.controller.set_hunt(Some(scope));
+        let met = meet(&fight, &rabbit);
+        assert_eq!((met.reach, met.rule.index), (reach, Some(rule)));
+    }
+}
+
 #[test]
 fn nothing_is_foreseen_until_the_spells_are_sorted() {
     let mut fight = caster();
@@ -375,44 +628,149 @@ fn trace(fight: &mut Fight) -> String {
     )
 }
 
-/// The same fight twice, one of them asked about each monster before and
-/// after every tick: every tick leaves both alike.
-fn asking_changes_nothing(name: &str, start: impl Fn() -> Fight) {
+/// A fight beside a crafting, and what happens in the world as it goes on.
+struct Play {
+    fight: Fight,
+    bench: Bench,
+    /// Called before each tick.
+    world: fn(&mut Fight, usize),
+}
+
+impl Play {
+    fn of(fight: Fight) -> Self {
+        Self {
+            fight,
+            bench: Bench::default(),
+            world: |_, _| {},
+        }
+    }
+
+    fn ask(&mut self) -> bool {
+        let monster = self.fight.surface.targets[0].clone();
+        foresee_with(&mut self.fight, Some(&self.bench), &monster).is_some()
+    }
+
+    fn tick(&mut self) {
+        answer_and_advance(&mut self.fight);
+        self.fight.controller.on_tick(
+            &mut CombatTurn {
+                automation: &mut self.fight.surface,
+                settings: &mut self.fight.settings,
+                vitals: &self.fight.vitals,
+                crafting: Some(&mut self.bench),
+            },
+            0.25,
+        );
+    }
+
+    fn trace(&mut self) -> String {
+        format!("{}\n{:?}", trace(&mut self.fight), self.bench.told)
+    }
+}
+
+/// The same fight twice, one of them asked about the monster before and
+/// after every tick: every tick leaves both alike. What was posted.
+fn asking_changes_nothing(name: &str, start: impl Fn() -> Play) -> Vec<String> {
     let (mut alone, mut asked) = (start(), start());
-    // The order a hash map prints in is its own: none here holds two.
-    for fight in [&mut alone, &mut asked] {
-        fight.surface.assessments.clear();
-        fight.toggle();
-    }
     let mut answers = 0;
-    for tick in 0..12 {
-        for fight in [&mut alone, &mut asked] {
-            step(fight);
-        }
-        for monster in asked.surface.targets.clone() {
-            answers += usize::from(foresee(&mut asked, &monster).is_some());
-        }
-        assert_eq!(trace(&mut asked), trace(&mut alone), "{name}, tick {tick}");
+    for play in [&mut alone, &mut asked] {
+        // The order a hash map prints in is its own: none here holds two.
+        play.fight.surface.assessments.clear();
+        play.fight.toggle();
     }
-    assert!(answers > 0, "{name}: never answered");
+    for tick in 0..16 {
+        for play in [&mut alone, &mut asked] {
+            (play.world)(&mut play.fight, tick);
+            // As the plugin does between its ticks.
+            let fight = &mut play.fight;
+            fight.controller.warm_spell_catalogs(&mut fight.surface);
+        }
+        answers += usize::from(asked.ask());
+        alone.tick();
+        asked.tick();
+        answers += usize::from(asked.ask());
+        assert_eq!(asked.trace(), alone.trace(), "{name}, tick {tick}");
+    }
+    assert!(answers > 16, "{name}: {answers} answers");
+    asked.fight.surface.posted_system_messages
 }
 
 #[test]
 fn the_fight_goes_on_as_if_nobody_had_asked() {
-    asking_changes_nothing("casts", caster);
-    asking_changes_nothing("swings", two_swords);
-    asking_changes_nothing("a bow without arrows", empty_bow);
-    asking_changes_nothing("a rolled element", || {
-        let mut fight = caster();
-        fight.settings.rules =
-            settings(MonsterActionFlags::ATTACK, MonsterDamageType::Random).rules;
-        fight
+    let by_rule = |flags, damage_type| {
+        move || {
+            let mut fight = caster();
+            fight.settings.rules = settings(flags, damage_type).rules;
+            Play::of(fight)
+        }
+    };
+    asking_changes_nothing("casts", || Play::of(caster()));
+    asking_changes_nothing("swings", || Play::of(two_swords()));
+    asking_changes_nothing(
+        "a rolled element",
+        by_rule(MonsterActionFlags::ATTACK, MonsterDamageType::Random),
+    );
+    asking_changes_nothing(
+        "a streak it has not",
+        by_rule(MonsterActionFlags::STREAK, MonsterDamageType::Fire),
+    );
+    asking_changes_nothing("a vulnerability first", || Play::of(two_imbues()));
+    asking_changes_nothing("no wand", || {
+        let mut fight = two_imbues();
+        fight.settings.combat_item_order_ids.clear();
+        Play::of(fight)
     });
-    asking_changes_nothing("a streak it has not", || {
-        let mut fight = caster();
-        fight.settings.rules = settings(MonsterActionFlags::STREAK, MonsterDamageType::Fire).rules;
-        fight
+}
+
+/// The crafting makes arrows for a bow with an empty quiver: asking hands
+/// out no plan and says nothing.
+#[test]
+fn asking_changes_nothing_for_the_crafting() {
+    let start = || {
+        let mut play = Play::of(empty_bow());
+        play.bench.makes = "Deadly Fire Arrow";
+        play
+    };
+    asking_changes_nothing("arrows to make", start);
+    let mut play = start();
+    play.fight.toggle();
+    play.tick();
+    assert!(!play.bench.told.is_empty(), "the fight does use it");
+}
+
+/// The server takes a while over every change of hands, so the window asks
+/// while one is under way.
+#[test]
+fn asking_changes_nothing_in_the_middle_of_a_change_of_hands() {
+    asking_changes_nothing("slow hands", || {
+        let mut fight = two_imbues();
+        fight.surface.simulate_async_equip = true;
+        Play {
+            world: |fight, tick| {
+                if tick % 4 == 3 {
+                    fight.surface.confirm_pending_equip();
+                }
+            },
+            ..Play::of(fight)
+        }
     });
+}
+
+/// The arrows run out in the fight: the window sees it first, and the
+/// warning is still the fight's to give.
+#[test]
+fn asking_does_not_use_up_a_warning_that_is_still_to_come() {
+    let posted = asking_changes_nothing("the arrows run out", || Play {
+        world: |fight, tick| {
+            if tick == 6 {
+                fight.surface.item_entries.clear();
+                fight.surface.equipment_items.truncate(1);
+            }
+        },
+        ..Play::of(frost_bow())
+    });
+    let of = |text: &str| posted.iter().filter(|line| line.contains(text)).count();
+    assert_eq!(of("No Fire ammunition is available"), 1, "{posted:?}");
 }
 
 /// A warning is said once a run: asking first must not use it up.
@@ -441,11 +799,13 @@ fn a_warning_is_still_said_by_the_fight_after_asking() {
     assert_eq!(warned(&fight), 1);
 }
 
-/// A crafting that counts what the fight does with it.
+/// A crafting that keeps what the fight does with it.
 #[derive(Default)]
 struct Bench {
+    /// The one thing it can make, if any.
+    makes: &'static str,
     looked: Cell<usize>,
-    told: usize,
+    told: Vec<String>,
 }
 
 impl AmmunitionCrafting for Bench {
@@ -453,24 +813,24 @@ impl AmmunitionCrafting for Bench {
         &mut self,
         _: &mut dyn Automation,
         _: &CombatSettings,
-        _: &str,
+        name: &str,
         _: i32,
     ) -> Option<u32> {
-        self.told += 1;
-        None
+        self.told.push(format!("plan {name}"));
+        (name == self.makes).then_some(7)
     }
 
     fn can_make(&self, _: &mut dyn Automation, _: &CombatSettings, name: &str, _: i32) -> bool {
         self.looked.set(self.looked.get() + 1);
-        name == "Deadly Fire Arrow"
+        name == self.makes
     }
 
     fn was_asked(&mut self, _: &mut dyn Automation) {
-        self.told += 1;
+        self.told.push("asked".to_owned());
     }
 
     fn request(&mut self, _: &mut dyn Automation, _: &CombatSettings, _: u32) -> bool {
-        self.told += 1;
+        self.told.push("make".to_owned());
         false
     }
 }
@@ -484,7 +844,10 @@ fn arrows_that_could_be_made_are_only_looked_for() {
         .surface
         .item_entries
         .push(inventory_item(5, "Pyreal Mote", 0x80, 0, false));
-    let mut bench = Bench::default();
+    let mut bench = Bench {
+        makes: "Deadly Fire Arrow",
+        ..Bench::default()
+    };
     fight.controller.warm_spell_catalogs(&mut fight.surface);
     let monster = fight.surface.targets[0].clone();
     let actions = fight.settings.rules[0].actions().clone();
@@ -508,7 +871,7 @@ fn arrows_that_could_be_made_are_only_looked_for() {
         }
     ));
     assert!(bench.looked.get() > 0);
-    assert_eq!(bench.told, 0);
+    assert!(bench.told.is_empty());
 
     let element = fight.controller.attack_element_for(
         &mut mosstank_combat::controller::Ctx {
@@ -520,5 +883,5 @@ fn arrows_that_could_be_made_are_only_looked_for() {
         &monster,
     );
     assert_eq!(element, MonsterDamageType::Fire);
-    assert!(bench.told > 0, "the fight does");
+    assert!(!bench.told.is_empty(), "the fight does");
 }
