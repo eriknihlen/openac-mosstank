@@ -37,6 +37,13 @@ const WEAPON_FAMILIES: [u32; 5] = [154, 155, 323, 325, 473];
 /// Loather lines, the Spirit Thirst cantrips and the rare Spirit Drinker.
 const CASTER_FAMILIES: [u32; 4] = [155, 323, 473, 695];
 
+/// The Blood Drinker and Spirit Drinker lines. As a weapon's own spell they add
+/// nothing that counts: the character's own aura of the line stands in for it.
+/// The effect tables say the same of the levels they have (VI and up).
+const BLOOD_DRINKER_LINE: u32 = 154;
+/// See [`BLOOD_DRINKER_LINE`].
+const SPIRIT_DRINKER_LINE: u32 = 695;
+
 /// Prodigal Blood Drinker: the effect table takes 300 off for it, but the
 /// spell's own description says 50, so the table cannot undo it.
 const PRODIGAL_BLOOD_DRINKER: u32 = 3688;
@@ -143,16 +150,23 @@ impl Numbers {
         let counted = strength_key(caster);
         // A spell the tables do not have is harmless only when it is known
         // to change something else.
-        let mut harmless =
-            |spell: u32| family_of(spell).is_some_and(|family| !families(caster).contains(&family));
+        let harmless =
+            |family: Option<u32>| family.is_some_and(|family| !families(caster).contains(&family));
         let undone = spells.active.iter().all(|&spell| match changed_key(spell) {
             Some(key) => key != counted || spell != PRODIGAL_BLOOD_DRINKER,
-            None => harmless(spell),
+            None => harmless(family_of(spell)),
         });
-        let own_known = spells
-            .own
-            .iter()
-            .all(|&spell| changed_key(spell).is_some() || harmless(spell));
+        let line = if caster {
+            SPIRIT_DRINKER_LINE
+        } else {
+            BLOOD_DRINKER_LINE
+        };
+        let own_known = spells.own.iter().all(|&spell| {
+            changed_key(spell).is_some() || {
+                let family = family_of(spell);
+                family == Some(line) || harmless(family)
+            }
+        });
         let listed = running.iter().all(|aura| {
             let counts = match changed_key(aura.spell_id) {
                 Some(key) => key == counted,
@@ -311,6 +325,7 @@ mod tests {
             49 => Some(158),   // Swift Killer I
             1621 => Some(155), // Blood Loather VI
             2452 => Some(323), // Greater Thorns
+            35 => Some(154),   // Blood Drinker I
             5995 => Some(154), // Blood Drinker Other VI
             2415 => Some(325), // Eye of the Hunter
             2486 => Some(323), // Blood Thirst
@@ -580,6 +595,17 @@ mod tests {
             strength(MELEE, &profile(70, 0.0, 1.0), &[3253], &[]),
             70.0
         ));
+    }
+
+    /// The character's own aura stands in for it, as for level VI and up,
+    /// which the tables give no bonus either.
+    #[test]
+    fn an_own_low_level_blood_or_spirit_drinker_adds_nothing() {
+        let sword = profile(70, 0.0, 1.0);
+        assert!(close(strength(MELEE, &sword, &[35], &[]), 70.0));
+        assert!(close(strength(Kind::Caster, &wand(1.1), &[3253], &[]), 1.1));
+        // Active on the weapon it is in the numbers, and cannot be taken off.
+        assert_eq!(strength(MELEE, &sword, &[ACTIVE_ON_ITEM | 35], &[]), None);
     }
 
     /// The table takes 300 off for it and the spell gives 50.
