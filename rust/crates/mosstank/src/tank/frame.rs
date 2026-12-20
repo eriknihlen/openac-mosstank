@@ -114,6 +114,7 @@ impl Tank {
             commands.tools_mut().nametags.scanned_last_frame() > HEAVY_SCAN_OBJECTS
         });
         cx.core.heavy_frame |= crowded;
+        cx.put_typed_text_back(elapsed_seconds);
         cx.look_for_nearby_monsters(elapsed_seconds);
         cx.ask_what_the_bot_will_do(elapsed_seconds);
         cx.tick_display_tools(elapsed_seconds);

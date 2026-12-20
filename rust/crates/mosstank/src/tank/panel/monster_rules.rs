@@ -170,6 +170,8 @@ pub(crate) struct MonsterRulesState {
     /// The notice is newer than the typed text, so it is shown over what
     /// Enter would do, until the text or the match changes.
     notice_is_newer: bool,
+    /// The text of an Enter that added nothing, to put back in the box.
+    put_back: PutBack,
     /// The chosen rule: its place in the rules.
     selected: usize,
     /// The last rule deleted here, and its place.
@@ -203,6 +205,7 @@ impl Default for MonsterRulesState {
             draft: String::new(),
             notice: "Type a monster's name, or pick one nearby.".to_owned(),
             notice_is_newer: false,
+            put_back: PutBack::Nothing,
             selected: 0,
             removed: None,
             nearby: Vec::new(),
@@ -219,6 +222,26 @@ impl Default for MonsterRulesState {
         }
     }
 }
+
+/// A typed text on its way back into the box. Enter empties the box in the
+/// client, which then tells of that edit as of any other; and it shows a
+/// value only when that changed. So it is first told that the box is empty,
+/// and then, in values of their own, the text again.
+#[derive(Debug, Clone, Default, PartialEq)]
+enum PutBack {
+    /// There is none.
+    #[default]
+    Nothing,
+    /// Once the client tells that it emptied the box.
+    WhenEmptied(String),
+    /// When the seconds are over.
+    In(f64, String),
+}
+
+/// How long the box stays empty before the text comes back: long enough for
+/// a window drawn five times a second to have seen it empty, as two values
+/// that arrive together are to the client one that did not change.
+const PUT_BACK_SECONDS: f64 = 0.2;
 
 /// The last search, kept until what it was made of changes.
 #[derive(Debug, Clone)]
@@ -668,7 +691,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         "SetMonsterRulesDraft" => cx.type_monster(arg.text()),
         "SubmitMonsterRulesDraft" => {
             cx.type_monster(arg.text());
-            cx.add_suggestion();
+            cx.enter_monster();
         }
         "PreviousMonsterSuggestion" => cx.step_suggestion(false),
         "NextMonsterSuggestion" => cx.step_suggestion(true),
@@ -1144,6 +1167,15 @@ impl TankCx<'_> {
     /// The box holds `text` now.
     fn type_monster(&mut self, text: &str) {
         let state = &mut self.core.panel.monster_rules;
+        let refused = std::mem::take(&mut state.put_back);
+        if let PutBack::WhenEmptied(refused) = refused
+            && text.is_empty()
+        {
+            // The client's doing, not the player's.
+            state.draft.clear();
+            state.put_back = PutBack::In(PUT_BACK_SECONDS, refused);
+            return;
+        }
         if state.draft != text {
             text.clone_into(&mut state.draft);
             state.notice_is_newer = false;
@@ -1287,26 +1319,56 @@ impl TankCx<'_> {
         format!("Also: {}", names.join(SEPARATOR))
     }
 
-    /// Enter: adds the match shown, or an expression as typed; nothing for
-    /// a text that is neither.
-    fn add_suggestion(&mut self) {
+    /// Enter: adds the match shown, or an expression as typed. For a text
+    /// that is neither, or that cannot be added, it says why and the text
+    /// comes back.
+    fn enter_monster(&mut self) {
+        let typed = self.core.panel.monster_rules.draft.clone();
+        if casing::is_white_space_only(&typed) {
+            return;
+        }
         let searched = self.searched();
         let chosen = searched.chosen();
-        let is_expression = searched.answer == Answer::Expression;
+        let why_not = match &searched.answer {
+            Answer::BadExpression(error) => error.clone(),
+            Answer::NoDatabase => "The monster list is not downloaded yet.".to_owned(),
+            _ => format!("No monster matches \"{}\".", typed.trim()),
+        };
         let spec = match chosen {
             Some(chosen) => suggestion_spec(chosen, &self.core.panel.monster_rules.facts),
-            None if is_expression => self.core.panel.monster_rules.draft.trim().to_owned(),
-            None => return,
+            None if searched.answer == Answer::Expression => typed.trim().to_owned(),
+            None => String::new(),
         };
-        self.add_from_box(&spec);
+        if spec.is_empty() {
+            self.core.panel.monster_rules.say(why_not);
+        } else if self.add_from_box(&spec) {
+            return;
+        }
+        let state = &mut self.core.panel.monster_rules;
+        state.notice.push_str(" Nothing was added.");
+        state.put_back = PutBack::WhenEmptied(typed);
+    }
+
+    /// A text Enter did not add is the box's again, after its wait.
+    pub(crate) fn put_typed_text_back(&mut self, elapsed_seconds: f64) {
+        let state = &mut self.core.panel.monster_rules;
+        if let PutBack::In(left, text) = &mut state.put_back {
+            *left -= elapsed_seconds.max(0.0);
+            if *left <= 0.0 {
+                state.draft = std::mem::take(text);
+                state.put_back = PutBack::Nothing;
+            }
+        }
     }
 
     /// Adds a rule from the box, which is emptied; a text that cannot be
-    /// added stays.
-    fn add_from_box(&mut self, spec: &str) {
-        if self.add_to_rules(spec) {
+    /// added stays. Whether it was added.
+    fn add_from_box(&mut self, spec: &str) -> bool {
+        let added = self.add_to_rules(spec);
+        if added {
             self.core.panel.monster_rules.draft.clear();
         }
+        added
     }
 
     /// Adds a rule for one monster by its name.
