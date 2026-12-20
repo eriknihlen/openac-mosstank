@@ -245,7 +245,7 @@ pub const PUSH_INTERVAL_SECONDS: f64 = 0.1;
 /// the costly grids and pickers among them
 /// (register UI-1). A test holds each to the markup: every use of the
 /// value sits inside the part.
-pub const SHOWN_ONLY_WITH: [(&str, &str); 127] = [
+pub const SHOWN_ONLY_WITH: [(&str, &str); 134] = [
     ("MacroProfileNames", "ProfilesVisible"),
     ("RouteProfileNames", "ProfilesVisible"),
     ("SelectedRouteProfile", "ProfilesVisible"),
@@ -340,11 +340,18 @@ pub const SHOWN_ONLY_WITH: [(&str, &str); 127] = [
     ("MonsterRulesSuggestionText", "MonsterRulesShown"),
     ("MonsterRulesAlsoText", "MonsterRulesShown"),
     ("SelectedMonsterRulesRow", "MonsterRulesShown"),
-    ("MonsterRulesMenuEnabled", "MonsterRulesShown"),
     ("MonsterRulesMarks", "MonsterRulesShown"),
     ("MonsterRulesNameColors", "MonsterRulesShown"),
     ("MonsterRulesNames", "MonsterRulesShown"),
     ("MonsterRulesDamages", "MonsterRulesShown"),
+    ("MonsterRuleCanDelete", "MonsterRulesShown"),
+    ("MonsterRuleDeleteHint", "MonsterRulesShown"),
+    ("MonsterRulesCanUndo", "MonsterRulesShown"),
+    ("MonsterRulesUndoHint", "MonsterRulesShown"),
+    ("MonsterRuleCanMoveUp", "MonsterRulesShown"),
+    ("MonsterRuleMoveUpHint", "MonsterRulesShown"),
+    ("MonsterRuleCanMoveDown", "MonsterRulesShown"),
+    ("MonsterRuleMoveDownHint", "MonsterRulesShown"),
     ("MonsterRuleTitle", "MonsterRulesShown"),
     ("MonsterRulePriorityNames", "MonsterRulesShown"),
     ("MonsterRulePriority", "MonsterRulesShown"),

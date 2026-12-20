@@ -9,8 +9,8 @@
   does not change. The grey text (MonsterRulesGhostText) is a label under the
   box's transparent background, at the box's own text inset. Enter empties the
   box; a text that could not be added is still the draft and is put back with
-  the next values. The strip at the bottom is kept free for what the bot will
-  do.
+  the next values. The buttons under the list act on the chosen rule. The
+  strip at the bottom is kept free for what the bot will do.
 
   Everything sits in one group shown while the client shows the window
   ({MonsterRulesShown}): its values are worked out and pushed only then. From
@@ -49,18 +49,21 @@
     </group>
 
     <!-- The rules, in order; the last column takes the room left. -->
-    <list x="10" y="80" w="360" h="320" rowheight="20" header="true" selectionband="true"
+    <list x="10" y="80" w="360" h="321" rowheight="20" header="true" selectionband="true"
           selected="{SelectedMonsterRulesRow}" onchange="{SelectMonsterRulesRow}" anchor="left top bottom"
-          tooltip="The first rule that matches a monster is used. Right-click a rule to delete or move it.">
-      <contextmenu items="Delete|Undo delete|-|Move up|Move down" enabled="{MonsterRulesMenuEnabled}"
-                   onselect="{PickMonsterRulesMenu}" onopen="{OpenMonsterRulesMenu}" />
+          tooltip="The first rule that matches a monster is used. Click a rule to change it.">
       <column type="text" width="14" items="{MonsterRulesMarks}" colors="{MonsterRulesNameColors}" />
       <column type="text" width="252" header="Monster" items="{MonsterRulesNames}" colors="{MonsterRulesNameColors}" />
       <column type="text" width="94" header="Damage" items="{MonsterRulesDamages}" />
     </list>
-    <group layout="row" x="15" y="402" w="355" h="18" anchor="left bottom">
-      <label grow="1" text="Right-click a rule to delete or move it." color="theme:muted|#FFC7B98F" />
-    </group>
+    <button x="10" y="409" w="74" h="22" text="Delete" onclick="{DeleteChosenMonsterRule}" enabled="{MonsterRuleCanDelete}"
+            anchor="left bottom" tooltip="{MonsterRuleDeleteHint}" />
+    <button x="90" y="409" w="96" h="22" text="Undo delete" onclick="{UndoMonsterRuleDelete}" enabled="{MonsterRulesCanUndo}"
+            anchor="left bottom" tooltip="{MonsterRulesUndoHint}" />
+    <button x="192" y="409" w="82" h="22" text="Move up" onclick="{MoveChosenMonsterRuleUp}" enabled="{MonsterRuleCanMoveUp}"
+            anchor="left bottom" tooltip="{MonsterRuleMoveUpHint}" />
+    <button x="280" y="409" w="90" h="22" text="Move down" onclick="{MoveChosenMonsterRuleDown}" enabled="{MonsterRuleCanMoveDown}"
+            anchor="left bottom" tooltip="{MonsterRuleMoveDownHint}" />
 
     <!-- The chosen rule. Labels in one column, menus in the next. -->
     <group x="384" y="80" w="346" h="354" anchor="left top right">
@@ -163,6 +166,6 @@
               tooltip="Cast Corrosion." />
     </group>
 
-    <!-- y 430 to 480: kept free. -->
+    <!-- y 440 to 480: kept free. -->
   </group>
 </panel>

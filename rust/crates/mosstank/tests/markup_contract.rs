@@ -1817,28 +1817,30 @@ fn the_monster_rules_controls_line_up_and_have_tooltips() {
     }
 }
 
-// The list's right-click menu: the entries in the order the plugin reads
-// them by, told where it opened.
+// The four buttons fill the width under the list, each off while it cannot
+// act and with a tooltip of its own; the client never says which rule a
+// right click was on, so there is no menu.
 #[test]
-fn the_monster_rules_list_has_its_right_click_menu() {
+fn the_monster_rules_list_has_its_buttons_under_it() {
     let document = document("mosstank-monster-rules.xml");
-    let list = only(
-        document.root_element(),
-        "list",
-        "onchange",
-        "{SelectMonsterRulesRow}",
-    );
-    let entries = "Delete|Undo delete|-|Move up|Move down";
-    let menu = only(list, "contextmenu", "items", entries);
-    assert_eq!(attr(menu, "onselect"), Some("{PickMonsterRulesMenu}"));
-    assert_eq!(attr(menu, "onopen"), Some("{OpenMonsterRulesMenu}"));
-    let kinds = kinds("mosstank-monster-rules.xml");
-    assert_eq!(
-        kind(&kinds, "PickMonsterRulesMenu"),
-        TypedBindingKind::IntAction
-    );
-    assert_eq!(
-        kind(&kinds, "MonsterRulesMenuEnabled"),
-        TypedBindingKind::BoolList
-    );
+    let root = document.root_element();
+    assert_eq!(descendants_named(root, "contextmenu").count(), 0);
+    let list = only(root, "list", "onchange", "{SelectMonsterRulesRow}");
+    let mut right = number(list, "x");
+    let top = number(list, "y") + number(list, "h");
+    for (index, caption) in ["Delete", "Undo delete", "Move up", "Move down"]
+        .iter()
+        .enumerate()
+    {
+        let button = only(root, "button", "text", caption);
+        assert_eq!(attr(button, "anchor"), Some("left bottom"), "{caption}");
+        let gap = if index == 0 { 0.0 } else { 6.0 };
+        assert_eq!(number(button, "x"), right + gap, "{caption}");
+        assert_eq!(number(button, "y"), top + 8.0, "{caption}");
+        right = number(button, "x") + number(button, "w");
+        for bound in ["enabled", "tooltip"] {
+            assert!(attr(button, bound).unwrap().starts_with('{'), "{caption}");
+        }
+    }
+    assert_eq!(right, number(list, "x") + number(list, "w"));
 }

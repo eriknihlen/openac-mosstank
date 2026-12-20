@@ -110,20 +110,28 @@ fn shown(world: &mut World, plugin: &mut MossTank) -> Vec<String> {
     world.ui_list(plugin, "MonsterRulesNames")
 }
 
-/// Right-clicks a row and picks an entry, as the client does: the row is
-/// chosen, the menu hears where it opened, then what was picked.
-fn right_click(world: &mut World, plugin: &mut MossTank, row: i32, entry: i32) {
-    if row >= 0 {
-        world.act_int(plugin, "SelectMonsterRulesRow", row);
-    }
-    world.act_int(plugin, "OpenMonsterRulesMenu", row);
-    world.act_int(plugin, "PickMonsterRulesMenu", entry);
+/// Chooses the rule in a row, then presses a button under the list.
+fn on_rule(world: &mut World, plugin: &mut MossTank, row: i32, button: &str) {
+    world.act_int(plugin, "SelectMonsterRulesRow", row);
+    world.act(plugin, button);
 }
 
-const DELETE: i32 = 0;
-const UNDO: i32 = 1;
-const MOVE_UP: i32 = 3;
-const MOVE_DOWN: i32 = 4;
+const DELETE: &str = "DeleteChosenMonsterRule";
+const UNDO: &str = "UndoMonsterRuleDelete";
+const MOVE_UP: &str = "MoveChosenMonsterRuleUp";
+const MOVE_DOWN: &str = "MoveChosenMonsterRuleDown";
+
+/// Which of the four buttons can be pressed: Delete, Undo delete, Move up,
+/// Move down.
+fn can_press(world: &mut World, plugin: &mut MossTank) -> [bool; 4] {
+    [
+        "MonsterRuleCanDelete",
+        "MonsterRulesCanUndo",
+        "MonsterRuleCanMoveUp",
+        "MonsterRuleCanMoveDown",
+    ]
+    .map(|name| world.ui_bool(plugin, name))
+}
 
 #[test]
 fn the_monsters_page_opens_the_window() {
@@ -547,28 +555,34 @@ fn default_is_shown_last_and_stays_where_it_is() {
 fn delete_is_undone_at_its_place_once() {
     let (mut world, mut plugin) = listed("Deleter");
     let p = &mut plugin;
-    let can_undo =
-        |world: &mut World, p: &mut MossTank| world.ui_bools(p, "MonsterRulesMenuEnabled")[1];
-    assert!(!can_undo(&mut world, p));
+    assert!(!world.ui_bool(p, "MonsterRulesCanUndo"));
+    assert_eq!(
+        world.ui_text(p, "MonsterRulesUndoHint"),
+        "No rule was deleted in this window yet."
+    );
     world.act_int(p, "SelectMonsterRulesRow", 1);
     world.act_text(p, "SetMonsterRuleDamage", "Fire");
-    right_click(&mut world, p, 1, DELETE);
+    world.act(p, DELETE);
     assert_eq!(
         specs(&mut world, p),
         ["DEFAULT", "Snow Tusker", "Tusker Guard"]
     );
     assert_eq!(
         line(&mut world, p),
-        "Deleted Olthoi Ripper. Right-click the list to undo."
+        "Deleted Olthoi Ripper. Undo delete puts it back."
     );
     assert_eq!(
         world.ui_text(p, "MonsterRuleTitle"),
         "Tusker Guard",
         "the rule now in its place is chosen"
     );
-    assert!(can_undo(&mut world, p));
-    // The empty part of the list has no rule, and still undoes.
-    right_click(&mut world, p, -1, UNDO);
+    assert!(world.ui_bool(p, "MonsterRulesCanUndo"));
+    assert_eq!(
+        world.ui_text(p, "MonsterRulesUndoHint"),
+        "Put Olthoi Ripper back in its place."
+    );
+    // Whatever rule is chosen meanwhile.
+    on_rule(&mut world, p, 2, UNDO);
     assert_eq!(
         specs(&mut world, p),
         ["DEFAULT", "Snow Tusker", "Olthoi Ripper", "Tusker Guard"]
@@ -579,44 +593,54 @@ fn delete_is_undone_at_its_place_once() {
         "with what it did"
     );
     assert_eq!(world.ui_text(p, "MonsterRuleTitle"), "Olthoi Ripper");
-    assert!(!can_undo(&mut world, p));
-    right_click(&mut world, p, 0, UNDO);
+    assert!(!world.ui_bool(p, "MonsterRulesCanUndo"));
+    world.act(p, UNDO);
     assert_eq!(specs(&mut world, p).len(), 4);
-    // Nothing is deleted from the empty part.
-    right_click(&mut world, p, -1, DELETE);
-    assert_eq!(specs(&mut world, p).len(), 4);
-    assert_eq!(
-        line(&mut world, p),
-        "Right-click a rule to delete or move it."
-    );
+}
+
+/// Deleting the last of the named rules chooses the one before it, not
+/// "Everything else", so Delete can be pressed again.
+#[test]
+fn after_a_delete_a_neighbour_is_chosen() {
+    let (mut world, mut plugin) = listed("Neighbours");
+    let p = &mut plugin;
+    let title = |world: &mut World, p: &mut MossTank| world.ui_text(p, "MonsterRuleTitle");
+    on_rule(&mut world, p, 2, DELETE);
+    assert_eq!(title(&mut world, p), "Olthoi Ripper");
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    world.act(p, DELETE);
+    assert_eq!(title(&mut world, p), "Olthoi Ripper");
+    world.act(p, DELETE);
+    assert_eq!(title(&mut world, p), "Everything else");
+    assert_eq!(specs(&mut world, p), ["DEFAULT"]);
 }
 
 #[test]
 fn undo_ends_when_the_profile_changes_or_the_session_ends() {
     let (mut world, mut plugin) = listed("Changer");
     let p = &mut plugin;
-    right_click(&mut world, p, 0, DELETE);
+    on_rule(&mut world, p, 0, DELETE);
     world.act(p, "ClearProfile");
-    assert!(!world.ui_bools(p, "MonsterRulesMenuEnabled")[1]);
-    right_click(&mut world, p, 0, UNDO);
+    assert!(!world.ui_bool(p, "MonsterRulesCanUndo"));
+    world.act(p, UNDO);
     assert!(!shown(&mut world, p).contains(&"Snow Tusker".to_owned()));
 
     let (mut world, mut plugin) = listed("Leaver");
     let p = &mut plugin;
     world.ticks(p, 2);
-    right_click(&mut world, p, 0, DELETE);
+    on_rule(&mut world, p, 0, DELETE);
     world.fake.character = None;
     world.ticks(p, 2);
-    assert!(!world.ui_bools(p, "MonsterRulesMenuEnabled")[1]);
+    assert!(!world.ui_bool(p, "MonsterRulesCanUndo"));
 }
 
 #[test]
 fn undo_does_not_list_a_rule_added_again_twice() {
     let (mut world, mut plugin) = listed("Again");
     let p = &mut plugin;
-    right_click(&mut world, p, 0, DELETE);
+    on_rule(&mut world, p, 0, DELETE);
     enter(&mut world, p, "snow tusker");
-    right_click(&mut world, p, 0, UNDO);
+    world.act(p, UNDO);
     assert_eq!(
         specs(&mut world, p),
         ["DEFAULT", "Olthoi Ripper", "Tusker Guard", "Snow Tusker"]
@@ -628,7 +652,7 @@ fn undo_does_not_list_a_rule_added_again_twice() {
 fn rules_move_among_themselves_and_everything_else_does_not() {
     let (mut world, mut plugin) = listed("Mover");
     let p = &mut plugin;
-    right_click(&mut world, p, 2, MOVE_UP);
+    on_rule(&mut world, p, 2, MOVE_UP);
     assert_eq!(
         specs(&mut world, p),
         ["DEFAULT", "Snow Tusker", "Tusker Guard", "Olthoi Ripper"]
@@ -638,23 +662,75 @@ fn rules_move_among_themselves_and_everything_else_does_not() {
         "Tusker Guard",
         "the choice goes with the rule"
     );
-    right_click(&mut world, p, 0, MOVE_DOWN);
+    assert_eq!(world.ui_int(p, "SelectedMonsterRulesRow"), 1);
+    // So pressing it again moves the same rule on.
+    world.act(p, MOVE_UP);
     assert_eq!(
         specs(&mut world, p),
         ["DEFAULT", "Tusker Guard", "Snow Tusker", "Olthoi Ripper"]
     );
-    let before = specs(&mut world, p);
-    for (row, entry, said) in [
-        (0, MOVE_UP, "Tusker Guard is already first."),
-        (2, MOVE_DOWN, "Olthoi Ripper is already last."),
-        (3, MOVE_UP, "Everything else is always last."),
-        (3, MOVE_DOWN, "Everything else is always last."),
-        (3, DELETE, "Everything else cannot be deleted."),
+    on_rule(&mut world, p, 1, MOVE_DOWN);
+    assert_eq!(
+        specs(&mut world, p),
+        ["DEFAULT", "Tusker Guard", "Olthoi Ripper", "Snow Tusker"]
+    );
+}
+
+#[test]
+fn a_button_that_cannot_act_is_off_and_says_why() {
+    let (mut world, mut plugin) = listed("Presser");
+    let p = &mut plugin;
+    for (row, expected) in [
+        (0, [true, false, false, true]),
+        (1, [true, false, true, true]),
+        (2, [true, false, true, false]),
+        (3, [false, false, false, false]),
     ] {
-        right_click(&mut world, p, row, entry);
-        assert_eq!(line(&mut world, p), said);
-        assert_eq!(specs(&mut world, p), before, "{said}");
+        world.act_int(p, "SelectMonsterRulesRow", row);
+        assert_eq!(can_press(&mut world, p), expected, "row {row}");
     }
+    let before = specs(&mut world, p);
+    for (row, button, hint, why) in [
+        (
+            0,
+            MOVE_UP,
+            "MonsterRuleMoveUpHint",
+            "Snow Tusker is already first.",
+        ),
+        (
+            2,
+            MOVE_DOWN,
+            "MonsterRuleMoveDownHint",
+            "Tusker Guard is already last.",
+        ),
+        (
+            3,
+            MOVE_UP,
+            "MonsterRuleMoveUpHint",
+            "Everything else is always last.",
+        ),
+        (
+            3,
+            MOVE_DOWN,
+            "MonsterRuleMoveDownHint",
+            "Everything else is always last.",
+        ),
+        (
+            3,
+            DELETE,
+            "MonsterRuleDeleteHint",
+            "Everything else cannot be deleted.",
+        ),
+    ] {
+        on_rule(&mut world, p, row, button);
+        assert_eq!(specs(&mut world, p), before, "{why}");
+        assert_eq!(world.ui_text(p, hint), why);
+    }
+    world.act_int(p, "SelectMonsterRulesRow", 1);
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleDeleteHint"),
+        "Delete the rule for Olthoi Ripper."
+    );
 }
 
 // A profile whose DEFAULT row stands between two rules.
@@ -689,14 +765,14 @@ fn rules_move_past_a_default_row_that_keeps_its_place() {
         shown(&mut world, p),
         ["Snow Tusker", "Olthoi Ripper", "Everything else"]
     );
-    right_click(&mut world, p, 0, MOVE_DOWN);
+    on_rule(&mut world, p, 0, MOVE_DOWN);
     assert_eq!(
         specs(&mut world, p),
         ["Olthoi Ripper", "<DEFAULT>", "Snow Tusker"]
     );
-    right_click(&mut world, p, 1, DELETE);
+    on_rule(&mut world, p, 1, DELETE);
     assert_eq!(specs(&mut world, p), ["Olthoi Ripper", "<DEFAULT>"]);
-    right_click(&mut world, p, 0, UNDO);
+    on_rule(&mut world, p, 0, UNDO);
     assert_eq!(
         specs(&mut world, p),
         ["Olthoi Ripper", "<DEFAULT>", "Snow Tusker"]
@@ -888,7 +964,7 @@ fn a_rule_never_used_is_red_and_names_the_rule_that_hides_it() {
         "Never used: every olthoi, above it, always matches first."
     );
     // Moved above it, it is used.
-    right_click(&mut world, p, 2, MOVE_UP);
+    on_rule(&mut world, p, 2, MOVE_UP);
     assert_eq!(world.ui_list(p, "MonsterRulesMarks"), ["", "", "", "", ""]);
     assert_eq!(
         world.ui_text(p, "MonsterRuleNote"),

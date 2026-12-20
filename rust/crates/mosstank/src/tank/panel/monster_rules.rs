@@ -49,15 +49,6 @@ const CHARACTER_WIDTH: usize = 7;
 /// How many matches after the chosen one are named.
 const ALSO_SHOWN: usize = 6;
 
-/// The entries of the list's right-click menu, as the markup names them.
-mod menu {
-    pub(super) const DELETE: i32 = 0;
-    pub(super) const UNDO: i32 = 1;
-    // 2 is the line between.
-    pub(super) const MOVE_UP: i32 = 3;
-    pub(super) const MOVE_DOWN: i32 = 4;
-}
-
 /// The priorities a rule can have (the grid's cycle), with their captions.
 const PRIORITIES: [(i32, &str); 6] = [
     (4, "4 (first)"),
@@ -154,8 +145,6 @@ pub(crate) struct MonsterRulesState {
     notice_is_newer: bool,
     /// The chosen rule: its place in the rules.
     selected: usize,
-    /// The rule the right-click menu opened on, likewise.
-    menu_rule: Option<usize>,
     /// The last rule deleted here, and its place.
     removed: Option<(usize, MonsterRule)>,
     /// The monsters near the character, nearest first, a name once.
@@ -182,7 +171,6 @@ impl Default for MonsterRulesState {
             notice: "Type a monster's name, or pick one nearby.".to_owned(),
             notice_is_newer: false,
             selected: 0,
-            menu_rule: None,
             removed: None,
             nearby: Vec::new(),
             nearby_revision: 0,
@@ -252,7 +240,6 @@ impl MonsterRulesState {
     /// Another settings profile is loaded: its rules are others.
     pub(crate) fn profile_changed(&mut self) {
         self.selected = 0;
-        self.menu_rule = None;
         self.removed = None;
     }
 
@@ -275,22 +262,14 @@ impl MonsterRulesState {
         if self.selected > at {
             self.selected -= 1;
         }
-        self.menu_rule = match self.menu_rule {
-            Some(rule) if rule == at => None,
-            Some(rule) if rule > at => Some(rule - 1),
-            other => other,
-        };
     }
 
     /// Two rules changed places: the choice goes with its rule.
     pub(super) fn rules_swapped(&mut self, a: usize, b: usize) {
-        let kept = std::iter::once(&mut self.selected).chain(self.menu_rule.as_mut());
-        for rule in kept {
-            if *rule == a {
-                *rule = b;
-            } else if *rule == b {
-                *rule = a;
-            }
+        if self.selected == a {
+            self.selected = b;
+        } else if self.selected == b {
+            self.selected = a;
         }
     }
 
@@ -552,18 +531,29 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
                 .and_then(|row| i32::try_from(row).ok())
                 .unwrap_or(-1))
         }
-        "MonsterRulesMenuEnabled" => {
-            // The client reads these before the plugin hears which rule the
-            // menu opens on, so only Undo, which is no rule's own, goes grey.
-            let can_undo = cx.core.panel.monster_rules.removed.is_some();
-            Some(UiValue::BoolList(vec![true, can_undo, true, true, true]))
-        }
+        // The buttons under it.
+        "MonsterRuleCanDelete" => b(cx.why_not_delete().is_none()),
+        "MonsterRuleDeleteHint" => t(cx
+            .why_not_delete()
+            .unwrap_or_else(|| format!("Delete the rule for {}.", cx.chosen_name()))),
+        "MonsterRulesCanUndo" => b(cx.core.panel.monster_rules.removed.is_some()),
+        "MonsterRulesUndoHint" => t(match &cx.core.panel.monster_rules.removed {
+            Some((_, rule)) => format!("Put {} back in its place.", rule_name(rule)),
+            None => "No rule was deleted in this window yet.".to_owned(),
+        }),
+        "MonsterRuleCanMoveUp" => b(cx.move_goes_to(false).is_ok()),
+        "MonsterRuleMoveUpHint" => t(cx
+            .move_goes_to(false)
+            .err()
+            .unwrap_or_else(|| "Try this rule before the one above it.".to_owned())),
+        "MonsterRuleCanMoveDown" => b(cx.move_goes_to(true).is_ok()),
+        "MonsterRuleMoveDownHint" => t(cx
+            .move_goes_to(true)
+            .err()
+            .unwrap_or_else(|| "Try this rule after the one below it.".to_owned())),
 
         // The chosen rule.
-        "MonsterRuleTitle" => t(cx
-            .chosen_rule()
-            .map(|at| rule_name(&cx.core.settings.combat.rules[at]))
-            .unwrap_or_default()),
+        "MonsterRuleTitle" => t(cx.chosen_name()),
         "MonsterRuleNote" => t(cx.chosen_note().0),
         "MonsterRuleNoteColor" => {
             let colors = Colors::of(&cx.client.theme());
@@ -631,21 +621,10 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
                 cx.core.panel.monster_rules.selected = at;
             }
         }
-        "OpenMonsterRulesMenu" => {
-            cx.core.panel.monster_rules.menu_rule = cx.rule_at_row(arg.int());
-        }
-        "PickMonsterRulesMenu" => match (arg.int(), cx.core.panel.monster_rules.menu_rule) {
-            (menu::UNDO, _) => cx.undo_delete(),
-            (menu::DELETE, Some(at)) => cx.delete_rule(at),
-            (menu::MOVE_UP, Some(at)) => cx.move_rule(at, false),
-            (menu::MOVE_DOWN, Some(at)) => cx.move_rule(at, true),
-            (menu::DELETE | menu::MOVE_UP | menu::MOVE_DOWN, None) => {
-                // The menu opened below the rules.
-                let state = &mut cx.core.panel.monster_rules;
-                state.say("Right-click a rule to delete or move it.".to_owned());
-            }
-            _ => {}
-        },
+        "DeleteChosenMonsterRule" => cx.delete_chosen_rule(),
+        "UndoMonsterRuleDelete" => cx.undo_delete(),
+        "MoveChosenMonsterRuleUp" => cx.move_chosen_rule(false),
+        "MoveChosenMonsterRuleDown" => cx.move_chosen_rule(true),
 
         // The chosen rule.
         "SetMonsterRulePriority" => {
@@ -786,24 +765,43 @@ impl TankCx<'_> {
         Some(self.core.panel.monster_rules.selected.min(last))
     }
 
-    /// Delete: the rule goes, and can be put back.
-    fn delete_rule(&mut self, at: usize) {
+    /// The chosen rule as the window calls it.
+    fn chosen_name(&self) -> String {
+        self.chosen_rule()
+            .map(|at| rule_name(&self.core.settings.combat.rules[at]))
+            .unwrap_or_default()
+    }
+
+    /// Why the chosen rule cannot be deleted; none when it can.
+    fn why_not_delete(&self) -> Option<String> {
+        let can = self
+            .chosen_rule()
+            .is_some_and(|at| !self.core.settings.combat.rules[at].is_default());
+        (!can).then(|| format!("{EVERYTHING_ELSE} cannot be deleted."))
+    }
+
+    /// Delete: the chosen rule goes, and can be put back. The rule the
+    /// window then lists in its place is chosen, or the one before it when
+    /// only "Everything else" is left below.
+    fn delete_chosen_rule(&mut self) {
+        let Some(at) = self.chosen_rule() else {
+            return;
+        };
         let shown_in = display_order(&self.core.settings.combat.rules)
             .iter()
             .position(|rule| *rule == at);
         let Some(removed) = self.remove_monster_rule(at) else {
-            let state = &mut self.core.panel.monster_rules;
-            state.say(format!("{EVERYTHING_ELSE} cannot be deleted."));
             return;
         };
-        // The rule the window now lists in its place is chosen.
+        let rules = &self.core.settings.combat.rules;
+        let named = rules.iter().filter(|rule| !rule.is_default()).count();
         let next = shown_in
-            .and_then(|row| i32::try_from(row).ok())
-            .and_then(|row| self.rule_at_row(row));
+            .map(|row| row.min(named.saturating_sub(1)))
+            .and_then(|row| display_order(rules).get(row).copied());
         let state = &mut self.core.panel.monster_rules;
         state.selected = next.unwrap_or(state.selected);
         state.say(format!(
-            "Deleted {}. Right-click the list to undo.",
+            "Deleted {}. Undo delete puts it back.",
             rule_name(&removed)
         ));
         state.removed = Some((at, removed));
@@ -830,34 +828,39 @@ impl TankCx<'_> {
         self.core.request_profile_save();
     }
 
-    /// Move up, Move down: the rule changes places with the one the window
-    /// lists before or after it. DEFAULT keeps its place in the rules,
-    /// wherever that is.
-    fn move_rule(&mut self, at: usize, down: bool) {
+    /// The place Move up or Move down takes the chosen rule to: that of the
+    /// one the window lists before or after it. DEFAULT keeps its place in
+    /// the rules, wherever that is.
+    ///
+    /// # Errors
+    /// It cannot move: why, in words.
+    fn move_goes_to(&self, down: bool) -> Result<usize, String> {
         let rules = &self.core.settings.combat.rules;
-        let Some(name) = rules.get(at).map(rule_name) else {
-            return;
-        };
-        let movable: Vec<usize> = (0..rules.len())
+        let named: Vec<usize> = (0..rules.len())
             .filter(|place| !rules[*place].is_default())
             .collect();
-        let notice = match movable.iter().position(|place| *place == at) {
-            None => format!("{EVERYTHING_ELSE} is always last."),
-            Some(shown) => {
-                let (neighbour, end) = if down {
-                    (movable.get(shown + 1), "last")
-                } else {
-                    (shown.checked_sub(1).map(|row| &movable[row]), "first")
-                };
-                match neighbour {
-                    Some(&neighbour) => {
-                        self.swap_monster_rules(at, neighbour);
-                        format!("Moved {name}.")
-                    }
-                    None => format!("{name} is already {end}."),
-                }
-            }
+        let chosen = self.chosen_rule();
+        let Some(shown) = named.iter().position(|place| Some(*place) == chosen) else {
+            return Err(format!("{EVERYTHING_ELSE} is always last."));
         };
+        let (row, end) = if down {
+            (Some(shown + 1), "last")
+        } else {
+            (shown.checked_sub(1), "first")
+        };
+        row.and_then(|row| named.get(row).copied())
+            .ok_or_else(|| format!("{} is already {end}.", self.chosen_name()))
+    }
+
+    /// Move up, Move down: the chosen rule changes places and stays chosen.
+    fn move_chosen_rule(&mut self, down: bool) {
+        let (Some(at), Ok(neighbour)) = (self.chosen_rule(), self.move_goes_to(down)) else {
+            return;
+        };
+        let notice = format!("Moved {}.", self.chosen_name());
+        // The choice is the rule shown, also when it was kept past the end.
+        self.core.panel.monster_rules.selected = at;
+        self.swap_monster_rules(at, neighbour);
         self.core.panel.monster_rules.say(notice);
     }
 

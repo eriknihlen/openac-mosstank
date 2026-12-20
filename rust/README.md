@@ -126,9 +126,10 @@ of the same profile, so a change in one shows in the other.
   matches; its place in the profile does not change. A rule that an earlier
   one always takes the monster from is red, marked `!`, and a name the game
   database does not have is marked `?`; select it to read why.
-- A click only selects a rule. **Right-click** one to delete it, or to move it
-  up or down; **Undo delete** puts the last one deleted back in its place,
-  until the profile changes or you log out.
+- A click only selects a rule. The buttons under the list act on the selected
+  one: **Delete**, **Move up** and **Move down**. **Undo delete** puts the last
+  one deleted back in its place, until the profile changes or you log out. A
+  button that cannot act now is greyed out, and its tooltip says why.
 - On the right, the selected rule in words: switches for what it casts, menus
   for its priority, element, weapon, off hand and pet.
 
