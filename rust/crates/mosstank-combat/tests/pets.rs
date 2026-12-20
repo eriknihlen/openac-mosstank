@@ -943,6 +943,10 @@ fn a_summon_the_server_fails_waits_for_its_answer_and_then_the_retry_clock() {
     rule.set_running(&mut client, false);
     assert!(!valid(&mut rule, &mut client, &settings, 0.3));
 
+    assert_eq!(
+        rule.last_summon().map(|choice| choice.device.object_id),
+        Some(1)
+    );
     // The server answers the summon with an error and starts no cooldown.
     client.completion = ItemUseCompletion {
         revision: 1,
@@ -951,6 +955,8 @@ fn a_summon_the_server_fails_waits_for_its_answer_and_then_the_retry_clock() {
         weenie_error: 0x0402,
     };
     assert!(!valid(&mut rule, &mut client, &settings, 0.3));
+    // Nothing went out with it (register COMBAT-11).
+    assert_eq!(rule.last_summon(), None);
     assert!(!valid(&mut rule, &mut client, &settings, 0.3));
     assert!(valid(
         &mut rule,
@@ -1243,8 +1249,15 @@ fn the_servers_mastery_refusal_marks_the_essence_and_the_next_choice_takes_anoth
     };
 
     assert!(valid(&mut rule, &mut client, &settings, 0.3));
+    // The refused one never went out (register COMBAT-11).
+    assert_eq!(rule.last_summon(), None);
     rule.set_running(&mut client, true);
     assert_eq!(client.uses, [1, 2]);
+    // The summon that went out is the second.
+    assert_eq!(
+        rule.last_summon().map(|choice| choice.device.object_id),
+        Some(2)
+    );
     rule.set_running(&mut client, false);
 
     // And on every choice after it.

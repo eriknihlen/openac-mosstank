@@ -372,22 +372,47 @@ fn usability(
     summoning: u32,
     refused_types: &HashSet<u32>,
 ) -> Usability {
-    if properties.int(USE_REQUIRES_LEVEL_PROPERTY).unwrap_or(0) > character.level {
-        return Usability::Unusable;
+    match pass_over(item, properties, character, summoning, refused_types) {
+        None => Usability::Usable,
+        Some(PassOver::Mastery(_)) => Usability::WrongMastery,
+        Some(_) => Usability::Unusable,
+    }
+}
+
+/// Why an essence cannot be used now, the first reason in the order the
+/// summoner checks.
+enum PassOver {
+    Level(i32),
+    Skill(i32),
+    NoUses,
+    Refused,
+    Mastery(i32),
+}
+
+fn pass_over(
+    item: &InventoryItem,
+    properties: &ItemProperties,
+    character: &CharacterInfo,
+    summoning: u32,
+    refused_types: &HashSet<u32>,
+) -> Option<PassOver> {
+    let level = properties.int(USE_REQUIRES_LEVEL_PROPERTY).unwrap_or(0);
+    if level > character.level {
+        return Some(PassOver::Level(level));
     }
     if i64::from(item.use_requires_skill_level) > i64::from(summoning) {
-        return Usability::Unusable;
+        return Some(PassOver::Skill(item.use_requires_skill_level));
     }
     if structure(item, properties, 9999) == 0 {
-        return Usability::Unusable;
+        return Some(PassOver::NoUses);
     }
     if refused_types.contains(&item.weenie_class_id) {
-        return Usability::Unusable;
+        return Some(PassOver::Refused);
     }
     if item.summoning_mastery != 0 && item.summoning_mastery != character.summoning_mastery {
-        return Usability::WrongMastery;
+        return Some(PassOver::Mastery(item.summoning_mastery));
     }
-    Usability::Usable
+    None
 }
 
 /// Why the summoner would pass an essence over now, in words, for the
@@ -400,26 +425,18 @@ pub fn unusable_reason(
     summoning: u32,
     refused_types: &HashSet<u32>,
 ) -> Option<String> {
-    let level = properties.int(USE_REQUIRES_LEVEL_PROPERTY).unwrap_or(0);
-    if level > character.level {
-        return Some(format!("needs level {level}"));
-    }
-    if i64::from(item.use_requires_skill_level) > i64::from(summoning) {
-        return Some(format!("needs Summoning {}", item.use_requires_skill_level));
-    }
-    if structure(item, properties, 9999) == 0 {
-        return Some("no uses left".to_owned());
-    }
-    if item.summoning_mastery != 0 && item.summoning_mastery != character.summoning_mastery {
-        return Some(mastery_name(item.summoning_mastery).map_or_else(
-            || "another summoning mastery".to_owned(),
-            |name| format!("{name} only"),
-        ));
-    }
-    if refused_types.contains(&item.weenie_class_id) {
-        return Some("refused by the server (another mastery)".to_owned());
-    }
-    None
+    Some(
+        match pass_over(item, properties, character, summoning, refused_types)? {
+            PassOver::Level(level) => format!("needs level {level}"),
+            PassOver::Skill(skill) => format!("needs Summoning {skill}"),
+            PassOver::NoUses => "no uses left".to_owned(),
+            PassOver::Refused => "refused by the server (another mastery)".to_owned(),
+            PassOver::Mastery(mastery) => mastery_name(mastery).map_or_else(
+                || "another summoning mastery".to_owned(),
+                |name| format!("{name} only"),
+            ),
+        },
+    )
 }
 
 /// A summoning mastery's name.
@@ -917,6 +934,10 @@ impl SummonPetRule {
             if memory.refused_types.insert(essence.weenie_class_id) {
                 warn_wrong_mastery(&mut memory.warned_types, warn, automation, essence);
             }
+            // What was refused did not go out.
+            let refused = essence.weenie_class_id;
+            self.last_summon
+                .take_if(|choice| choice.device.weenie_class_id == refused);
         }
     }
 
@@ -931,6 +952,10 @@ impl SummonPetRule {
             self.awaiting_device = 0;
             if completion.weenie_error != 0 {
                 self.retry_at = self.now + SUMMON_REFUSAL_RETRY_SECONDS;
+                // The summon failed: nothing went out with it.
+                let failed = completion.source_id;
+                self.last_summon
+                    .take_if(|choice| choice.device.object_id == failed);
             }
             return;
         }

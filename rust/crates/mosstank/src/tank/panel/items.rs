@@ -22,6 +22,8 @@ use crate::tank::TankCx;
 const ITEM_NAME_COLOR: u32 = 0x00E8_DEC3;
 /// An Items row's name when the item is kept without buffs.
 const NO_BUFFS_ITEM_NAME_COLOR: u32 = 0x00FF_0000;
+/// The Hands cell of a summoning essence's row.
+const PET_HANDS: &str = "Pet";
 /// The int property holding where an item may be wielded.
 const VALID_LOCATIONS_PROPERTY: u32 = 9;
 /// The `MaterialType` int property.
@@ -593,7 +595,7 @@ impl TankCx<'_> {
                 }
             };
             let hand = if pet {
-                "Pet"
+                PET_HANDS
             } else if show_hands {
                 let uses = item_use_specifiers::uses_for(&self.core.settings.combat, object_id);
                 item_use_specifiers::label(uses).unwrap_or_default()
@@ -892,6 +894,10 @@ impl TankCx<'_> {
         let (false, Some(object_id)) = (items.hands[at].is_empty(), items.object_ids[at]) else {
             return;
         };
+        // An essence is used by no hand: its cell only says it is a pet.
+        if items.hands[at] == PET_HANDS {
+            return;
+        }
         let combat = &mut self.core.settings.combat;
         let next =
             item_use_specifiers::cycle_next(item_use_specifiers::uses_for(combat, object_id));

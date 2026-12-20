@@ -55,7 +55,8 @@ pub(crate) struct ItemWeapons {
     /// What is said of the elements nothing covers, in two rows.
     gap: [String; 2],
     /// What the essence rows were worked out against: the last summon, the
-    /// character's level and Summoning, and the essence types refused.
+    /// character's level, Summoning and mastery, and the essence types
+    /// refused.
     pet_state: PetState,
 }
 
@@ -65,6 +66,7 @@ struct PetState {
     last_summon: u32,
     level: i32,
     summoning: u32,
+    mastery: i32,
     refused: usize,
 }
 
@@ -78,6 +80,8 @@ struct Columns {
     name_colors: Vec<Option<u32>>,
     /// The items the cells are of.
     object_ids: Vec<u32>,
+    /// The summoning line under the buttons.
+    summon_line: String,
 }
 
 impl ItemWeapons {
@@ -120,7 +124,7 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "ItemSpecialColumn" => tl(cx.weapon_columns().specials.clone()),
         "ItemElementGap1" => t(cx.core.panel.item_weapons.gap[0].clone()),
         "ItemElementGap2" => t(cx.core.panel.item_weapons.gap[1].clone()),
-        "ItemSummonLine" => t(cx.summon_line()),
+        "ItemSummonLine" => t(cx.weapon_columns().summon_line.clone()),
         _ => None,
     }
 }
@@ -179,6 +183,7 @@ impl TankCx<'_> {
             columns.specials.push(special);
             columns.name_colors.push(None);
         }
+        columns.summon_line = self.summon_line();
         columns
     }
 
@@ -193,6 +198,7 @@ impl TankCx<'_> {
                 .map_or(0, |choice| choice.device.object_id),
             level: automation.character().level,
             summoning: summoning_level(automation),
+            mastery: automation.character().summoning_mastery,
             refused: self.core.summon_pet.refused_types().len(),
         }
     }
@@ -257,7 +263,7 @@ impl TankCx<'_> {
 
     /// The summoning line under the page's buttons: the essence the last
     /// summon went out with and the monster it was for.
-    pub(super) fn summon_line(&mut self) -> String {
+    fn summon_line(&mut self) -> String {
         let Some(choice) = self.core.summon_pet.last_summon().cloned() else {
             return String::new();
         };
