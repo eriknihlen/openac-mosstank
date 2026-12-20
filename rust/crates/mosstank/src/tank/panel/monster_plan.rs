@@ -245,7 +245,7 @@ impl TankCx<'_> {
                 return format!("None: it needs a wand, and {NO_WAND_LISTED}; the macro stops");
             }
             ForeseenAttack::NoWand { debuff: Some(_) } => {
-                return "None: the macro stops there".to_owned();
+                return "None: the macro stops until you add a wand".to_owned();
             }
             ForeseenAttack::With {
                 weapon,

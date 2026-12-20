@@ -238,6 +238,17 @@ enum PutBack {
     In(f64, String),
 }
 
+/// A name in a notice: the line has room for about a hundred letters.
+fn shortened(name: &str) -> String {
+    const MOST: usize = 50;
+    if name.chars().count() <= MOST {
+        return name.to_owned();
+    }
+    let mut short: String = name.chars().take(MOST - 1).collect();
+    short.push('\u{2026}');
+    short
+}
+
 /// How long the box stays empty before the text comes back: long enough for
 /// a window drawn five times a second to have seen it empty, as two values
 /// that arrive together are to the client one that did not change.
@@ -1332,7 +1343,7 @@ impl TankCx<'_> {
         let why_not = match &searched.answer {
             Answer::BadExpression(error) => error.clone(),
             Answer::NoDatabase => "The monster list is not downloaded yet.".to_owned(),
-            _ => format!("No monster matches \"{}\".", typed.trim()),
+            _ => format!("No monster matches \"{}\".", shortened(typed.trim())),
         };
         let spec = match chosen {
             Some(chosen) => suggestion_spec(chosen, &self.core.panel.monster_rules.facts),
@@ -1393,13 +1404,13 @@ impl TankCx<'_> {
     /// says what happened; whether it was added.
     fn add_to_rules(&mut self, spec: &str) -> bool {
         let (chosen, notice, added) = if let Some(listed) = self.rule_listing(spec) {
-            let name = rule_name(&self.core.settings.combat.rules[listed]);
+            let name = shortened(&rule_name(&self.core.settings.combat.rules[listed]));
             (Some(listed), format!("{name} is already listed."), false)
         } else if let Err(error) = self.append_monster_rule(spec) {
             (None, error, false)
         } else {
             let rules = &self.core.settings.combat.rules;
-            let name = rules.last().map(rule_name).unwrap_or_default();
+            let name = shortened(&rules.last().map(rule_name).unwrap_or_default());
             (Some(rules.len() - 1), format!("Added {name}."), true)
         };
         let state = &mut self.core.panel.monster_rules;

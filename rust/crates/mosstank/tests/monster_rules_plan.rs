@@ -375,7 +375,7 @@ fn missing_ammunition_and_a_missing_wand_are_said() {
         rows(&mut world, p)[1..],
         [
             "Debuffs: Imperil needs a wand, and none you carry is on the Items page",
-            "Attack: None: the macro stops there",
+            "Attack: None: the macro stops until you add a wand",
         ]
     );
 }

@@ -361,6 +361,26 @@ fn enter_that_adds_nothing_says_why_and_puts_the_text_back() {
     assert_eq!(told_of_the_box(&mut world, p, 30), [""]);
 }
 
+/// A long text is shortened, so that the line has room for what matters.
+#[test]
+fn a_long_text_leaves_room_for_nothing_was_added() {
+    let (mut world, mut plugin) = opened("Longwinded");
+    let p = &mut plugin;
+    let long = format!("maxhp>{}", "1".repeat(80));
+    add_as_typed(&mut world, p, &long);
+    for text in ["q".repeat(120), long] {
+        enter(&mut world, p, &text);
+        let said = line(&mut world, p);
+        assert!(said.ends_with(". Nothing was added."), "{said}");
+        assert!(
+            said.contains('\u{2026}') && said.chars().count() < 100,
+            "{said}"
+        );
+        assert_eq!(world.ui_text(p, "MonsterRulesDraft"), text);
+        type_text(&mut world, p, "");
+    }
+}
+
 #[test]
 fn enter_adds_nothing_when_no_monster_matches_but_add_does() {
     let (mut world, mut plugin) = opened("Nobody");
