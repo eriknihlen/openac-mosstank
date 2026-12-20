@@ -1818,7 +1818,8 @@ fn the_monster_rules_controls_line_up_and_have_tooltips() {
 }
 
 // The four buttons fill the width under the list, each off while it cannot
-// act and with a tooltip of its own; the client never says which rule a
+// act. The client shows no tooltip for a control that is off, so behind each
+// lies a label of its size with the same tooltip. It never says which rule a
 // right click was on, so there is no menu.
 #[test]
 fn the_monster_rules_list_has_its_buttons_under_it() {
@@ -1826,21 +1827,36 @@ fn the_monster_rules_list_has_its_buttons_under_it() {
     let root = document.root_element();
     assert_eq!(descendants_named(root, "contextmenu").count(), 0);
     let list = only(root, "list", "onchange", "{SelectMonsterRulesRow}");
-    let mut right = number(list, "x");
-    let top = number(list, "y") + number(list, "h");
-    for (index, caption) in ["Delete", "Undo delete", "Move up", "Move down"]
-        .iter()
-        .enumerate()
-    {
-        let button = only(root, "button", "text", caption);
-        assert_eq!(attr(button, "anchor"), Some("left bottom"), "{caption}");
-        let gap = if index == 0 { 0.0 } else { 6.0 };
-        assert_eq!(number(button, "x"), right + gap, "{caption}");
-        assert_eq!(number(button, "y"), top + 8.0, "{caption}");
-        right = number(button, "x") + number(button, "w");
+    let captions = ["Delete", "Undo delete", "Move up", "Move down"];
+    let buttons = captions.map(|caption| only(root, "button", "text", caption));
+    let front = buttons[0].parent_element().unwrap();
+    let hint = attr(buttons[0], "tooltip").unwrap();
+    let back = only(root, "label", "tooltip", hint)
+        .parent_element()
+        .unwrap();
+    assert!(back.next_siblings().any(|row| row == front), "drawn behind");
+    for row in [back, front] {
+        assert_eq!(number(row, "x"), number(list, "x"));
+        assert_eq!(number(row, "w"), number(list, "w"));
+        assert_eq!(
+            number(row, "y"),
+            number(list, "y") + number(list, "h") + 8.0
+        );
+        assert_eq!(attr(row, "anchor"), Some("left bottom"));
+    }
+    let gap = number(back, "gap");
+    let mut left = 0.0;
+    for (button, label) in buttons.into_iter().zip(named(back, "label")) {
+        let caption = text(button);
+        assert_eq!(number(button, "x"), left, "{caption}");
+        left += number(button, "w") + gap;
+        // The labels share the width the gaps leave in proportion.
+        for (of_label, of_button) in [("grow", "w"), ("h", "h"), ("tooltip", "tooltip")] {
+            assert_eq!(attr(label, of_label), attr(button, of_button), "{caption}");
+        }
         for bound in ["enabled", "tooltip"] {
             assert!(attr(button, bound).unwrap().starts_with('{'), "{caption}");
         }
     }
-    assert_eq!(right, number(list, "x") + number(list, "w"));
+    assert_eq!(left - gap, number(list, "w"));
 }

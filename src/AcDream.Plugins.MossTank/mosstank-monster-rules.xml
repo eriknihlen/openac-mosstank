@@ -57,14 +57,24 @@
       <column type="text" width="252" header="Monster" items="{MonsterRulesNames}" colors="{MonsterRulesNameColors}" />
       <column type="text" width="94" header="Damage" items="{MonsterRulesDamages}" />
     </list>
-    <button x="10" y="409" w="74" h="22" text="Delete" onclick="{DeleteChosenMonsterRule}" enabled="{MonsterRuleCanDelete}"
-            anchor="left bottom" tooltip="{MonsterRuleDeleteHint}" />
-    <button x="90" y="409" w="96" h="22" text="Undo delete" onclick="{UndoMonsterRuleDelete}" enabled="{MonsterRulesCanUndo}"
-            anchor="left bottom" tooltip="{MonsterRulesUndoHint}" />
-    <button x="192" y="409" w="82" h="22" text="Move up" onclick="{MoveChosenMonsterRuleUp}" enabled="{MonsterRuleCanMoveUp}"
-            anchor="left bottom" tooltip="{MonsterRuleMoveUpHint}" />
-    <button x="280" y="409" w="90" h="22" text="Move down" onclick="{MoveChosenMonsterRuleDown}" enabled="{MonsterRuleCanMoveDown}"
-            anchor="left bottom" tooltip="{MonsterRuleMoveDownHint}" />
+    <!-- The chosen rule's buttons. The client shows no tooltip for a control that
+         is off, so behind each lies an empty label that says why it is. -->
+    <group layout="row" gap="6" x="10" y="409" w="360" h="22" anchor="left bottom">
+      <label grow="74" h="22" text="" tooltip="{MonsterRuleDeleteHint}" />
+      <label grow="96" h="22" text="" tooltip="{MonsterRulesUndoHint}" />
+      <label grow="82" h="22" text="" tooltip="{MonsterRuleMoveUpHint}" />
+      <label grow="90" h="22" text="" tooltip="{MonsterRuleMoveDownHint}" />
+    </group>
+    <group x="10" y="409" w="360" h="22" anchor="left bottom">
+      <button x="0" y="0" w="74" h="22" text="Delete" onclick="{DeleteChosenMonsterRule}" enabled="{MonsterRuleCanDelete}"
+              tooltip="{MonsterRuleDeleteHint}" />
+      <button x="80" y="0" w="96" h="22" text="Undo delete" onclick="{UndoMonsterRuleDelete}" enabled="{MonsterRulesCanUndo}"
+              tooltip="{MonsterRulesUndoHint}" />
+      <button x="182" y="0" w="82" h="22" text="Move up" onclick="{MoveChosenMonsterRuleUp}" enabled="{MonsterRuleCanMoveUp}"
+              tooltip="{MonsterRuleMoveUpHint}" />
+      <button x="270" y="0" w="90" h="22" text="Move down" onclick="{MoveChosenMonsterRuleDown}" enabled="{MonsterRuleCanMoveDown}"
+              tooltip="{MonsterRuleMoveDownHint}" />
+    </group>
 
     <!-- The chosen rule. Labels in one column, menus in the next. -->
     <group x="384" y="80" w="346" h="354" anchor="left top right">
