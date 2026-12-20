@@ -96,7 +96,9 @@ pub fn pet_score(pet: PetDamage, ratings: PetRatings) -> f64 {
 }
 
 /// Essence type, average hit, highest hit, strikes a second; by type.
+/// Generated numbers, some of which happen to be near a constant like pi/8.
 #[rustfmt::skip]
+#[allow(clippy::approx_constant)]
 const PETS: &[(u32, f32, f32, f32)] = &[
     (48878, 68.44, 91.25, 0.4454), // Copper Golem Essence
     (48880, 232.97, 310.62, 0.5098), // Coral Golem Essence
