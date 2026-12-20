@@ -221,7 +221,12 @@ fn each_kind_of_weapon_shows_its_element_and_its_own_kind_of_strength() {
     assert_eq!(row(&mut world, p, "Plain Wand"), ["Spell", "+12%", ""]);
     // What is no weapon has none of it.
     assert_eq!(row(&mut world, p, "Round Shield"), EMPTY);
-    assert_eq!(row(&mut world, p, "Wasp Essence"), EMPTY);
+    // An essence has its pet's: the element, and a score only for a pet
+    // the table knows.
+    assert_eq!(
+        row(&mut world, p, "Wasp Essence"),
+        ["Bludgeon", "?", "No bonuses"]
+    );
 }
 
 #[test]
@@ -427,9 +432,19 @@ fn the_names_are_in_the_text_colour_of_the_theme() {
         b: 0x20,
         a: 0xFF,
     };
-    // The fake names no buffs, so every item is kept without.
+    // The fake names no buffs, so every item is kept without; an essence is
+    // never buffed, so its row says nothing of buffs.
     theme(&mut world, Some(ink));
-    assert_eq!(world.ui_uints(p, "ItemNameColors"), [0x00FF_0000; 5]);
+    assert_eq!(
+        world.ui_uints(p, "ItemNameColors"),
+        [
+            0x00FF_0000,
+            0x00FF_0000,
+            0x00FF_0000,
+            0x00FF_0000,
+            0xFF2A_2520
+        ]
+    );
     world
         .automation()
         .catalog_spells
@@ -517,4 +532,98 @@ fn the_gap_is_worked_out_only_while_the_page_is_shown() {
     assert_eq!(gap(&mut world, p), ARROW_GAP);
     world.act(p, "ShowItems");
     assert_eq!(gap(&mut world, p), "Checking weapons...");
+}
+
+// ── Summoning essences (register COMBAT-11) ─────────────────────────────
+
+const KNATH: u32 = 0x5000_0010;
+const SPARE_KNATH: u32 = 0x5000_0011;
+const KNATH_NAME: &str = "Acid K'nath Essence (180)";
+
+/// A level-180 K'nath essence that asks for Summoning 400.
+fn knath(id: u32) -> InventoryItem {
+    InventoryItem {
+        pet_class: 1,
+        weenie_class_id: 49287,
+        structure: 50,
+        maximum_structure: 50,
+        use_requires_skill: 54,
+        use_requires_skill_level: 400,
+        ..common::item(id, KNATH_NAME, 0x80)
+    }
+}
+
+/// An essence's appraisal: its level and its pet's damage, critical and
+/// critical damage ratings.
+fn essence_appraisal(level: i32, [damage, critical, critical_damage]: [i32; 3]) -> ItemProperties {
+    ItemProperties {
+        ints: vec![
+            (92, 50),
+            (91, 50),
+            (369, level),
+            (370, damage),
+            (372, critical),
+            (374, critical_damage),
+        ],
+        ..ItemProperties::default()
+    }
+}
+
+fn set_summoning(world: &mut World, current: u32) {
+    let skills = &mut world.automation().skills;
+    skills.retain(|skill| skill.skill_id != 54);
+    skills.push(skill(54, "Summoning", current));
+}
+
+#[test]
+fn add_my_summons_lists_every_essence_carried_once() {
+    let (mut world, mut plugin) = armed();
+    let p = &mut plugin;
+    world.automation().item_entries.push(knath(KNATH));
+    world.automation().item_entries.push(knath(SPARE_KNATH));
+    world.act(p, "AddMySummons");
+    let names = world.ui_list(p, "ItemNameColumn");
+    let count = |start: &str| names.iter().filter(|name| name.starts_with(start)).count();
+    assert_eq!(count("Acid K'nath"), 2, "{names:?}");
+    assert_eq!(count("Wasp Essence"), 1, "{names:?}");
+    // One notice for all of them (this world has no profile to save to).
+    let notice = world.ui_text(p, "ProfileNotice");
+    assert!(notice.starts_with("Added 2 summoning essences"), "{notice}");
+    world.act(p, "AddMySummons");
+    assert_eq!(
+        world.ui_text(p, "ProfileNotice"),
+        "Every summoning essence you carry is already listed."
+    );
+}
+
+#[test]
+fn an_essence_row_shows_its_pet_score_and_bonuses_or_why_it_is_passed_over() {
+    let (mut world, mut plugin) = armed();
+    let p = &mut plugin;
+    world.automation().level = 200;
+    set_summoning(&mut world, 450);
+    world.automation().item_entries.push(knath(KNATH));
+    world.act(p, "AddMySummons");
+    appraised(&mut world, p, KNATH, essence_appraisal(180, [12, 9, 14]));
+    look(&mut world, p);
+    assert_eq!(
+        row(&mut world, p, KNATH_NAME),
+        ["Acid", "Score 542", "Dmg 12, Crit 9, Crit dmg 14"]
+    );
+    let at = world
+        .ui_list(p, "ItemNameColumn")
+        .iter()
+        .position(|name| name == KNATH_NAME)
+        .unwrap();
+    assert_eq!(world.ui_uints(p, "ItemNameColors")[at], 0x00E8_DEC3);
+    // The skill falls short: the row turns grey and says why.
+    set_summoning(&mut world, 300);
+    look(&mut world, p);
+    assert_eq!(
+        row(&mut world, p, KNATH_NAME),
+        ["Acid", "Score 542", "Can't use: needs Summoning 400"]
+    );
+    assert_eq!(world.ui_uints(p, "ItemNameColors")[at], 0x007A_7466);
+    // Nothing has been summoned yet.
+    assert_eq!(world.ui_text(p, "ItemSummonLine"), "");
 }

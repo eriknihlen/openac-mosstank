@@ -341,6 +341,12 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "ItemRows" | "ItemNameColumn" => tl(rows.rows.clone()),
         "ItemNameColors" => {
             let mut colors = rows.name_colors.clone();
+            let pets = cx.pet_name_colors();
+            for (color, pet) in colors.iter_mut().zip(pets) {
+                if let Some(pet) = pet {
+                    *color = pet;
+                }
+            }
             if let Some(palette) = cx.client.theme().palette {
                 let text = super::monster_rules::argb(&palette.text);
                 for color in &mut colors {
@@ -407,6 +413,7 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
     match name {
         "AddSelectedItem" => cx.begin_profile_item_addition(false, false),
         "AddSelectedItemNoBuffs" => cx.begin_profile_item_addition(false, true),
+        "AddMySummons" => cx.add_my_summons(),
         "AddSelectedConsumable" => cx.begin_profile_item_addition(true, false),
         "AddAllPeas" => cx.add_all_peas(),
         "SelectItemRow" => {
@@ -563,6 +570,11 @@ impl TankCx<'_> {
             }
             listed.push(object_id);
             let held = owned.iter().any(|item| item.object_id == object_id);
+            // An essence is never buffed, so its row says nothing of buffs.
+            let pet = owned
+                .iter()
+                .find(|item| item.object_id == object_id)
+                .is_some_and(is_pet_device);
             let (name, shown, show_hands) = match self.known_item(owned, object_id) {
                 Some((name, valid_locations)) => {
                     self.core
@@ -580,7 +592,9 @@ impl TankCx<'_> {
                     (invalid.clone(), invalid, true)
                 }
             };
-            let hand = if show_hands {
+            let hand = if pet {
+                "Pet"
+            } else if show_hands {
                 let uses = item_use_specifiers::uses_for(&self.core.settings.combat, object_id);
                 item_use_specifiers::label(uses).unwrap_or_default()
             } else {
@@ -593,7 +607,8 @@ impl TankCx<'_> {
                 .item_enchant_rows
                 .iter()
                 .find(|row| row.is_profiled_item_row() && row.object_id == Some(object_id))
-                .is_some_and(|row| row.spell_id == Some(u32::MAX));
+                .is_some_and(|row| row.spell_id == Some(u32::MAX))
+                && !pet;
             page.held_names.push(held.then(|| shown.clone()));
             page.rows.push(if no_buffs {
                 format!("{shown} (NO BUFFS)")
@@ -982,8 +997,63 @@ impl TankCx<'_> {
         }
     }
 
+    /// "Add my summons": every summoning essence carried that the page does
+    /// not list yet, without buffs, as Add takes one; then one save. The
+    /// summoner itself passes over an essence the character cannot use, so
+    /// none is left out here; the scan of listed items appraises them.
+    fn add_my_summons(&mut self) {
+        let owned = self.client.rules().owned_items_shared();
+        let essences: Vec<InventoryItem> = owned
+            .iter()
+            .filter(|item| is_pet_device(item) && !self.is_on_page(item, false))
+            .cloned()
+            .collect();
+        if essences.is_empty() {
+            let any = owned.iter().any(is_pet_device);
+            self.announce_profile_notice(if any {
+                "Every summoning essence you carry is already listed."
+            } else {
+                "You carry no summoning essence."
+            });
+            return;
+        }
+        for essence in &essences {
+            self.stage_profile_item(essence, true);
+        }
+        self.refresh_item_editors();
+        let added = match essences.as_slice() {
+            [one] => format!("Added {}", one.name),
+            many => format!("Added {} summoning essences", many.len()),
+        };
+        let notice = if self.core.save_profile(self.client) {
+            format!("{added}.")
+        } else {
+            self.unsaved_profile_notice(&added)
+        };
+        self.announce_profile_notice(&notice);
+    }
+
     /// `CommitProfileItem`: written first, reported second.
     fn commit_profile_item(&mut self, item: &InventoryItem, no_buffs: bool) -> Result<(), String> {
+        self.stage_profile_item(item, no_buffs);
+        self.refresh_item_editors();
+        let added = if no_buffs {
+            format!("Added {} (no buffs)", item.name)
+        } else {
+            format!("Added {}", item.name)
+        };
+        let saved = self.core.save_profile(self.client);
+        let notice = if saved {
+            format!("{added}.")
+        } else {
+            self.unsaved_profile_notice(&added)
+        };
+        self.announce_profile_notice(&notice);
+        if saved { Ok(()) } else { Err(notice) }
+    }
+
+    /// The profile's lists take an item, unsaved.
+    fn stage_profile_item(&mut self, item: &InventoryItem, no_buffs: bool) {
         let combat = &mut self.core.settings.combat;
         if combat.combat_item_object_ids.insert(item.object_id) {
             combat.combat_item_order_ids.push(item.object_id);
@@ -1017,20 +1087,6 @@ impl TankCx<'_> {
                 spell_id: Some(u32::MAX),
             });
         }
-        self.refresh_item_editors();
-        let added = if no_buffs {
-            format!("Added {} (no buffs)", item.name)
-        } else {
-            format!("Added {}", item.name)
-        };
-        let saved = self.core.save_profile(self.client);
-        let notice = if saved {
-            format!("{added}.")
-        } else {
-            self.unsaved_profile_notice(&added)
-        };
-        self.announce_profile_notice(&notice);
-        if saved { Ok(()) } else { Err(notice) }
     }
 
     /// `PopulateItemEnchantRows`.

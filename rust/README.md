@@ -137,6 +137,26 @@ then covers every element, as the spell is of the one the rule asks for. A void
 or drain mage's spells have no element to miss, so nothing is said. It says
 `Checking weapons...` until all of them are appraised.
 
+## Summoning essences on the Items page
+
+**Add my summons** lists every summoning essence you carry. You need not sort
+out the ones you cannot use: the summoner passes over an essence your level,
+Summoning skill or mastery does not allow and one with no uses left, and the
+page shows such a row greyed, with the reason in the Special column. Essences
+looted later need another press.
+
+Of the ones you can use, the summoner takes the element that suits the
+monster, then the higher pet level, then the higher **pet score**: the pet's
+estimated damage a second with the essence's bonuses (Damage, Crit and Crit
+damage). Higher is better. The score counts the pet's own hit (its kind and
+level), how often it attacks, and the bonuses; it leaves out the monster's
+armour and resistances, which are the same for every pet. An essence whose pet
+MossTank does not know shows `?` and keeps its place in the list. The row of
+the essence the last summon went out with is green, and the line under the
+buttons says which pet went out and for which monster. Selecting an essence
+prints the same score at the end of its info line (`docs/divergences.md`,
+COMBAT-11).
+
 ## The Monster Rules window
 
 The rules of the Monsters page, for people who would rather not read its

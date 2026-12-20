@@ -431,7 +431,11 @@ fn the_items_tab_is_vtanks_plus_the_remove_button_and_the_weapon_switch() {
     let group = page(document.root_element(), "ItemsVisible");
     assert_eq!(named(group, "list").count(), 1);
     let buttons: Vec<&str> = named(group, "button").map(text).collect();
-    assert_eq!(buttons, ["Add", "Add (no buffs)", "Remove"]);
+    // MossTank's own "Add my summons" (register COMBAT-11).
+    assert_eq!(
+        buttons,
+        ["Add", "Add (no buffs)", "Add my summons", "Remove"]
+    );
     // MossTank's own switch (register COMBAT-10).
     let toggles: Vec<&str> = named(group, "toggle").map(text).collect();
     assert_eq!(toggles, ["Prefer the stronger of equal weapons"]);
@@ -507,9 +511,17 @@ fn the_items_page_names_the_elements_nothing_covers() {
     let document = document("mosstank.xml");
     let group = page(document.root_element(), "ItemsVisible");
     // Two rows of it, for all but one of the seven elements.
-    let rows: Vec<_> = named(group, "label").collect();
+    let rows: Vec<_> = named(group, "label")
+        .filter(|row| text(*row).starts_with("{ItemElementGap"))
+        .collect();
     let texts: Vec<&str> = rows.iter().map(|row| text(*row)).collect();
     assert_eq!(texts, ["{ItemElementGap1}", "{ItemElementGap2}"]);
+    // The summoning line stands under the buttons.
+    let summoning: Vec<&str> = named(group, "label")
+        .map(text)
+        .filter(|label| *label == "{ItemSummonLine}")
+        .collect();
+    assert_eq!(summoning.len(), 1);
     for row in rows {
         assert!(attr(row, "tooltip").is_some_and(|tooltip| tooltip.contains("ammunition")));
     }

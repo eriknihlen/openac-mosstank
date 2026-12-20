@@ -551,6 +551,14 @@ pub fn item_info(
         sb.push(']');
     }
 
+    // 28b. A summoning essence's pet score (MossTank's own, not Mag-Tools').
+    if item.is_pet_device()
+        && let Some(score) =
+            mosstank_data::pet_damage::essence_score(item.weenie_class_id, input.properties)
+    {
+        put!(sb, ", Score {:.0}", score.round());
+    }
+
     // 29. Keyrings.
     if class == ObjectClass::Misc && item.name.contains("Keyring") {
         let keys = v.long(key::KEYS_HELD);

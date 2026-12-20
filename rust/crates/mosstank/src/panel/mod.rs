@@ -245,13 +245,14 @@ pub const PUSH_INTERVAL_SECONDS: f64 = 0.1;
 /// the costly grids and pickers among them
 /// (register UI-1). A test holds each to the markup: every use of the
 /// value sits inside the part.
-pub const SHOWN_ONLY_WITH: [(&str, &str); 152] = [
+pub const SHOWN_ONLY_WITH: [(&str, &str); 153] = [
     ("ItemNameColors", "ItemsVisible"),
     ("ItemElementColumn", "ItemsVisible"),
     ("ItemStrengthColumn", "ItemsVisible"),
     ("ItemSpecialColumn", "ItemsVisible"),
     ("ItemElementGap1", "ItemsVisible"),
     ("ItemElementGap2", "ItemsVisible"),
+    ("ItemSummonLine", "ItemsVisible"),
     ("MacroProfileNames", "ProfilesVisible"),
     ("RouteProfileNames", "ProfilesVisible"),
     ("SelectedRouteProfile", "ProfilesVisible"),

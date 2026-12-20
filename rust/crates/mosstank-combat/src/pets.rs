@@ -14,6 +14,7 @@ use ac_plugin_abi::world::ItemProperties;
 use mosstank_automation::surface::SUMMONING_COOLDOWN_ID;
 use mosstank_automation::{Automation, RoomAhead};
 use mosstank_data::damage::MonsterDamageType;
+use mosstank_data::pet_damage::essence_score;
 use mosstank_dotnet::text::ordinal;
 use mosstank_meta::scheduler::MacroPassContext;
 use mosstank_settings::model::{CombatSettings, PetRangeMode};
@@ -164,7 +165,8 @@ pub fn in_items_page_order(
 /// The summon rule's choice (`SelectPet`): the nearest monster that also
 /// outranks every nearer one, once enough monsters want a pet; then the
 /// usable essence whose element suits it best, the higher level
-/// requirement winning a tie. `wrong_mastery` is told of each essence
+/// requirement winning a tie and then the higher pet score (an essence's
+/// ratings on its pet's hitting; register COMBAT-11). `wrong_mastery` is told of each essence
 /// passed over because the mastery it carries is not the character's, on
 /// every pass it is seen; the caller decides how often to say so.
 /// `refused_types` are the essence types (weenie classes) the server has
@@ -249,6 +251,7 @@ fn select_pet_within(
     let mut best: Option<InventoryItem> = None;
     let mut best_rank = i32::MAX;
     let mut best_level = 0;
+    let mut best_score: Option<f64> = None;
     for item in in_items_page_order(owned, settings) {
         let Some(properties) = automation.item_properties(item.object_id) else {
             continue;
@@ -267,9 +270,20 @@ fn select_pet_within(
         let element = device_element(item.weenie_class_id);
         let level = properties.int(USE_REQUIRES_LEVEL_PROPERTY).unwrap_or(0);
         let rank = rank(wanted, element, attack, &preferences);
-        if best.is_none() || rank < best_rank || (level > best_level && rank == best_rank) {
+        let score = essence_score(item.weenie_class_id, &properties);
+        // Of two equally suited essences of one level, the higher pet score
+        // wins; one whose pet the table does not know keeps the page order.
+        let stronger = rank == best_rank
+            && level == best_level
+            && matches!((score, best_score), (Some(score), Some(best)) if score > best);
+        if best.is_none()
+            || rank < best_rank
+            || (level > best_level && rank == best_rank)
+            || stronger
+        {
             best_level = level;
             best_rank = rank;
+            best_score = score;
             best = Some(item);
         }
     }
@@ -376,6 +390,48 @@ fn usability(
     Usability::Usable
 }
 
+/// Why the summoner would pass an essence over now, in words, for the
+/// Items page; none for one it may use. The checks are the summoner's own.
+#[must_use]
+pub fn unusable_reason(
+    item: &InventoryItem,
+    properties: &ItemProperties,
+    character: &CharacterInfo,
+    summoning: u32,
+    refused_types: &HashSet<u32>,
+) -> Option<String> {
+    let level = properties.int(USE_REQUIRES_LEVEL_PROPERTY).unwrap_or(0);
+    if level > character.level {
+        return Some(format!("needs level {level}"));
+    }
+    if i64::from(item.use_requires_skill_level) > i64::from(summoning) {
+        return Some(format!("needs Summoning {}", item.use_requires_skill_level));
+    }
+    if structure(item, properties, 9999) == 0 {
+        return Some("no uses left".to_owned());
+    }
+    if item.summoning_mastery != 0 && item.summoning_mastery != character.summoning_mastery {
+        return Some(mastery_name(item.summoning_mastery).map_or_else(
+            || "another summoning mastery".to_owned(),
+            |name| format!("{name} only"),
+        ));
+    }
+    if refused_types.contains(&item.weenie_class_id) {
+        return Some("refused by the server (another mastery)".to_owned());
+    }
+    None
+}
+
+/// A summoning mastery's name.
+fn mastery_name(mastery: i32) -> Option<&'static str> {
+    match mastery {
+        1 => Some("Primalist"),
+        2 => Some("Necromancer"),
+        3 => Some("Naturalist"),
+        _ => None,
+    }
+}
+
 /// Whether an essence can be used now; one the item says is another
 /// mastery's is told to the caller.
 enum Usability {
@@ -444,7 +500,7 @@ fn structure(item: &InventoryItem, properties: &ItemProperties, unknown: i32) ->
 
 /// The element an essence's pet strikes with; one the table does not know
 /// strikes as a bludgeon, as the golems do (`DeviceElement`).
-fn device_element(weenie_class_id: u32) -> MonsterDamageType {
+pub fn device_element(weenie_class_id: u32) -> MonsterDamageType {
     match device_damage_type(weenie_class_id) {
         MonsterDamageType::Auto => MonsterDamageType::Bludgeon,
         element => element,
@@ -601,6 +657,8 @@ pub struct SummonTurn<'a> {
 #[derive(Debug, Clone)]
 pub struct SummonPetRule {
     choice: PetSummonChoice,
+    /// The last essence a summon went out with, and the monster it was for.
+    last_summon: Option<PetSummonChoice>,
     running: bool,
     status: String,
     decline_reason: Option<String>,
@@ -630,6 +688,7 @@ impl Default for SummonPetRule {
     fn default() -> Self {
         Self {
             choice: PetSummonChoice::default(),
+            last_summon: None,
             running: false,
             status: String::new(),
             decline_reason: None,
@@ -658,6 +717,13 @@ impl SummonPetRule {
     #[must_use]
     pub fn status(&self) -> &str {
         &self.status
+    }
+
+    /// The last essence a summon went out with, and the monster it was for,
+    /// since the macro last stopped.
+    #[must_use]
+    pub fn last_summon(&self) -> Option<&PetSummonChoice> {
+        self.last_summon.as_ref()
     }
 
     /// Why it last declined, when its own clock held it.
@@ -762,6 +828,7 @@ impl SummonPetRule {
         let result = automation.use_item(self.choice.device.object_id);
         if result.status == ItemStatus::Started {
             self.awaiting_device = self.choice.device.object_id;
+            self.last_summon = Some(self.choice.clone());
             self.issue_revision = revision;
             self.issued_at = self.now;
             self.status = format!(

@@ -180,6 +180,12 @@ fn an_items_page_essence_is_appraised_in_a_fresh_session_and_then_summoned_with(
         tick(&mut world, p, 0.3);
     }
     assert!(world.automation().used_item_ids.contains(&10));
+    // The Items page says what went out, and for whom; an essence whose pet
+    // the table does not know has no score (register COMBAT-11).
+    assert_eq!(
+        world.ui_text(p, "ItemSummonLine"),
+        "Summoning: Cold Rift, for Drudge"
+    );
 }
 
 // Register MACRO-1 (no C# source: the C# summons while the character is

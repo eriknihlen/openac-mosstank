@@ -1412,3 +1412,112 @@ fn what_a_refusal_taught_outlives_a_macro_restart() {
     rule.reset();
     assert_eq!(next(&mut rule, &mut client, &settings), 2);
 }
+
+// ── The pet score (register COMBAT-11) ──────────────────────────────────
+
+/// An appraised essence with ratings on its pet: damage, critical and
+/// critical damage.
+fn rated(client: &mut Client, id: u32, level: i32, [damage, critical, critical_damage]: [i32; 3]) {
+    let item = client
+        .items
+        .iter()
+        .find(|item| item.object_id == id)
+        .cloned()
+        .unwrap();
+    client.ints.insert(
+        id,
+        vec![
+            (280, 213),
+            (92, item.structure),
+            (91, item.maximum_structure),
+            (369, level),
+            (370, damage),
+            (372, critical),
+            (374, critical_damage),
+        ],
+    );
+}
+
+#[test]
+fn of_two_equally_suited_essences_of_one_level_the_higher_pet_score_wins() {
+    let mut settings = settings(MonsterDamageType::Auto);
+    let targets = [target(10, "Target", 4.0)];
+    let mut client = essences(vec![device(1, COLD), device(2, COLD)]);
+    rated(&mut client, 1, 50, [2, 0, 0]);
+    rated(&mut client, 2, 50, [12, 9, 14]);
+    assert_eq!(plain(&mut client, &targets, &settings).device.object_id, 2);
+    // Whichever the page lists first.
+    settings.combat_item_order_ids = vec![2, 1];
+    assert_eq!(plain(&mut client, &targets, &settings).device.object_id, 2);
+    rated(&mut client, 1, 50, [20, 20, 20]);
+    assert_eq!(plain(&mut client, &targets, &settings).device.object_id, 1);
+}
+
+#[test]
+fn a_better_score_never_beats_a_better_element_or_a_higher_level() {
+    let settings = settings(MonsterDamageType::Cold);
+    let targets = [target(10, "Target", 4.0)];
+    // The element first.
+    let mut client = essences(vec![device(1, FIRE), device(2, COLD)]);
+    rated(&mut client, 1, 50, [30, 30, 30]);
+    rated(&mut client, 2, 50, [0, 0, 0]);
+    assert_eq!(plain(&mut client, &targets, &settings).device.object_id, 2);
+    // Then the level.
+    let mut client = essences(vec![device(1, COLD), device(2, COLD)]);
+    rated(&mut client, 1, 50, [30, 30, 30]);
+    rated(&mut client, 2, 80, [0, 0, 0]);
+    assert_eq!(plain(&mut client, &targets, &settings).device.object_id, 2);
+}
+
+#[test]
+fn an_essence_whose_pet_is_not_known_keeps_the_items_page_order() {
+    let mut settings = settings(MonsterDamageType::Bludgeon);
+    let targets = [target(10, "Target", 4.0)];
+    let mut client = essences(vec![device(1, 99_999), device(2, 99_999)]);
+    rated(&mut client, 1, 50, [0, 0, 0]);
+    rated(&mut client, 2, 50, [30, 30, 30]);
+    assert_eq!(plain(&mut client, &targets, &settings).device.object_id, 1);
+    settings.combat_item_order_ids = vec![2, 1];
+    assert_eq!(plain(&mut client, &targets, &settings).device.object_id, 2);
+}
+
+#[test]
+fn the_reason_an_essence_is_passed_over_is_the_summoners_own() {
+    use mosstank_combat::pets::unusable_reason;
+    let character = character(3, 150);
+    let none = HashSet::new();
+    let reason = |item: &InventoryItem, level: i32, summoning: u32, refused: &HashSet<u32>| {
+        let mut ints = vec![(92, item.structure), (91, item.maximum_structure)];
+        ints.push((369, level));
+        let properties = ac_plugin_abi::world::ItemProperties {
+            ints,
+            ..ac_plugin_abi::world::ItemProperties::default()
+        };
+        unusable_reason(item, &properties, &character, summoning, refused)
+    };
+    let essence = device_with(1, COLD, 0, 400, 0, 50, 50);
+    assert_eq!(reason(&essence, 150, 400, &none), None);
+    assert_eq!(
+        reason(&essence, 180, 400, &none).as_deref(),
+        Some("needs level 180")
+    );
+    assert_eq!(
+        reason(&essence, 150, 399, &none).as_deref(),
+        Some("needs Summoning 400")
+    );
+    let empty = device_with(1, COLD, 0, 400, 0, 0, 50);
+    assert_eq!(
+        reason(&empty, 150, 400, &none).as_deref(),
+        Some("no uses left")
+    );
+    let necromancer = device_with(1, COLD, 2, 400, 0, 50, 50);
+    assert_eq!(
+        reason(&necromancer, 150, 400, &none).as_deref(),
+        Some("Necromancer only")
+    );
+    let refused: HashSet<u32> = [COLD].into_iter().collect();
+    assert_eq!(
+        reason(&essence, 150, 400, &refused).as_deref(),
+        Some("refused by the server (another mastery)")
+    );
+}

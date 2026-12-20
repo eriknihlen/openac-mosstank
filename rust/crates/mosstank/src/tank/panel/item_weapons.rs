@@ -1,17 +1,20 @@
-//! What the Items page says of the weapons it lists: the Element, Strength
-//! and Special columns, and the line that names the elements none of them
+//! What the Items page says of the weapons and summoning essences it lists:
+//! the Element, Strength and Special columns, an essence row's colour, the
+//! summoning line, and the line that names the elements none of the weapons
 //! covers. The strength is the one the automatic choice compares
 //! (`WeaponAssessments`), and the line is the fight's own answer
 //! (`CombatController::search_element_coverage`); nothing is decided here.
 
 use std::collections::HashMap;
 
-use ac_plugin_abi::items::EquipmentItem;
+use ac_plugin_abi::items::{EquipmentItem, InventoryItem};
 use ac_plugin_abi::ui::UiValue;
 use ac_plugin_abi::world::{ObjectChange, ObjectChangeKind, WorldObject};
 use mosstank_automation::surface::is_assessed;
 use mosstank_combat::controller::{CoverageSearch, ElementCoverage, Look};
+use mosstank_combat::pets::{device_element, is_pet_device, summoning_level, unusable_reason};
 use mosstank_data::damage::MonsterDamageType;
+use mosstank_data::pet_damage::{essence_score, ratings_of};
 use mosstank_data::weapon::strength::Kind;
 use mosstank_data::weapon::{element as weapon_element, ladder};
 use mosstank_settings::model::CombatSettings;
@@ -36,6 +39,11 @@ const GAP_FIRST_ROW: usize = 3;
 /// What nobody knows yet.
 const UNKNOWN: &str = "?";
 
+/// An essence row's name when the summoner would pass the essence over.
+const UNUSABLE_PET_COLOR: u32 = 0x007A_7466;
+/// An essence row's name when its pet was the last one summoned.
+const PET_IN_USE_COLOR: u32 = 0x009F_D28A;
+
 /// What the page keeps of its weapons.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ItemWeapons {
@@ -46,6 +54,18 @@ pub(crate) struct ItemWeapons {
     outdated: bool,
     /// What is said of the elements nothing covers, in two rows.
     gap: [String; 2],
+    /// What the essence rows were worked out against: the last summon, the
+    /// character's level and Summoning, and the essence types refused.
+    pet_state: PetState,
+}
+
+/// What an essence row depends on beyond the essence itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PetState {
+    last_summon: u32,
+    level: i32,
+    summoning: u32,
+    refused: usize,
 }
 
 /// The three columns, a cell for each of the page's rows.
@@ -54,6 +74,8 @@ struct Columns {
     elements: Vec<String>,
     strengths: Vec<String>,
     specials: Vec<String>,
+    /// A row's name colour where an essence row has its own.
+    name_colors: Vec<Option<u32>>,
     /// The items the cells are of.
     object_ids: Vec<u32>,
 }
@@ -98,6 +120,7 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
         "ItemSpecialColumn" => tl(cx.weapon_columns().specials.clone()),
         "ItemElementGap1" => t(cx.core.panel.item_weapons.gap[0].clone()),
         "ItemElementGap2" => t(cx.core.panel.item_weapons.gap[1].clone()),
+        "ItemSummonLine" => t(cx.summon_line()),
         _ => None,
     }
 }
@@ -112,28 +135,148 @@ impl TankCx<'_> {
 
     fn read_weapon_columns(&mut self) -> Columns {
         let owned = self.client.rules().owned_equipment();
+        let carried = self.client.rules().owned_items_shared();
         let by_id: HashMap<u32, &EquipmentItem> =
             owned.iter().map(|item| (item.object_id, item)).collect();
         let rows = &self.core.panel.items;
-        let shown: Vec<Option<&EquipmentItem>> = rows
+        let shown: Vec<(Option<&EquipmentItem>, Option<&InventoryItem>)> = rows
             .object_ids
             .iter()
             .zip(&rows.names)
             .map(|(object_id, name)| match object_id {
-                Some(object_id) => by_id.get(object_id).copied(),
-                None => owned.iter().find(|item| item.name == *name),
+                Some(object_id) => (
+                    by_id.get(object_id).copied(),
+                    carried.iter().find(|item| item.object_id == *object_id),
+                ),
+                None => (
+                    owned.iter().find(|item| item.name == *name),
+                    carried.iter().find(|item| item.name == *name),
+                ),
             })
             .collect();
+        let state = self.pet_state();
+        self.core.panel.item_weapons.pet_state = state;
         let mut columns = Columns::default();
-        for item in shown {
-            columns.object_ids.extend(item.map(|item| item.object_id));
-            let [element, strength, special] =
-                item.map(|item| self.weapon_cells(item)).unwrap_or_default();
+        for (equipment, item) in shown {
+            if let Some(essence) = item.filter(|item| is_pet_device(item)) {
+                columns.object_ids.push(essence.object_id);
+                let (cells, color) = self.pet_cells(essence, state);
+                let [element, strength, special] = cells;
+                columns.elements.push(element);
+                columns.strengths.push(strength);
+                columns.specials.push(special);
+                columns.name_colors.push(color);
+                continue;
+            }
+            columns
+                .object_ids
+                .extend(equipment.map(|item| item.object_id));
+            let [element, strength, special] = equipment
+                .map(|item| self.weapon_cells(item))
+                .unwrap_or_default();
             columns.elements.push(element);
             columns.strengths.push(strength);
             columns.specials.push(special);
+            columns.name_colors.push(None);
         }
         columns
+    }
+
+    /// What the essence rows depend on now, beyond the essences.
+    fn pet_state(&mut self) -> PetState {
+        let automation = self.client.rules();
+        PetState {
+            last_summon: self
+                .core
+                .summon_pet
+                .last_summon()
+                .map_or(0, |choice| choice.device.object_id),
+            level: automation.character().level,
+            summoning: summoning_level(automation),
+            refused: self.core.summon_pet.refused_types().len(),
+        }
+    }
+
+    /// An essence's element, pet score and bonuses, or why the summoner
+    /// would pass it over; and its name's colour: grey when passed over,
+    /// green when its pet was the last summoned.
+    fn pet_cells(
+        &mut self,
+        essence: &InventoryItem,
+        state: PetState,
+    ) -> ([String; 3], Option<u32>) {
+        let element = damage_words(device_element(essence.weenie_class_id));
+        let in_use = state.last_summon == essence.object_id;
+        let properties = is_assessed(self.client.rules(), essence.object_id)
+            .then(|| self.client.rules().item_properties(essence.object_id))
+            .flatten();
+        let Some(properties) = properties else {
+            return ([element, UNKNOWN.to_owned(), UNKNOWN.to_owned()], None);
+        };
+        let score = essence_score(essence.weenie_class_id, &properties).map_or_else(
+            || UNKNOWN.to_owned(),
+            |score| format!("Score {}", score_cell(score)),
+        );
+        let character = self.client.rules().character();
+        let reason = unusable_reason(
+            essence,
+            &properties,
+            &character,
+            state.summoning,
+            self.core.summon_pet.refused_types(),
+        );
+        if let Some(reason) = reason {
+            return (
+                [element, score, format!("Can't use: {reason}")],
+                Some(UNUSABLE_PET_COLOR),
+            );
+        }
+        let ratings = ratings_of(&properties);
+        let bonuses: Vec<String> = [
+            ("Dmg", ratings.damage),
+            ("Crit", ratings.critical),
+            ("Crit dmg", ratings.critical_damage),
+        ]
+        .into_iter()
+        .filter(|(_, rating)| *rating > 0)
+        .map(|(label, rating)| format!("{label} {rating}"))
+        .collect();
+        let mut special = if bonuses.is_empty() {
+            "No bonuses".to_owned()
+        } else {
+            bonuses.join(", ")
+        };
+        if in_use {
+            special = format!("In use. {special}");
+        }
+        (
+            [element, score, special],
+            in_use.then_some(PET_IN_USE_COLOR),
+        )
+    }
+
+    /// The summoning line under the page's buttons: the essence the last
+    /// summon went out with and the monster it was for.
+    pub(super) fn summon_line(&mut self) -> String {
+        let Some(choice) = self.core.summon_pet.last_summon().cloned() else {
+            return String::new();
+        };
+        let score = self
+            .client
+            .rules()
+            .item_properties(choice.device.object_id)
+            .and_then(|properties| essence_score(choice.device.weenie_class_id, &properties))
+            .map(|score| format!(", score {}", score_cell(score)))
+            .unwrap_or_default();
+        format!(
+            "Summoning: {}{score}, for {}",
+            choice.device.name, choice.target.name
+        )
+    }
+
+    /// The colour an essence row's name takes over the page's own, by row.
+    pub(super) fn pet_name_colors(&mut self) -> Vec<Option<u32>> {
+        self.weapon_columns().name_colors.clone()
     }
 
     /// An item's element, strength and special qualities, empty for one that
@@ -195,6 +338,12 @@ impl TankCx<'_> {
     /// and skills change without a word about any listed item.
     pub(crate) fn look_for_missing_elements(&mut self, elapsed_seconds: f64) {
         let shown = self.items_page_shown();
+        if shown && self.core.panel.item_weapons.columns.is_some() {
+            let state = self.pet_state();
+            if state != self.core.panel.item_weapons.pet_state {
+                self.core.panel.item_weapons.columns = None;
+            }
+        }
         let weapons = &mut self.core.panel.item_weapons;
         if !shown {
             // Asked afresh, and at once, when the page comes back.
@@ -243,6 +392,12 @@ fn element_cell(item: &EquipmentItem, kind: Kind) -> String {
         (MonsterDamageType::None, _) => String::new(),
         (element, _) => damage_words(element),
     }
+}
+
+/// A pet score in a column: a whole number.
+#[allow(clippy::cast_possible_truncation)]
+fn score_cell(score: f64) -> String {
+    format!("{}", score.round() as i64)
 }
 
 /// A strength in a column, where a fixed number of decimals compares best.

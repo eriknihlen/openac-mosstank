@@ -332,34 +332,39 @@
   <group x="8" y="42" w="976" h="229" visible="{ItemsVisible}" anchor="left top right bottom">
     <!-- The list draws its own headings, each over its column in any theme's
          font. The last column takes the room the others leave. -->
-    <list x="4" y="8" w="968" h="167" rowheight="18" header="true" anchor="left top right bottom"
+    <list x="4" y="8" w="968" h="161" rowheight="18" header="true" anchor="left top right bottom"
           selected="{SelectedItemRowIndex}" onchange="{SelectItemRow}"
-          tooltip="Click a name to remove the item, or Hands to choose the hand it is used in. Strength is what the automatic choice compares between weapons of one skill, without your buffs: the average damage of a swing (two-handed, of one of its strikes) or of a throw, a launcher's missile damage, or what a caster adds to spells against monsters. ? means not known yet.">
-      <column type="text" width="380" header="Weapons / Wands / Shields / Pets"
+          tooltip="Click a name to remove the item, or Hands to choose the hand it is used in. Strength is what the automatic choice compares between weapons of one skill, without your buffs: the average damage of a swing (two-handed, of one of its strikes) or of a throw, a launcher's missile damage, or what a caster adds to spells against monsters. For a summoning essence it is the pet score: its pet's estimated damage a second with the essence's bonuses, higher is better. ? means not known yet.">
+      <column type="text" width="364" header="Weapons / Wands / Shields / Pets"
               items="{ItemNameColumn}" colors="{ItemNameColors}" onclick="{DeleteItemRowAt}" />
       <column type="text" width="76" header="Hands"
               items="{ItemHandsColumn}" onclick="{CycleItemHandsAt}" />
       <column type="text" width="80" header="Element"
               items="{ItemElementColumn}" onclick="{SelectItemRow}" />
-      <column type="text" width="64" align="right" header="Strength"
+      <column type="text" width="80" align="right" header="Strength"
               items="{ItemStrengthColumn}" onclick="{SelectItemRow}" />
       <column type="text" width="352" header="Special"
               items="{ItemSpecialColumn}" onclick="{SelectItemRow}" />
     </list>
-    <button x="4" y="189" w="126" h="25" text="Add" onclick="{AddSelectedItem}" anchor="bottom"
+    <button x="4" y="181" w="100" h="24" text="Add" onclick="{AddSelectedItem}" anchor="bottom"
             tooltip="Add the item selected in your inventory, with the buffs it wants kept up." />
-    <button x="138" y="189" w="138" h="25" text="Add (no buffs)"
+    <button x="110" y="181" w="120" h="24" text="Add (no buffs)"
             onclick="{AddSelectedItemNoBuffs}" anchor="bottom"
             tooltip="Add the item selected in your inventory without keeping any buff on it." />
-    <button x="284" y="189" w="126" h="25" text="Remove"
+    <button x="236" y="181" w="130" h="24" text="Add my summons"
+            onclick="{AddMySummons}" anchor="bottom"
+            tooltip="Add every summoning essence you carry. The summoner passes over the ones you cannot use yet (level, Summoning skill, mastery, no uses left) and, of the rest, takes the element that suits the monster, then the higher pet level, then the higher pet score." />
+    <button x="372" y="181" w="90" h="24" text="Remove"
             onclick="{RemoveSelectedItem}" anchor="bottom"
             tooltip="Remove the row selected in the list above." />
-    <toggle x="426" y="191" w="290" h="20" text="Prefer the stronger of equal weapons"
+    <label x="4" y="211" w="716" h="16" text="{ItemSummonLine}" color="theme:text|#FFE8DEC3" anchor="bottom"
+           tooltip="The essence the last summon went out with, its pet score, and the monster it was for." />
+    <toggle x="470" y="183" w="250" h="20" text="Prefer the stronger of equal weapons"
             checked="{WeaponByDamageEnabled}" onclick="{ToggleWeaponByDamage}" anchor="bottom"
             tooltip="When the automatic choice finds several weapons of one skill equally good, take the one that hits hardest (/vt opt WeaponByDamage). VTank takes the last in the list." />
-    <label x="724" y="193" w="248" h="16" text="{ItemElementGap1}" color="theme:text|#FFE8DEC3" anchor="bottom"
+    <label x="724" y="185" w="248" h="16" text="{ItemElementGap1}" color="theme:text|#FFE8DEC3" anchor="bottom"
            tooltip="A monster rule set to one of these elements would not strike with it: none of these weapons that the automatic choice may put in your main hand does, nor has the launcher it would take any ammunition for it. A war mage with a wand has a spell for each, but only when nothing else here strikes." />
-    <label x="724" y="209" w="248" h="16" text="{ItemElementGap2}" color="theme:text|#FFE8DEC3" anchor="bottom"
+    <label x="724" y="201" w="248" h="16" text="{ItemElementGap2}" color="theme:text|#FFE8DEC3" anchor="bottom"
            tooltip="A monster rule set to one of these elements would not strike with it: none of these weapons that the automatic choice may put in your main hand does, nor has the launcher it would take any ammunition for it. A war mage with a wand has a spell for each, but only when nothing else here strikes." />
   </group>
 
