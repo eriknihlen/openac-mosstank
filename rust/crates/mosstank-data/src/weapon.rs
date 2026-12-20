@@ -154,7 +154,7 @@ pub mod element {
 pub mod ladder {
     use ac_plugin_abi::items::EquipmentItem;
 
-    use super::strength::Kind;
+    use super::strength::{Kind, Strength};
     use super::{MonsterDamageType, element, is_caster, launcher_type};
 
     /// Two strengths closer than this are equal: one worked out by taking a
@@ -204,7 +204,7 @@ pub mod ladder {
     }
 
     /// How hard a weapon hits; none when that is not known.
-    pub type StrengthOf<'a> = &'a dyn Fn(&EquipmentItem) -> Option<f64>;
+    pub type StrengthOf<'a> = &'a dyn Fn(&EquipmentItem) -> Option<Strength>;
 
     /// What [`select`] is asked.
     #[allow(missing_debug_implementations)]
@@ -281,13 +281,12 @@ pub mod ladder {
         pub beat: Option<Beaten>,
     }
 
-    /// Whether two weapons' strengths say anything about each other: the
-    /// same weapon skill, the same launcher type, a number worked out the same
-    /// way and, for casters, the same school of magic.
+    /// Whether two weapons' strengths say anything about each other, their
+    /// skills apart: the same launcher type, a number worked out the same way
+    /// and, for casters, the same school of magic.
     fn comparable(left: &EquipmentItem, right: &EquipmentItem) -> bool {
         let void = |item: &EquipmentItem| is_caster(item) && item.damage_type & NETHER_DAMAGE != 0;
-        left.weapon_skill == right.weapon_skill
-            && launcher_type(left) == launcher_type(right)
+        launcher_type(left) == launcher_type(right)
             && Kind::of(left) == Kind::of(right)
             && void(left) == void(right)
     }
@@ -321,16 +320,17 @@ pub mod ladder {
                 if item.object_id == chosen.object_id {
                     continue;
                 }
-                let Some(hits) = strength_of(item) else {
-                    continue;
+                let hits = match strength_of(item) {
+                    Some(Strength { value, skill }) if skill == strongest.skill => value,
+                    _ => continue,
                 };
-                if hits > *strongest + EQUAL_STRENGTH {
+                if hits > strongest.value + EQUAL_STRENGTH {
                     beat = Some(Beaten {
                         object_id: chosen.object_id,
-                        strength: *strongest,
+                        strength: strongest.value,
                     });
                     chosen = item;
-                    *strongest = hits;
+                    strongest.value = hits;
                 } else if beat.is_none_or(|beaten| hits > beaten.strength) {
                     beat = Some(Beaten {
                         object_id: item.object_id,
@@ -349,7 +349,7 @@ pub mod ladder {
                     chosen.damage_type,
                 )
             }),
-            strength,
+            strength: strength.map(|strength| strength.value),
             beat,
         }
     }
@@ -531,6 +531,7 @@ mod tests {
     use ac_plugin_abi::world::ObjectClass;
 
     use super::ladder::{Beaten, Request, Selection, Step, rating_of, select};
+    use super::strength::Strength;
     use super::*;
 
     fn weapon(id: u32, name: &str, damage_type: i32) -> EquipmentItem {
@@ -932,8 +933,12 @@ mod tests {
         already_vulnerable: &dyn Fn(MonsterDamageType) -> bool,
         by_damage: bool,
     ) -> Selection {
-        let strength =
-            |item: &EquipmentItem| (item.damage != 0).then_some(f64::from(item.damage) / 10.0);
+        let strength = |item: &EquipmentItem| {
+            (item.damage != 0).then_some(Strength {
+                value: f64::from(item.damage) / 10.0,
+                skill: item.weapon_skill.cast_unsigned(),
+            })
+        };
         select(&Request {
             items,
             is_profiled: &|_| true,
@@ -1143,13 +1148,14 @@ mod tests {
             caster(2, "Fire Orb", 0x0010),
         ];
         let strength = |item: &EquipmentItem| {
-            Some(if item.object_id == 1 {
+            let value = if item.object_id == 1 {
                 1.1 + f64::from(0.07_f32) - 0.07
             } else {
                 1.1
-            })
+            };
+            Some(Strength { value, skill: 0 })
         };
-        assert!(strength(&items[0]) > strength(&items[1]));
+        assert!(strength(&items[0]).unwrap().value > strength(&items[1]).unwrap().value);
         let pick = select(&Request {
             items: &items,
             is_profiled: &|_| true,

@@ -79,12 +79,23 @@ impl Kind {
     }
 }
 
+/// How hard a weapon hits, and the skill it does that with.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Strength {
+    /// The number, compared only between weapons of one kind and skill.
+    pub value: f64,
+    /// The weapon skill, 0 for a caster. The server tells it in an
+    /// assessment's weapon profile; the client's equipment list has 0.
+    pub skill: u32,
+}
+
 /// What one assessment says of a weapon's strength, with the spells active
 /// on it taken off and its own cantrips counted.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Numbers {
     /// The most damage and the variance.
     damage: Option<(f64, f64)>,
+    skill: u32,
     strikes: i32,
     launcher: Option<f64>,
     versus_monsters: Option<f64>,
@@ -146,6 +157,7 @@ impl Numbers {
             damage: damage
                 .zip(profile)
                 .map(|(damage, w)| (f64::from(damage), w.damage_variance)),
+            skill: profile.map_or(0, |w| w.weapon_skill),
             strikes: strikes(properties.int(ATTACK_TYPE).unwrap_or(0)),
             launcher: damage
                 .zip(profile)
@@ -164,21 +176,23 @@ impl Numbers {
     }
 
     /// The strength of a weapon of this kind; none when the assessment does
-    /// not say.
+    /// not say it, or not with which skill.
     #[must_use]
-    pub fn strength(&self, kind: Kind) -> Option<f64> {
+    pub fn strength(&self, kind: Kind) -> Option<Strength> {
         let average = || {
             self.damage
                 .map(|(most, variance)| most * (1.0 - variance / 2.0))
         };
-        match kind {
+        let value = match kind {
             Kind::Melee { two_handed: true } | Kind::Thrown => average(),
             Kind::Melee { two_handed: false } => {
                 average().map(|damage| damage * f64::from(self.strikes))
             }
             Kind::Launcher => self.launcher,
             Kind::Caster => self.versus_monsters,
-        }
+        }?;
+        let skill = if kind == Kind::Caster { 0 } else { self.skill };
+        (skill != 0 || kind == Kind::Caster).then_some(Strength { value, skill })
     }
 }
 
@@ -225,6 +239,7 @@ mod tests {
     fn profile(damage: i32, variance: f64, damage_mod: f64) -> ItemProperties {
         ItemProperties {
             weapon: Some(WeaponProfile {
+                weapon_skill: 44,
                 damage,
                 damage_variance: variance,
                 damage_mod,
@@ -281,6 +296,7 @@ mod tests {
             &mut family,
         )
         .and_then(|numbers| numbers.strength(kind))
+        .map(|strength| strength.value)
     }
 
     fn close(actual: Option<f64>, expected: f64) -> bool {
@@ -352,6 +368,23 @@ mod tests {
         assert_eq!(strength(MELEE, &ItemProperties::default(), &[], &[]), None);
         // A damage the server keeps to itself is not a small one.
         assert_eq!(strength(MELEE, &profile(-1, 0.0, 1.0), &[], &[]), None);
+    }
+
+    #[test]
+    fn the_skill_is_the_assessments() {
+        let read = |class, properties: &ItemProperties| {
+            Numbers::of_assessment(class, properties, &ItemSpells::default(), &[], &mut family)
+                .unwrap()
+        };
+        let mut sword = profile(60, 0.0, 1.0);
+        let strength = read(ObjectClass::MeleeWeapon, &sword).strength(MELEE);
+        assert_eq!(strength.map(|s| s.skill), Some(44));
+        // One the server does not tell cannot be compared with any other.
+        sword.weapon.as_mut().unwrap().weapon_skill = 0;
+        assert_eq!(read(ObjectClass::MeleeWeapon, &sword).strength(MELEE), None);
+        // A caster has none to tell.
+        let strength = read(ObjectClass::WandStaffOrb, &wand(1.12)).strength(Kind::Caster);
+        assert_eq!(strength.map(|s| s.skill), Some(0));
     }
 
     #[test]
