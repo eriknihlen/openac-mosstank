@@ -187,8 +187,8 @@ of the same profile, so a change in one shows in the other.
 - On the right, the selected rule in words: switches for what it casts, menus
   for its priority, element, weapon, off hand and pet. The weapon can also be
   **None (use a wand)**, and the off hand **Automatic shield**, **Automatic
-  weapon** or **Empty**: VTank's own choices, which the Monsters page does not
-  show.
+  weapon** or **Empty**: VTank's own choices, which the Monsters page shows as
+  `<WAND>`, `<SHIELD>`, `<WEAPON>` and `<NONE>`.
 - **What the bot will do**, at the bottom, is about the monster selected in the
   world: the rule it gets, the debuffs due on it in the order they are cast,
   and the attack, with the weapon and why it was picked (`Silver Fire Sword,
