@@ -225,6 +225,20 @@ fn weapon_element_of(weapon: u32, owned: &[EquipmentItem]) -> MonsterDamageType 
         .map_or(MonsterDamageType::None, own_element)
 }
 
+/// The element the main hand was picked for: the one the rule asks for, else
+/// the weapon's own.
+fn main_hand_element(
+    actions: &MonsterRuleActions,
+    items: &[EquipmentItem],
+    primary: u32,
+) -> MonsterDamageType {
+    match actions.damage_type {
+        MonsterDamageType::Auto | MonsterDamageType::Prismatic => weapon_element_of(primary, items),
+        MonsterDamageType::Fists => MonsterDamageType::Bludgeon,
+        asked => asked,
+    }
+}
+
 pub(super) fn own_element(weapon: &EquipmentItem) -> MonsterDamageType {
     weapon_element::resolve(
         weapon.imbued_effect,
@@ -996,10 +1010,13 @@ impl Decision<'_> {
         match actions.secondary_equip_raw {
             secondary_equip::NONE => Some(0),
             secondary_equip::AUTO_WEAPON => {
-                Some(self.select_automatic_secondary_weapon(cx, items, primary))
+                Some(self.select_automatic_secondary_weapon(cx, actions, items, primary))
             }
+            // The gate picks the shield.
             secondary_equip::AUTO_SHIELD => None,
-            secondary_equip::AUTO => Some(self.resolve_automatic_secondary(cx, items, primary)),
+            secondary_equip::AUTO => {
+                Some(self.resolve_automatic_secondary(cx, actions, items, primary))
+            }
             _ => Some(0),
         }
     }
@@ -1007,6 +1024,7 @@ impl Decision<'_> {
     fn resolve_automatic_secondary(
         &mut self,
         cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
         items: &[EquipmentItem],
         primary: u32,
     ) -> u32 {
@@ -1016,7 +1034,7 @@ impl Decision<'_> {
         if shield && !dual_wield {
             return shield_item;
         }
-        let weapon = self.select_automatic_secondary_weapon(cx, items, primary);
+        let weapon = self.select_automatic_secondary_weapon(cx, actions, items, primary);
         if !shield && dual_wield {
             return weapon;
         }
@@ -1027,12 +1045,18 @@ impl Decision<'_> {
         }
     }
 
+    /// The off hand's weapon: the first on the Items page of the element the
+    /// main hand was picked for, else the first that fits (register
+    /// COMBAT-12).
     fn select_automatic_secondary_weapon(
         &mut self,
         cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
         items: &[EquipmentItem],
         primary: u32,
     ) -> u32 {
+        let element = main_hand_element(actions, items, primary);
+        let mut first = 0;
         for item in in_profile_order(cx.settings, items) {
             if item.object_id == primary
                 || item.object_class != ObjectClass::MeleeWeapon
@@ -1043,9 +1067,14 @@ impl Decision<'_> {
             {
                 continue;
             }
-            return item.object_id;
+            if element == MonsterDamageType::None || own_element(&item) == element {
+                return item.object_id;
+            }
+            if first == 0 {
+                first = item.object_id;
+            }
         }
-        0
+        first
     }
 
     /// The element the attack resolves to for a rule and monster (once per

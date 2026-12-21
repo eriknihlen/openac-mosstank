@@ -188,7 +188,9 @@ of the same profile, so a change in one shows in the other.
   for its priority, element, weapon, off hand and pet. The weapon can also be
   **None (use a wand)**, and the off hand **Automatic shield**, **Automatic
   weapon** or **Empty**: VTank's own choices, which the Monsters page does not
-  show.
+  show. An off-hand weapon picked automatically is one of the main hand's
+  element, or the first on the Items page the off hand may use when there is
+  none.
 - **What the bot will do**, at the bottom, is about the monster selected in the
   world: the rule it gets, the debuffs due on it in the order they are cast,
   and the attack, with the weapon and why it was picked (`Silver Fire Sword,

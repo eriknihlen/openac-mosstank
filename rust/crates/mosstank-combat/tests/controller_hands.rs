@@ -9,13 +9,14 @@ use ac_plugin_abi::combat::CombatMode;
 use ac_plugin_abi::items::EquipmentItem;
 use ac_plugin_abi::world::ObjectClass;
 use common::{
-    FakeAutomation, Fight, equipment, inventory_item, only_rule, peaceful, physical, rule_with,
-    single_rule, skill, target,
+    FakeAutomation, Fight, OFF_HAND_SLOT, equipment, inventory_item, only_rule, peaceful, physical,
+    rule_with, single_rule, skill, target,
 };
 use mosstank_combat::CombatModeGate;
 use mosstank_combat::gate::{GateTurn, Prepare};
 use mosstank_data::damage::MonsterDamageType;
-use mosstank_formats::usd::{VtankCell, VtankRow};
+use mosstank_formats::gameinfo::VtankGameInfoDatabase;
+use mosstank_formats::usd::{VtankCell, VtankDatabase, VtankRow};
 use mosstank_meta::host::MetaHost;
 use mosstank_meta::scheduler::{
     IdlePeaceContext, IdlePeaceRule, MACRO_RULE_TABLE, MacroContext, MacroFamily, MacroPassContext,
@@ -408,6 +409,149 @@ fn secondary_equip_modes_dispatch_by_trained_skills() {
             );
         }
     }
+}
+
+const MAIN_HAND: u32 = 0x0010_0000;
+const FIRE_MONSTER: &str = "Weak to fire";
+const SLASH_MONSTER: &str = "Weak to slash";
+const COLD_MONSTER: &str = "Weak to cold";
+
+/// One-handed weapons (id, name, damage bits), listed in this order, and one
+/// rule for every monster: weapon and element automatic.
+fn dual_wield_fight(weapons: &[(u32, &'static str, i32)], secondary: i32) -> Fight {
+    let text = mosstank_formats::fixtures::read_vtank("gameinfodb-excerpt.ugd");
+    let mut document = VtankDatabase::parse(&text).unwrap();
+    let weak = document.find_mut("MonsterDamageOverrides").unwrap();
+    for (monster, element) in [
+        (FIRE_MONSTER, "6"),
+        (SLASH_MONSTER, "2"),
+        (COLD_MONSTER, "5"),
+    ] {
+        weak.rows.push(VtankRow {
+            cells: vec![VtankCell::string(monster), VtankCell::string(element)],
+        });
+    }
+    let mut settings = only_rule(
+        CombatSettings {
+            maximum_range: 40.0,
+            ..CombatSettings::default()
+        },
+        rule_with(
+            "DEFAULT",
+            MonsterRuleActions {
+                flags: MonsterActionFlags::ATTACK,
+                damage_type: MonsterDamageType::Auto,
+                secondary_equip_raw: secondary,
+                ..MonsterRuleActions::default()
+            },
+        ),
+    );
+    for &(id, name, _) in weapons {
+        settings.combat_item_object_ids.insert(id);
+        settings.combat_item_order_ids.push(id);
+        settings.combat_item_order.push(name.to_owned());
+    }
+    let surface = FakeAutomation {
+        combat_snapshot: peaceful(),
+        character_skills: secondary_skills(false, true),
+        equipment_items: weapons
+            .iter()
+            .map(|&(id, name, damage)| equipment(id, name, damage).build())
+            .collect(),
+        ..FakeAutomation::default()
+    };
+    let database = VtankGameInfoDatabase::parse(&document.render()).unwrap();
+    let mut fight = Fight::with_game_info(surface, settings, database);
+    fight.toggle();
+    fight
+}
+
+/// Fights this monster alone until the attack begins; what the main hand and
+/// the off hand then hold.
+fn hands_against(fight: &mut Fight, id: u32, monster: &str) -> (u32, u32) {
+    fight.surface.targets = vec![target(id, monster, 5.0, 0.0)];
+    for _ in 0..40 {
+        fight.tick(0.25);
+        fight
+            .controller
+            .gate()
+            .borrow_mut()
+            .advance_pass(&mut fight.surface, 0.25);
+        if fight.surface.last_begin_target == id {
+            break;
+        }
+    }
+    assert_eq!(fight.surface.last_begin_target, id, "{}", fight.status());
+    let held = |slot: u32| {
+        (fight.surface.equipment_items.iter())
+            .find(|item| item.equipped_location == slot)
+            .map_or(0, |item| item.object_id)
+    };
+    (held(MAIN_HAND), held(OFF_HAND_SLOT))
+}
+
+/// A fire monster, then one weak to slash: both hands change.
+#[test]
+fn both_hands_follow_the_element_from_one_fight_to_the_next() {
+    for secondary in [secondary_equip::AUTO, secondary_equip::AUTO_WEAPON] {
+        let mut fight = dual_wield_fight(
+            &[
+                (1, "Fire Dagger", 0x10),
+                (2, "Fire Sword", 0x10),
+                (3, "Slash Dagger", 0x01),
+                (4, "Slash Sword", 0x01),
+            ],
+            secondary,
+        );
+        assert_eq!(hands_against(&mut fight, 11, FIRE_MONSTER), (2, 1));
+        assert_eq!(hands_against(&mut fight, 12, SLASH_MONSTER), (4, 3));
+        assert_eq!(hands_against(&mut fight, 13, FIRE_MONSTER), (2, 1));
+    }
+}
+
+/// Without a second weapon of the element that the off hand may use, it
+/// takes the first that fits.
+#[test]
+fn the_off_hand_takes_the_first_weapon_when_none_has_the_element() {
+    let mut fight = dual_wield_fight(
+        &[
+            (1, "Fire Dagger", 0x10),
+            (2, "Cold Dagger", 0x08),
+            (3, "Slash Dagger", 0x01),
+            (4, "Slash Sword", 0x01),
+            (5, "Cold Sword", 0x08),
+        ],
+        secondary_equip::AUTO_WEAPON,
+    );
+    // The main hand alone may use it.
+    fight.settings.item_use_specifiers.insert(3, 1);
+    assert_eq!(hands_against(&mut fight, 14, COLD_MONSTER), (5, 2));
+    assert_eq!(hands_against(&mut fight, 15, SLASH_MONSTER), (4, 1));
+}
+
+/// An element the rule names is the off hand's too, whatever the weapon the
+/// rule puts in the main hand strikes with.
+#[test]
+fn the_off_hand_follows_the_element_the_rule_names() {
+    let mut fight = dual_wield_fight(
+        &[
+            (1, "Fire Dagger", 0x10),
+            (2, "Cold Dagger", 0x08),
+            (3, "Fire Sword", 0x10),
+        ],
+        secondary_equip::AUTO_WEAPON,
+    );
+    fight.settings.rules = vec![rule_with(
+        "DEFAULT",
+        MonsterRuleActions {
+            flags: MonsterActionFlags::ATTACK,
+            damage_type: MonsterDamageType::Cold,
+            weapon_object_id: 3,
+            secondary_equip_raw: secondary_equip::AUTO_WEAPON,
+            ..MonsterRuleActions::default()
+        },
+    )];
+    assert_eq!(hands_against(&mut fight, 16, FIRE_MONSTER), (3, 2));
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/CombatControllerTests.cs :: LoadingAProfileWithoutHandRulesReleasesTheEarlierRestriction
