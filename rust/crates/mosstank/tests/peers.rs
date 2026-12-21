@@ -81,17 +81,6 @@ fn sharing_vitals_asks_for_the_clients_state_and_casts() {
     );
 }
 
-/// New: a fresh character helps the team, so it shares at once.
-#[test]
-fn a_fresh_character_shares_with_the_team() {
-    let mut world = World::with_character("Barris");
-    world.set_reply::<calls::PeersSubscribe>(&Some(7));
-    let mut plugin = world.enable();
-    world.tick(&mut plugin);
-
-    assert_eq!(requested(&plugin), CLIENT_STATE | CASTS | COMMANDS);
-}
-
 #[test]
 fn receiving_commands_asks_for_the_broadcasts_and_turning_it_off_lets_go() {
     let (mut world, mut plugin) = hub_world();

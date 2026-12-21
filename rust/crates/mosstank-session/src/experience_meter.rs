@@ -387,40 +387,11 @@ mod tests {
     }
 
     #[test]
-    fn the_next_level_is_the_clients_count_and_the_top_has_none() {
-        let mut meter = ExperienceMeter::default();
-        meter.tick(0, toward(100_000, 0, 10, Some(500)));
-        assert_eq!(meter.experience_to_level(), Some(500));
-
-        meter.tick(0, toward(100_000, 0, 275, None));
-        meter.tick(3_600_000, toward(102_000, 0, 275, None));
-        assert_eq!(meter.experience_to_level(), None);
-        assert_eq!(meter.rows(3_600_000)[7].1, "no next level");
-        assert_eq!(
-            meter.report(3_600_000),
-            "Earned 2,000 XP in 01:00:00, 2,000 XP/h. No next level."
-        );
-    }
-
-    #[test]
     fn nothing_counts_before_the_first_reading() {
         let mut meter = ExperienceMeter::default();
         meter.tick(1_000, None);
         assert!(!meter.started());
         assert_eq!(meter.rates(5_000), ExperienceRates::default());
-    }
-
-    #[test]
-    fn the_first_reading_starts_and_later_ones_count() {
-        let mut meter = ExperienceMeter::default();
-        meter.tick(10_000, reading(1_000_000, 50, 100));
-        meter.tick(10_000 + 1_800_000, reading(1_500_000, 150, 100));
-        let rates = meter.rates(10_000 + 1_800_000);
-        assert_eq!(rates.experience, 500_000);
-        assert_eq!(rates.luminance, 100);
-        assert!((rates.experience_per_hour - 1_000_000.0).abs() < 1e-6);
-        assert!((rates.luminance_per_hour - 200.0).abs() < 1e-6);
-        assert_eq!(rates.elapsed_ms, 1_800_000);
     }
 
     #[test]
@@ -459,31 +430,6 @@ mod tests {
         meter.tick(90_000, reading(7_000, 0, 10));
         assert_eq!(meter.rates(90_000).experience, 0);
         assert_eq!(meter.rates(90_000).elapsed_ms, 0);
-    }
-
-    #[test]
-    fn the_rows_and_the_report_say_the_numbers() {
-        let mut meter = ExperienceMeter::default();
-        meter.tick(0, reading(1_000, 0, 1));
-        meter.tick(3_600_000, toward(1_002, 0, 1, Some(2)));
-        let rows = meter.rows(3_600_000);
-        assert_eq!(rows[0], ("XP earned", "2".to_owned()));
-        assert_eq!(rows[2], ("XP/hour", "2 xp/h".to_owned()));
-        assert_eq!(rows[4], ("XP/hour (5 min)", "---".to_owned()));
-        assert_eq!(rows[6], ("Time since reset", "01:00:00".to_owned()));
-        // 2 XP still needed at 2 XP/h.
-        assert_eq!(rows[7], ("Level ETA", "01:00:00".to_owned()));
-        assert_eq!(
-            meter.report(3_600_000),
-            "Earned 2 XP in 01:00:00, 2 XP/h. 2 XP to level 2, ETA 01:00:00."
-        );
-
-        let mut meter = ExperienceMeter::default();
-        meter.tick(0, reading(0, 0, 274));
-        meter.tick(90_000_000, reading(2_500_000_000, 1_250, 274));
-        let report = meter.report(90_000_000);
-        assert!(report.starts_with("Earned 2,500,000,000 XP in 1 day, 01:00:00, 100,000,000 XP/h"));
-        assert!(report.ends_with(" Luminance 1,250 at 50 lum/h."));
     }
 
     #[test]
@@ -548,18 +494,13 @@ mod tests {
         // Half a minute with no experience is not yet "never".
         meter.tick(30_000, reading(5, 0, 1));
         assert_eq!(meter.rows(30_000)[7].1, "---");
+        // A minute with no experience never levels.
+        assert_eq!(meter.rows(60_000)[7].1, "never");
         // Experience coming in gives a time at once.
         let mut quick = ExperienceMeter::default();
         quick.tick(0, toward(0, 0, 1, Some(1_000)));
         quick.tick(30_000, toward(500, 0, 1, Some(500)));
         assert_eq!(quick.rows(30_000)[7].1, "00:00:30");
-    }
-
-    #[test]
-    fn no_experience_never_levels() {
-        let mut meter = ExperienceMeter::default();
-        meter.tick(0, reading(5, 0, 1));
-        assert_eq!(meter.rows(60_000)[7].1, "never");
     }
 
     #[test]

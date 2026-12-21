@@ -1249,22 +1249,6 @@ fn an_answer_without_an_error_that_leaves_the_item_does_not_count_it_given() {
 }
 
 #[test]
-fn a_stack_the_target_took_part_of_counts_as_given_and_is_asked_for_again() {
-    let mut rig = collector(vec![stack(10, "Prismatic Taper", 5)]);
-    give_tapers(&mut rig, "Collector");
-    tick(&mut rig, 0.1);
-    // A character that takes items one at a time takes one of the stack.
-    rig.host.meta.owned_items[0].stack_size = 4;
-    complete(&mut rig, 1, 10, 0);
-    tick(&mut rig, 0.1);
-
-    // The rest of the stack is still to go: it is asked for again.
-    assert!(give(&mut rig).is_running());
-    assert_eq!(vec![10, 10], gives(&rig));
-    assert!(give(&mut rig).status().contains("Giving item 2"));
-}
-
-#[test]
 fn an_item_the_target_does_not_want_leaves_the_run_at_once() {
     let mut rig = collector(vec![
         item(10, "Prismatic Taper"),
@@ -1423,38 +1407,31 @@ fn answer_with(rig: &mut Rig, line: ChatLine) {
 
 #[test]
 fn a_busy_line_that_is_not_a_system_line_is_not_heard() {
-    let mut rig = collector(vec![item(10, "Prismatic Taper")]);
-    answer_with(
-        &mut rig,
+    // A line that is not a system line, and a system line naming another
+    // character.
+    for line in [
         ChatLine {
             kind: 0,
             sender: "Prankster".to_owned(),
             text: TOO_BUSY.to_owned(),
             ..ChatLine::default()
         },
-    );
-
-    // Not asked again: the item left the run as one the target did not take.
-    assert_eq!(vec![10], gives(&rig));
-    assert!(!give(&mut rig).is_running());
-    assert!(give(&mut rig).status().contains("1 not taken"));
-}
-
-#[test]
-fn a_busy_line_naming_another_character_is_not_heard() {
-    let mut rig = collector(vec![item(10, "Prismatic Taper")]);
-    answer_with(
-        &mut rig,
         ChatLine {
             kind: 4,
             text: "Other Collector is too busy to accept gifts right now.".to_owned(),
             ..ChatLine::default()
         },
-    );
+    ] {
+        let mut rig = collector(vec![item(10, "Prismatic Taper")]);
+        let said = line.text.clone();
+        answer_with(&mut rig, line);
 
-    assert_eq!(vec![10], gives(&rig));
-    assert!(!give(&mut rig).is_running());
-    assert!(give(&mut rig).status().contains("1 not taken"));
+        // Not asked again: the item left the run as one the target did not
+        // take.
+        assert_eq!(vec![10], gives(&rig), "{said}");
+        assert!(!give(&mut rig).is_running(), "{said}");
+        assert!(give(&mut rig).status().contains("1 not taken"), "{said}");
+    }
 }
 
 #[test]

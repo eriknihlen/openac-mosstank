@@ -1603,6 +1603,12 @@ fn help_says_what_a_caller_would_otherwise_get_wrong() {
     }
     assert!(word(&op("option.set"), "members.value").contains("240 metres"));
     assert!(word(&op("profile.load"), "does").contains("chat and commands by itself"));
+    assert!(word(&op("items.add"), "does").contains("settings profile, for good"));
+    // How to set up a new character.
+    let first = word(&help, "first_time");
+    for says in ["items.add", "wand", "weapon", "object ids", "buff", "hunt"] {
+        assert!(first.contains(says), "{says}: {first}");
+    }
 }
 
 // ---- The profile's items --------------------------------------------------------
@@ -1986,19 +1992,6 @@ fn an_add_waits_for_the_appraisal_and_a_stop_gives_it_up() {
         assert_eq!(at(&told, "pending").as_i64(), Some(0));
         assert_eq!(at(&told, "last_error"), &JsonValue::Null);
     }
-}
-
-#[test]
-fn help_tells_how_to_set_up_a_new_character() {
-    let (mut world, mut plugin) = newcomer();
-    let help = done(&mut world, &mut plugin, r#"{"op":"help"}"#);
-    let first = word(&help, "first_time");
-    for says in ["items.add", "wand", "weapon", "object ids", "buff", "hunt"] {
-        assert!(first.contains(says), "{says}: {first}");
-    }
-    let ops = at(&help, "ops").as_array().unwrap();
-    let add = ops.iter().find(|op| word(op, "op") == "items.add").unwrap();
-    assert!(word(add, "does").contains("settings profile, for good"));
 }
 
 // ---- The opening buffs --------------------------------------------------------------

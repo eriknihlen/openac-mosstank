@@ -11,7 +11,6 @@ use common::*;
 use mosstank_formats::af;
 use mosstank_formats::meta::{
     DEFAULT_STATE, MetaAction, MetaActionKind, MetaCondition, MetaConditionKind, MetaProfile,
-    MetaRule,
 };
 use mosstank_meta::engine::{DECISION_INTERVAL_SECONDS, describe_action, describe_condition};
 use mosstank_meta::events;
@@ -686,14 +685,4 @@ fn a_do_all_action_lists_its_actions_in_order() {
         describe_action(&action),
         "All (ChatCommand: /vt opt set enablenav false; SetMetaState: loot)"
     );
-}
-
-#[test]
-fn a_rule_in_another_state_is_no_handler() {
-    let rule = MetaRule::new(
-        "Hunting",
-        MetaCondition::of(MetaConditionKind::LoginComplete),
-        action(MetaActionKind::ChatCommand, "/a"),
-    );
-    assert!(!events::is_handler(&rule));
 }

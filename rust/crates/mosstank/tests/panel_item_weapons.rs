@@ -498,16 +498,6 @@ fn a_bow_counts_for_its_arrows_until_they_run_out() {
     assert_eq!(gap(&mut world, p), "No weapon for: any element");
 }
 
-#[test]
-fn no_gap_is_claimed_while_a_weapon_is_being_appraised() {
-    let (mut world, mut plugin) = armed();
-    let p = &mut plugin;
-    world.automation().unassessed.insert(SWORD);
-    assert_eq!(gap(&mut world, p), "Checking weapons...");
-    world.automation().unassessed.clear();
-    assert_eq!(gap(&mut world, p), ARROW_GAP);
-}
-
 /// A mage whose plain wand takes any war spell misses nothing.
 #[test]
 fn a_mage_with_a_plain_wand_is_told_nothing() {

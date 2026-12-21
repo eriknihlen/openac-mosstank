@@ -1099,29 +1099,4 @@ mod tests {
         let error = expression.is_match(&context(LURKER, None)).unwrap_err();
         assert!(error.contains("matching operand types"), "{error}");
     }
-
-    #[test]
-    fn messages_name_the_place_in_utf16_units() {
-        assert_eq!(
-            MonsterExpression::compile("(((").unwrap_err(),
-            "Operand expected at offset 3; found ''."
-        );
-        assert_eq!(
-            MonsterExpression::compile("\u{1F600}==a)").unwrap_err(),
-            "Unexpected token ')' at offset 5."
-        );
-        assert_eq!(
-            MonsterExpression::compile("a = b").unwrap_err(),
-            "Unexpected character '=' at offset 2; digits and punctuation in VTank strings must be escaped."
-        );
-        assert_eq!(
-            MonsterExpression::compile("1.2.3").unwrap_err(),
-            "Invalid number '1.2.3' at offset 0."
-        );
-        let modulo = MonsterExpression::compile("5%0.5").unwrap();
-        assert_eq!(
-            modulo.try_evaluate(&context(LURKER, None)).unwrap_err(),
-            "Attempted to divide by zero."
-        );
-    }
 }

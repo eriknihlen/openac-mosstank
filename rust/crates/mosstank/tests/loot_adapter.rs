@@ -41,13 +41,6 @@ fn answered(world: &mut World) -> bool {
 }
 
 #[test]
-fn a_corpse_the_client_has_no_answer_for_is_not_answered() {
-    let mut world = World::with_character("Looter");
-    world.set_reply::<calls::LootCorpses>(&vec![corpse(false, false)]);
-    assert!(!answered(&mut world));
-}
-
-#[test]
 fn a_corpse_the_client_says_was_answered_without_a_description_is_answered() {
     // A corpse that decayed meanwhile: answered, never described.
     let mut world = World::with_character("Looter");

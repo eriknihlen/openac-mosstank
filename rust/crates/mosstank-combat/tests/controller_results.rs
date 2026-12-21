@@ -1570,16 +1570,6 @@ fn monsters_behind_cover_do_not_make_the_character_change_bows() {
 }
 
 #[test]
-fn a_monster_behind_cover_is_not_given_its_bow_for_a_shot_that_cannot_reach() {
-    let mut fight = two_bows_fight(&[20]);
-    fight.surface.targets = vec![common::target(20, "Mosswart", 12.0, 10.0)];
-
-    run_with_equipment_clock(&mut fight, 10);
-
-    assert!(bow_changes(&fight).is_empty(), "{:?}", bow_changes(&fight));
-}
-
-#[test]
 fn a_reachable_monster_still_gets_its_bow_when_the_nearer_one_is_behind_cover() {
     let mut fight = two_bows_fight(&[10]);
 

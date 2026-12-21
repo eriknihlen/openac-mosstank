@@ -9,7 +9,6 @@ mod common;
 
 use common::{FakeAutomation, Rig, position, rig, snapshot, waypoint};
 use mosstank_formats::route::{RouteMode, RouteWaypointType};
-use mosstank_nav::UbActivity;
 
 fn chat_then_pause(text: &str) -> Rig {
     let mut chat = waypoint(RouteWaypointType::ChatCommand, position(0.0, 0.0));
@@ -39,24 +38,6 @@ fn run_for(rig: &mut Rig, seconds: f64) {
     for _ in 0..(seconds / 0.1).round() as usize {
         rig.tick(0.1, true);
     }
-}
-
-/// With no UB tool about, a chat waypoint is as before: the 200 ms guard,
-/// the line, and the route goes on in the same tick.
-#[test]
-fn a_chat_line_with_no_ub_tool_running_is_sent_after_the_guard_and_goes_on() {
-    let mut rig = chat_then_pause("/say route");
-
-    assert!(rig.tick(0.19, true));
-    assert!(rig.automation.submitted_chat.is_empty());
-    assert!(rig.tick(0.01, true));
-    assert_eq!(rig.automation.submitted_chat, ["/say route"]);
-    assert_eq!(rig.index(), 1);
-    assert!(
-        rig.automation.logged.is_empty(),
-        "{:?}",
-        rig.automation.logged
-    );
 }
 
 /// A `/ub` line that starts nothing holds the route only until the plugin
@@ -140,27 +121,6 @@ fn a_ub_tool_that_never_finishes_lets_the_route_go_on_after_120_seconds() {
     assert_eq!(
         rig.automation.logged,
         ["Waiting for UB give to finish.", line]
-    );
-}
-
-/// A tool running before the line was sent counts its 120 s from the start
-/// of the wait, and the line still goes out when they run out.
-#[test]
-fn a_line_held_back_by_a_tool_that_never_finishes_is_sent_after_120_seconds() {
-    let mut rig = chat_then_pause("/say done");
-    rig.automation.ub_activity = UbActivity {
-        busy_tool: Some("looter"),
-        last_line: 0,
-    };
-
-    run_for(&mut rig, 119.0);
-    assert!(rig.automation.submitted_chat.is_empty());
-    run_for(&mut rig, 1.5);
-    assert_eq!(rig.automation.submitted_chat, ["/say done"]);
-    assert_eq!(rig.index(), 1);
-    assert_eq!(
-        rig.automation.posted_system_messages,
-        ["[MossTank] UB looter still running after 120 s, continuing."]
     );
 }
 

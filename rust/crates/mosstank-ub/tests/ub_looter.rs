@@ -280,25 +280,8 @@ fn keep_up_to_counts_what_is_on_its_way() {
 
 #[test]
 fn a_container_of_forty_seven_slots_is_left_and_one_of_forty_eight_is_looted() {
-    for (slots, looted) in [(47, false), (48, true)] {
-        let mut rig = enabled();
-        profile(&mut rig);
-        place(
-            &mut rig,
-            container(CHEST, "Chest", ObjectClass::Container, slots),
-            vec![loose(10, "Red Gem")],
-            true,
-        );
-        open(&mut rig, CHEST);
-        frames(&mut rig, 10);
-        assert_eq!(looted, !rig.host.pickups.is_empty(), "{slots} slots");
-    }
-}
-
-#[test]
-fn a_chest_without_an_item_limit_is_looted_and_a_pack_is_not() {
     // The server sends the slot count as a byte: -1 is 255, no limit.
-    for (slots, looted) in [(-1, true), (24, false)] {
+    for (slots, looted) in [(47, false), (48, true), (-1, true), (24, false)] {
         let mut rig = enabled();
         profile(&mut rig);
         place(

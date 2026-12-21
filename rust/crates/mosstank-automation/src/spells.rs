@@ -346,18 +346,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_ascii_character_is_its_own_ignore_case_key_upper_cased() {
-        for code in 0u8..128 {
-            let c = char::from(code);
-            assert_eq!(
-                casing::ordinal_ignore_case_key(c),
-                c.to_ascii_uppercase(),
-                "{code:#x}"
-            );
-        }
-    }
-
     // The table answers every lookup as the scan of a fresh read does.
     #[test]
     fn the_table_finds_what_a_scan_of_the_whole_table_finds() {

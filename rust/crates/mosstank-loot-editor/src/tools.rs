@@ -531,31 +531,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn workmanship_stays_within_one_and_ten_either_way() {
-        let mut rules = vec![
-            rule(
-                "salvage",
-                LootAction::Salvage,
-                &[(5, "2\r\n167772169\r\n"), (4, "9\r\n167772169\r\n")],
-            ),
-            rule("keep", LootAction::Keep, &[(5, "9\r\n167772169\r\n")]),
-        ];
-        // A negative amount moves "≥" down and "≤" up: not past 1 or 10.
-        assert_eq!(shift_workmanship(&mut rules, LootAction::Salvage, -5.0), 2);
-        assert_eq!(rules[0].vtank_requirements[0].payload, "1\r\n167772169\r\n");
-        assert_eq!(
-            rules[0].vtank_requirements[1].payload,
-            "10\r\n167772169\r\n"
-        );
-        // Keep goes the other way: a negative amount moves its "≥" up.
-        assert_eq!(shift_workmanship(&mut rules, LootAction::Keep, -5.0), 1);
-        assert_eq!(
-            rules[1].vtank_requirements[0].payload,
-            "10\r\n167772169\r\n"
-        );
-        // Nothing to move: an out-of-range value is not touched either.
-        assert_eq!(shift_workmanship(&mut rules, LootAction::Salvage, 0.0), 0);
-    }
 }

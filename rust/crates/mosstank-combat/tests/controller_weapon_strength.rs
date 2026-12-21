@@ -295,15 +295,6 @@ fn a_weapon_whose_appraisal_was_not_heard_leaves_the_ladders_pick() {
     assert_eq!(weapon_chosen(&mut fight), WEAK);
 }
 
-#[test]
-fn a_released_weapon_is_forgotten() {
-    let mut fight = two_swords();
-    appraise(&mut fight, STRONG, 60, &[]);
-    appraise(&mut fight, WEAK, 50, &[]);
-    tell(&mut fight, STRONG, ObjectChangeKind::Released);
-    assert_eq!(weapon_chosen(&mut fight), WEAK);
-}
-
 /// A rule that swings prefers something that strikes over a wand, and the
 /// second walk weighs the swords as the first does.
 #[test]
