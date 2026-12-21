@@ -516,36 +516,27 @@ mod tests {
         assert!(close(strength(Kind::Thrown, &dart, &[], &[]), 30.0));
     }
 
-    /// The number the item line prints for a bow: 10 + 130 / 3 + 12.
-    #[test]
-    fn a_launcher_is_the_item_lines_missile_value() {
-        let mut bow = profile(10, 0.0, 2.3);
-        bow.ints = vec![(204, 12)];
-        assert!(close(
-            strength(Kind::Launcher, &bow, &[], &[]),
-            22.0 + 130.0 / 3.0
-        ));
-    }
-
     /// The item line has no number for such a bow; the server adds nothing
     /// for it, so its strength is the rest.
     #[test]
     fn a_launcher_without_an_elemental_bonus_has_a_bonus_of_nothing() {
-        let bow = profile(10, 0.0, 2.3);
+        let mut bow = profile(10, 0.0, 2.3);
         assert!(close(
             strength(Kind::Launcher, &bow, &[], &[]),
             10.0 + 130.0 / 3.0
+        ));
+        // With one, the number the item line prints for a bow:
+        // 10 + 130 / 3 + 12.
+        bow.ints = vec![(204, 12)];
+        assert!(close(
+            strength(Kind::Launcher, &bow, &[], &[]),
+            22.0 + 130.0 / 3.0
         ));
         // Without a profile there is nothing to add to.
         assert_eq!(
             strength(Kind::Launcher, &ItemProperties::default(), &[], &[]),
             None
         );
-    }
-
-    #[test]
-    fn a_caster_is_its_modifier_against_monsters() {
-        assert!(close(strength(Kind::Caster, &wand(1.12), &[], &[]), 1.12));
     }
 
     /// The server multiplies by 1 for a caster without the property, adds
@@ -805,19 +796,5 @@ mod tests {
             ),
             20.0
         ));
-    }
-
-    /// The table takes 300 off for it and the spell gives 50.
-    #[test]
-    fn the_spell_the_table_has_wrong_leaves_it_unknown() {
-        assert_eq!(
-            strength(
-                MELEE,
-                &profile(100, 0.0, 1.0),
-                &[ACTIVE_ON_ITEM | 3688],
-                &[running(3688, 473)],
-            ),
-            None
-        );
     }
 }

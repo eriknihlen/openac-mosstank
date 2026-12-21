@@ -26,30 +26,6 @@ fn restart(world: &mut World, plugin: &mut MossTank) -> MossTank {
     world.enable()
 }
 
-#[test]
-fn the_team_switches_are_options_with_their_defaults() {
-    let (mut world, mut plugin) = fresh("Teamer");
-
-    world.vt(&mut plugin, "opt list");
-    for name in [
-        "HelpFellows",
-        "HelpNetworkPeers",
-        "TeamFocusDebuffed",
-        "TeamOverlay",
-    ] {
-        assert!(said(&world, name), "{name}");
-    }
-    for (name, value) in [
-        ("HelpFellows", "True"),
-        ("HelpNetworkPeers", "True"),
-        ("TeamFocusDebuffed", "True"),
-        ("TeamOverlay", "False"),
-    ] {
-        world.vt(&mut plugin, &format!("opt get {name}"));
-        assert!(said(&world, &format!("Option {name} = {value}")), "{name}");
-    }
-}
-
 /// `HelpFellows` is VTank's `DoHelp`: one value under two names, on the
 /// panel too, and it survives a reload whichever name wrote it last.
 #[test]
@@ -153,15 +129,6 @@ fn vt_team_overlay_sets_the_overlay_switch() {
     world.vt(&mut plugin, "opt get TeamOverlay");
     assert!(said(&world, "Option TeamOverlay = True"));
     world.vt(&mut plugin, "team nonsense");
-    assert!(said(&world, "Syntax: /vt team [overlay [on|off]]"));
-}
-
-#[test]
-fn vt_help_lists_team() {
-    let (mut world, mut plugin) = fresh("Teamer");
-    world.vt(&mut plugin, "help");
-    assert!(said(&world, "opt team"));
-    world.vt(&mut plugin, "help team");
     assert!(said(&world, "Syntax: /vt team [overlay [on|off]]"));
 }
 

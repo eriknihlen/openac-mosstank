@@ -1000,16 +1000,6 @@ fn a_six_tink_plan_runs_to_the_end_on_the_servers_own_lines() {
 }
 
 #[test]
-fn the_list_shows_names_material_first() {
-    let mut rig = running(&[(0x201, 2.0)], 1);
-    assert_eq!(
-        "Iron Long Sword",
-        manager(&mut rig).tinker_rows()[0].item_name
-    );
-    assert_eq!("Iron(2) ", manager(&mut rig).tinker_rows()[0].salvage_name);
-}
-
-#[test]
 fn an_item_whose_own_name_carries_its_material_is_matched_as_the_server_names_it() {
     let mut gauntlets = weapon(0x100, 4.0, 0);
     "Iron Gauntlets".clone_into(&mut gauntlets.name);

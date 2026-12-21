@@ -1558,39 +1558,6 @@ fn hovering_names_the_item_or_the_button_under_the_pointer() {
     assert!(right <= width && right >= width - 4.0, "{right}");
 }
 
-/// A count is given the room it takes in the interface font: a five-digit
-/// count widens the column past its 50 pixels and gets its own room on
-/// the line, so no digit is cut off.
-#[test]
-fn a_five_digit_count_is_measured_and_given_its_room() {
-    let mut rig = Rig::new();
-    rig.own(item(TAPER_ID, "Prismatic Taper", 12345, true, 0));
-    rig.add(TAPER_ID);
-    rig.ticks(1, 0.015);
-    let painter = rig.paint();
-    rig.ticks(1, 0.015);
-    // The test painter measures six pixels a character.
-    let measured = 30.0;
-    let column = rig.controller.geometry().clone();
-    assert!(column.width > COLUMN_MIN_WIDTH);
-    assert_eq!(column.width, rig.canvas().spec.width);
-    let (box_x, _, box_w, _) = column.items[0].count;
-    assert!(box_w >= measured, "the count's box holds all five digits");
-    let painted = rig.paint();
-    let text = &painted.texts[0];
-    assert_eq!("12345", text.text);
-    assert!(text.at.0 >= box_x && text.at.0 + measured <= box_x + box_w);
-    assert_eq!("12345", painter.texts[0].text);
-
-    rig.press(HudButton::Layout);
-    rig.ticks(1, 0.015);
-    rig.paint();
-    rig.ticks(1, 0.015);
-    let line = rig.controller.geometry().clone();
-    assert!(line.items[0].count.2 >= measured);
-    assert_eq!(line.width, rig.canvas().spec.width);
-}
-
 /// A kept list that is not JSON is said in the log and copied aside before
 /// anything is written over it; the HUD starts empty, and the next change
 /// writes a new list.

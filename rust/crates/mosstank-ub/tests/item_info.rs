@@ -355,22 +355,36 @@ fn the_looter_keeps_the_appraisal_slot() {
 
 #[test]
 fn doors_and_npcs_are_described_only_when_asked_for() {
-    let mut rig = enabled();
-    let door = WorldObject {
-        object_id: 50,
-        name: "Door".to_owned(),
-        object_class: ObjectClass::Door,
-        has_appraisal_data: true,
-        ..WorldObject::default()
-    };
-    rig.host.meta.objects.push(door);
+    for (id, name, class, setting) in [
+        (
+            50,
+            "Door",
+            ObjectClass::Door,
+            item_info::SHOW_DOOR_INFO_SETTING,
+        ),
+        (
+            90,
+            "Town Crier",
+            ObjectClass::Npc,
+            item_info::SHOW_NPC_INFO_SETTING,
+        ),
+    ] {
+        let mut rig = enabled();
+        rig.host.meta.objects.push(WorldObject {
+            object_id: id,
+            name: name.to_owned(),
+            object_class: class,
+            has_appraisal_data: true,
+            ..WorldObject::default()
+        });
 
-    select(&mut rig, 50);
-    assert!(rig.messages().is_empty());
+        select(&mut rig, id);
+        assert!(rig.messages().is_empty(), "{name}");
 
-    switch_on(&mut rig, item_info::SHOW_DOOR_INFO_SETTING);
-    select(&mut rig, 50);
-    assert_eq!(rig.single_message(), "[UB] ItemInfo: Door ");
+        switch_on(&mut rig, setting);
+        select(&mut rig, id);
+        assert_eq!(rig.single_message(), format!("[UB] ItemInfo: {name} "));
+    }
 }
 
 #[test]
@@ -641,25 +655,6 @@ fn a_slot_waiting_on_another_object_is_left_to_it() {
     rig.host.appraisal.awaiting_id = 0;
     tick(&mut rig, 0.1);
     assert_eq!(rig.host.identified, [id]);
-}
-
-#[test]
-fn an_npc_is_described_with_show_npc_info_on() {
-    let mut rig = enabled();
-    rig.host.meta.objects.push(WorldObject {
-        object_id: 90,
-        name: "Town Crier".to_owned(),
-        object_class: ObjectClass::Npc,
-        has_appraisal_data: true,
-        ..WorldObject::default()
-    });
-
-    select(&mut rig, 90);
-    assert!(rig.messages().is_empty());
-
-    switch_on(&mut rig, item_info::SHOW_NPC_INFO_SETTING);
-    select(&mut rig, 90);
-    assert_eq!(rig.single_message(), "[UB] ItemInfo: Town Crier ");
 }
 
 /// The server marks an enchantment active on the item in the one spell list

@@ -108,23 +108,6 @@ fn od(rules: &[LootRule], (item, properties): &(InventoryItem, ItemProperties)) 
 }
 
 #[test]
-fn a_rules_name_gives_its_step() {
-    assert_eq!(od_step("(M) Xbow (OD +10)"), Some(10));
-    assert_eq!(od_step("(2H) Cleaving (OD +3)"), Some(3));
-    assert_eq!(od_step("(OD +x) then (OD +4)"), Some(4));
-    for name in [
-        "(M) Xbow (Max 385)",
-        "(M) Xbow (OD +)",
-        "(M) Xbow (OD +x)",
-        "(M) Xbow (OD +10",
-        "(M) Xbow (OD 10)",
-        "(M) Xbow (OD +99999999999)",
-    ] {
-        assert_eq!(od_step(name), None, "{name}");
-    }
-}
-
-#[test]
 fn a_crossbows_od_is_the_highest_step_it_reaches() {
     let rules = profile(&xbow_ladder());
     assert_eq!(OdRules::new(&rules).len(), 10);
@@ -216,13 +199,6 @@ fn each_ladder_judges_its_own_weapons() {
 }
 
 #[test]
-fn a_profile_without_od_rules_has_none() {
-    let rules = profile(&[rule("Keep everything", &[(7, line(&["9"]))])]);
-    assert!(OdRules::new(&rules).is_empty());
-    assert_eq!(od(&rules, &crossbow(89)), None);
-}
-
-#[test]
 fn the_fingerprint_follows_the_od_rules_only() {
     let mut text = xbow_ladder();
     text.push(rule("Keep everything", &[(7, line(&["9"]))]));
@@ -244,6 +220,10 @@ fn the_fingerprint_follows_the_od_rules_only() {
 
 #[test]
 fn a_step_may_have_spaces_and_an_at_least_mark() {
+    // A rule's name gives its step.
+    assert_eq!(od_step("(M) Xbow (OD +10)"), Some(10));
+    assert_eq!(od_step("(2H) Cleaving (OD +3)"), Some(3));
+    assert_eq!(od_step("(OD +x) then (OD +4)"), Some(4));
     // As real profiles write them: a space before the `)`, and `>=` ahead
     // of the `+`.
     assert_eq!(od_step("(F) Spear (OD +10 )"), Some(10));
@@ -252,6 +232,14 @@ fn a_step_may_have_spaces_and_an_at_least_mark() {
     assert_eq!(od_step("(H) Axe (OD  >=  +  1  )"), Some(1));
     assert_eq!(od_step("(H) Axe (OD+3)"), Some(3));
     for name in [
+        "(M) Xbow (Max 385)",
+        "(M) Xbow (OD +)",
+        "(M) Xbow (OD +x)",
+        // No closing bracket.
+        "(M) Xbow (OD +10",
+        "(M) Xbow (OD 10)",
+        // Too large a step.
+        "(M) Xbow (OD +99999999999)",
         "(H) Axe (OD >= +)",
         "(H) Axe (OD >= 8)",
         "(H) Axe (OD => +8)",

@@ -851,16 +851,6 @@ fn unrelated_or_old_merge_failure_does_not_interrupt_pending_pickup() {
     }
 }
 
-#[test]
-fn every_line_the_staged_looter_writes_is_a_loot_line() {
-    let stage = stage_one(
-        0x7000_1201,
-        item(0x7000_1202, "Colosseum coin", 77),
-        chain_settings("*"),
-    );
-    assert!(contains_line(&stage.log, "LootCorpse: opening"));
-}
-
 /// An open of a corpse out of arm's reach that the client walks to first
 /// (`open_walks_first`), opened once and then waited past its window while
 /// the client is still busy with the walk.

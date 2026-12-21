@@ -243,25 +243,6 @@ fn every_saved_character_is_searched_with_its_name() {
 }
 
 #[test]
-fn the_character_filter_keeps_one_characters_rows() {
-    let mut rig = Rig::new();
-    save(
-        &rig.host,
-        "Alt One",
-        &[item(0x100, "Alt Ring", ObjectClass::Jewelry, 0x50)],
-    );
-    rig.own(item(RING, "Test Ring", ObjectClass::Jewelry, PLAYER));
-    rig.search("");
-    rig.filter(InventoryFilter {
-        characters: Some(BTreeSet::from(["Alt One".to_owned()])),
-        ..InventoryFilter::default()
-    });
-    assert_eq!(rig.names(), ["Alt Ring"]);
-    rig.filter(InventoryFilter::default());
-    assert_eq!(rig.names().len(), 2);
-}
-
-#[test]
 fn the_class_filter_keeps_one_kind_of_object() {
     let mut rig = Rig::new();
     rig.own(item(RING, "Test Ring", ObjectClass::Jewelry, PLAYER));

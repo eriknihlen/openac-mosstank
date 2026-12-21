@@ -1386,19 +1386,30 @@ fn a_corruption_that_never_lands_is_no_miss() {
 
 #[test]
 fn a_resisted_projectile_debuff_is_cast_again_without_a_miss() {
-    let mut fight = corrosion_fight(blacklist_on_first_miss());
+    // A single-target spell has only its one monster: any resist is that
+    // spell's, whatever name the line carries.
+    for line in [
+        "Drudge resists your spell",
+        "Tusker Guard resists your spell",
+    ] {
+        let mut fight = corrosion_fight(blacklist_on_first_miss());
 
-    fight.toggle();
-    fight.tick(0.25);
-    fight.surface.last_cast_completion = completion(1, CORROSION, 10, 0);
-    fight.tick(0.25);
-    fight.surface.chat_messages = vec![magic_line(1, "Drudge resists your spell")];
-    fight.tick(0.25);
-    fight.tick(0.25);
+        fight.toggle();
+        fight.tick(0.25);
+        fight.surface.last_cast_completion = completion(1, CORROSION, 10, 0);
+        fight.tick(0.25);
+        fight.surface.chat_messages = vec![magic_line(1, line)];
+        fight.tick(0.25);
+        fight.tick(0.25);
 
-    assert!(fight.has_target());
-    assert_eq!(fight.surface.cast_spell_ids, [CORROSION, CORROSION]);
-    assert!(fight.surface.peers.successes.is_empty());
+        assert!(fight.has_target(), "{line}");
+        assert_eq!(
+            fight.surface.cast_spell_ids,
+            [CORROSION, CORROSION],
+            "{line}"
+        );
+        assert!(fight.surface.peers.successes.is_empty(), "{line}");
+    }
 }
 
 #[test]
@@ -1483,24 +1494,6 @@ fn a_projectile_debuff_out_of_range_gives_the_monster_up() {
 
     assert!(!fight.has_target());
     assert!(fight.surface.peers.successes.is_empty());
-}
-
-// A single-target spell has only its one monster: any resist is that
-// spell's, whatever name the line carries.
-#[test]
-fn a_resist_ends_a_single_target_curses_wait_whoever_it_names() {
-    let mut fight = corrosion_fight(blacklist_on_first_miss());
-
-    fight.toggle();
-    fight.tick(0.25);
-    fight.surface.last_cast_completion = completion(1, CORROSION, 10, 0);
-    fight.tick(0.25);
-    fight.surface.chat_messages = vec![magic_line(1, "Tusker Guard resists your spell")];
-    fight.tick(0.25);
-    fight.tick(0.25);
-
-    assert!(fight.has_target());
-    assert_eq!(fight.surface.cast_spell_ids, [CORROSION, CORROSION]);
 }
 
 // Corruption's side bolts can be resisted by others while the aimed one

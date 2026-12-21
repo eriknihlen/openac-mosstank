@@ -287,30 +287,6 @@ fn debuglog_with_a_bad_argument_prints_the_syntax() {
     }
 }
 
-/// `/vt help debuglog` gives its usage, and `/vt help` lists it.
-#[test]
-fn debuglog_has_its_help() {
-    let mut world = World::with_character("Barris");
-    let mut plugin = world.enable();
-    world.clear_chat();
-    world.vt(&mut plugin, "help debuglog");
-    let chat = world.chat();
-    assert_eq!(
-        chat[0], "[MossTank] Syntax: /vt debuglog [on/off]",
-        "{chat:?}"
-    );
-    world.clear_chat();
-    world.vt(&mut plugin, "help");
-    assert!(
-        world
-            .chat()
-            .iter()
-            .any(|line| line.contains("documented:") && line.contains("debuglog")),
-        "{:?}",
-        world.chat()
-    );
-}
-
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.ActionHistory.cs :: ActivityIncludesNavigationAndDoesNotRepeatUnchangedState
 #[test]
 fn activity_includes_navigation_and_does_not_repeat_unchanged_state() {

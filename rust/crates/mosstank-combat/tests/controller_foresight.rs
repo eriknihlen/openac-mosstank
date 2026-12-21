@@ -720,6 +720,20 @@ fn the_fight_goes_on_as_if_nobody_had_asked() {
         fight.settings.combat_item_order_ids.clear();
         Play::of(fight)
     });
+    // The server takes a while over every change of hands, so the window
+    // asks while one is under way.
+    asking_changes_nothing("slow hands", || {
+        let mut fight = two_imbues();
+        fight.surface.simulate_async_equip = true;
+        Play {
+            world: |fight, tick| {
+                if tick % 4 == 3 {
+                    fight.surface.confirm_pending_equip();
+                }
+            },
+            ..Play::of(fight)
+        }
+    });
 }
 
 /// The crafting makes arrows for a bow with an empty quiver: asking hands
@@ -736,24 +750,6 @@ fn asking_changes_nothing_for_the_crafting() {
     play.fight.toggle();
     play.tick();
     assert!(!play.bench.told.is_empty(), "the fight does use it");
-}
-
-/// The server takes a while over every change of hands, so the window asks
-/// while one is under way.
-#[test]
-fn asking_changes_nothing_in_the_middle_of_a_change_of_hands() {
-    asking_changes_nothing("slow hands", || {
-        let mut fight = two_imbues();
-        fight.surface.simulate_async_equip = true;
-        Play {
-            world: |fight, tick| {
-                if tick % 4 == 3 {
-                    fight.surface.confirm_pending_equip();
-                }
-            },
-            ..Play::of(fight)
-        }
-    });
 }
 
 /// The arrows run out in the fight: the window sees it first, and the

@@ -651,44 +651,31 @@ mod tests {
 
     #[test]
     fn a_keeping_rule_keeps_and_names_itself() {
-        assert_eq!(
-            verdict(&[rule("Rings", LootAction::Keep)], true),
-            Some(Verdict {
-                keep: true,
-                rule_name: "Rings".to_owned(),
-                salvage: false,
-            })
-        );
-    }
-
-    #[test]
-    fn a_salvage_rule_keeps_to_salvage() {
-        let answer = verdict(&[rule("Salvage", LootAction::Salvage)], true).unwrap();
-        assert!(answer.keep && answer.salvage);
-    }
-
-    #[test]
-    fn a_declining_rule_keeps_nothing_but_still_names_itself() {
-        assert_eq!(
-            verdict(&[rule("Junk", LootAction::NoLoot)], true),
-            Some(Verdict {
-                keep: false,
-                rule_name: "Junk".to_owned(),
-                salvage: false,
-            })
-        );
-    }
-
-    #[test]
-    fn no_matching_rule_keeps_nothing_with_no_name() {
-        assert_eq!(
-            verdict(&[], true),
-            Some(Verdict {
-                keep: false,
-                rule_name: String::new(),
-                salvage: false,
-            })
-        );
+        // (rules, keep, rule name, salvage): a keeping rule keeps, a salvage
+        // rule keeps to salvage, a declining rule keeps nothing but still
+        // names itself, and no matching rule keeps nothing with no name.
+        let rows: [(&[LootRule], bool, &str, bool); 4] = [
+            (&[rule("Rings", LootAction::Keep)], true, "Rings", false),
+            (
+                &[rule("Salvage", LootAction::Salvage)],
+                true,
+                "Salvage",
+                true,
+            ),
+            (&[rule("Junk", LootAction::NoLoot)], false, "Junk", false),
+            (&[], false, "", false),
+        ];
+        for (rules, keep, rule_name, salvage) in rows {
+            assert_eq!(
+                verdict(rules, true),
+                Some(Verdict {
+                    keep,
+                    rule_name: rule_name.to_owned(),
+                    salvage,
+                }),
+                "{rule_name:?}"
+            );
+        }
     }
 
     #[test]
@@ -712,14 +699,11 @@ mod tests {
     }
 
     #[test]
-    fn the_description_names_no_rule_without_a_profile() {
-        assert_eq!(described(&[rule("Rings", LootAction::Keep)], false), "");
-    }
-
-    #[test]
     fn the_description_names_the_deciding_rule_whatever_it_says_to_do() {
         assert_eq!(described(&[rule("Rings", LootAction::Keep)], true), "Rings");
         assert_eq!(described(&[rule("Junk", LootAction::NoLoot)], true), "Junk");
         assert_eq!(described(&[], true), "");
+        // Without a profile the description names no rule.
+        assert_eq!(described(&[rule("Rings", LootAction::Keep)], false), "");
     }
 }

@@ -311,33 +311,30 @@ fn two_queued() -> Rig {
 
 #[test]
 fn lacking_funds_moves_to_the_next_request() {
-    let mut rig = two_queued();
-    professor_says(&mut rig, "I'm afraid you're lacking in funds.");
-    frame(&mut rig, 0.1);
-    assert_eq!(
-        vec![tell(CREATURE, "level 1"), tell(LIFE, "level 2")],
-        tells(&rig)
-    );
-    assert!(rig.messages().is_empty(), "{:?}", rig.messages());
-}
-
-#[test]
-fn not_skilled_enough_moves_to_the_next_request() {
-    let mut rig = two_queued();
-    professor_says(
-        &mut rig,
-        "I'm afraid you are not skilled enough in Creature Enchantment.",
-    );
-    frame(&mut rig, 0.1);
-    assert_eq!(Some(&tell(LIFE, "level 2")), tells(&rig).last());
-}
-
-#[test]
-fn handing_over_the_fee_moves_to_the_next_request() {
-    let mut rig = two_queued();
-    server_says(&mut rig, "You hand over 10,000 of your Pyreals.");
-    frame(&mut rig, 0.1);
-    assert_eq!(Some(&tell(LIFE, "level 2")), tells(&rig).last());
+    // The professor's tells, and the server's line when the fee is handed
+    // over, each move on to the next request.
+    for (by_professor, text) in [
+        (true, "I'm afraid you're lacking in funds."),
+        (
+            true,
+            "I'm afraid you are not skilled enough in Creature Enchantment.",
+        ),
+        (false, "You hand over 10,000 of your Pyreals."),
+    ] {
+        let mut rig = two_queued();
+        if by_professor {
+            professor_says(&mut rig, text);
+        } else {
+            server_says(&mut rig, text);
+        }
+        frame(&mut rig, 0.1);
+        assert_eq!(
+            vec![tell(CREATURE, "level 1"), tell(LIFE, "level 2")],
+            tells(&rig),
+            "{text}"
+        );
+        assert!(rig.messages().is_empty(), "{text}: {:?}", rig.messages());
+    }
 }
 
 #[test]

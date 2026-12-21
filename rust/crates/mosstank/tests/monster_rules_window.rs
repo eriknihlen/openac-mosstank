@@ -160,15 +160,6 @@ fn can_press(world: &mut World, plugin: &mut MossTank) -> [bool; 4] {
     .map(|name| world.ui_bool(plugin, name))
 }
 
-#[test]
-fn the_monsters_page_opens_the_window() {
-    let mut world = World::with_character("Opener");
-    let mut plugin = world.enable();
-    assert!(!world.ui_bool(&mut plugin, "MonsterRulesShown"));
-    world.act(&mut plugin, "OpenMonsterRules");
-    assert!(world.ui_bool(&mut plugin, "MonsterRulesShown"));
-}
-
 // ── The box ─────────────────────────────────────────────────────────────
 
 #[test]

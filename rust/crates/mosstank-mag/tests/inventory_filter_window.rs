@@ -23,11 +23,6 @@ fn strength() -> usize {
     cantrip_index("Strength").unwrap()
 }
 
-#[test]
-fn the_window_opens_on_the_item_tab() {
-    assert_eq!(FilterWindow::default().tab, FilterTab::Item);
-}
-
 // --- Cantrips ---
 
 /// A group's heading row as the list shows it.

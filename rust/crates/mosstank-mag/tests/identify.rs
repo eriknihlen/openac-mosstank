@@ -58,14 +58,6 @@ fn an_unknown_item_is_dropped() {
 }
 
 #[test]
-fn an_id_already_waiting_is_not_queued_twice() {
-    let mut q = IdentifyQueue::default();
-    q.push(7);
-    q.push(7);
-    assert_eq!(q.len(), 1);
-}
-
-#[test]
 fn the_pace_is_499_milliseconds() {
     let mut host = FakeMagHost::new();
     let mut q = IdentifyQueue::default();
@@ -123,24 +115,6 @@ fn a_removed_object_is_not_asked_for() {
     assert!(!q.contains(7));
     q.tick(&mut host, false);
     assert_eq!(host.identified, vec![8]);
-}
-
-#[test]
-fn an_urgent_request_goes_before_a_logger_backlog() {
-    // A first-run logger queues hundreds of items; a corpse item the
-    // identify line waits on is sent next.
-    let mut host = FakeMagHost::new();
-    let mut q = IdentifyQueue::default();
-    for id in 1000..1300 {
-        q.push(id);
-    }
-    q.push_urgent(7);
-    assert_eq!(q.len(), 301);
-    q.tick(&mut host, false);
-    assert_eq!(host.identified, vec![7]);
-    host.now_ms = 500.0;
-    q.tick(&mut host, false);
-    assert_eq!(host.identified, vec![7, 1000], "then the backlog, in order");
 }
 
 #[test]

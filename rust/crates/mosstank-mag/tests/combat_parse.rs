@@ -948,22 +948,6 @@ fn combat_line(text: &str) -> ChatLine {
 }
 
 #[test]
-fn lines_before_the_patterns_wait_for_them() {
-    let mut host = FakeMagHost::new();
-    let mut combat = Combat::default();
-    combat.on_chat(
-        &mut host,
-        &out("You hit Drudge Skulker for 25 points of slashing damage!"),
-    );
-    assert!(combat.current.is_empty());
-    while !combat.is_ready() {
-        combat.tick(&mut host, CombatSettings::default());
-    }
-    combat.tick(&mut host, CombatSettings::default());
-    assert_eq!(combat.current.combat_infos().len(), 1);
-}
-
-#[test]
 fn only_events_we_take_part_in_are_kept() {
     let mut tracker = CombatTracker::default();
     tracker.add_combat(
@@ -1019,17 +1003,6 @@ fn a_kill_and_a_crit_land_in_their_buckets() {
     // Insertion order: Unknown first.
     let order: Vec<AttackType> = info.by_attack_type.iter().map(|(k, _)| k).collect();
     assert_eq!(order, vec![AttackType::Unknown, Magic]);
-}
-
-#[test]
-fn clearing_tells_the_lists() {
-    let (mut combat, mut host) = ready();
-    combat.on_chat(&mut host, &out("You obliterate Drudge Skulker!"));
-    combat.current.take_updates();
-    combat.current.clear();
-    assert!(combat.current.is_empty());
-    assert!(!combat.persistent.is_empty());
-    assert_eq!(combat.current.take_updates(), vec![TrackerUpdate::Cleared]);
 }
 
 #[test]

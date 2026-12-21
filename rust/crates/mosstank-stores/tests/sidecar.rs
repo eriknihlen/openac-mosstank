@@ -169,13 +169,15 @@ fn a_side_car_older_than_version_2_helps_the_network_peers() {
     assert!(!applied(&text).vitals.help_network_peers);
 }
 
-/// New: the focus and overlay switches are kept in the side-car; focus is
-/// on and the overlay off when a file predates them.
+/// New: the focus and overlay switches, and the weapon choice's switch, are
+/// kept in the side-car; focus and the weapon choice are on and the overlay
+/// off when a file predates them.
 #[test]
 fn the_team_focus_and_overlay_switches_round_trip() {
     let mut settings = AllSettings::default();
     settings.combat.team_focus_debuffed = false;
     settings.vitals.team_overlay = true;
+    settings.combat.weapon_by_damage = false;
     let text = SideCarDocument::capture_and_write(
         &settings,
         &OrdinalStringSet::new(),
@@ -186,26 +188,11 @@ fn the_team_focus_and_overlay_switches_round_trip() {
     let read = applied(&text);
     assert!(!read.combat.team_focus_debuffed);
     assert!(read.vitals.team_overlay);
+    assert!(!read.combat.weapon_by_damage);
     let fresh = applied("{}");
     assert!(fresh.combat.team_focus_debuffed);
     assert!(!fresh.vitals.team_overlay);
-}
-
-/// New: the weapon choice's switch is kept in the side-car, and is on when a
-/// file predates it.
-#[test]
-fn the_weapon_by_damage_switch_round_trips() {
-    let mut settings = AllSettings::default();
-    settings.combat.weapon_by_damage = false;
-    let text = SideCarDocument::capture_and_write(
-        &settings,
-        &OrdinalStringSet::new(),
-        &IgnoreCaseStringSet::new(),
-    )
-    .unwrap();
-
-    assert!(!applied(&text).combat.weapon_by_damage);
-    assert!(applied("{}").combat.weapon_by_damage);
+    assert!(fresh.combat.weapon_by_damage);
 }
 
 /// The relog after a lost death teleport is written to the side-car, read

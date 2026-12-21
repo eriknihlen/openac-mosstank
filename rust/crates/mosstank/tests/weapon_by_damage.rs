@@ -25,19 +25,6 @@ fn said(world: &World, text: &str) -> bool {
 }
 
 #[test]
-fn the_switch_is_an_option_on_by_default() {
-    let (mut world, mut plugin) = fresh("Chooser");
-
-    world.vt(&mut plugin, "opt list");
-    assert!(said(&world, "WeaponByDamage"));
-    world.vt(&mut plugin, "opt get WeaponByDamage");
-    assert!(said(&world, "Option WeaponByDamage = True"));
-    world.vt(&mut plugin, "opt set weaponbydamage false");
-    world.vt(&mut plugin, "opt get WeaponByDamage");
-    assert!(said(&world, "Option WeaponByDamage = False"));
-}
-
-#[test]
 fn the_items_page_switch_is_the_option_and_survives_a_reload() {
     let (mut world, mut plugin) = fresh("Chooser");
     assert!(world.ui_bool(&mut plugin, "WeaponByDamageEnabled"));

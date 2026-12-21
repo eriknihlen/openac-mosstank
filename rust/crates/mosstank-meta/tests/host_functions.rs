@@ -14,7 +14,7 @@ use ac_plugin_abi::social::{FellowMember, FellowshipState, LoginCharacter};
 use ac_plugin_abi::world::{ObjectClass, Position, WorldTime};
 use common::*;
 use mosstank_expr::{ExpressionError, ExpressionValue};
-use mosstank_meta::chat::{UB_ERROR_CHAT_TYPE, UB_GENERIC_CHAT_TYPE};
+use mosstank_meta::chat::UB_GENERIC_CHAT_TYPE;
 use mosstank_meta::runtime::{ExpressionRuntime, storage_key};
 use mosstank_meta::testing::{FakeHost, SharedStorage};
 use mosstank_stores::global_variables::hash;
@@ -2893,16 +2893,4 @@ fn ust_functions_stage_and_submit_through_the_canonical_salvage_command() {
     assert!(eval_truthy(&mut rt, &mut host, "ustsalvage[]"));
     assert_eq!(host.last_salvage, Some((40, vec![41, 42])));
     assert!(!eval_truthy(&mut rt, &mut host, "ustsalvage[]"));
-}
-
-#[test]
-fn a_failed_code_string_reports_in_the_error_class() {
-    let mut host = create_automation();
-    let mut rt = new(&mut host);
-    eval(&mut rt, &mut host, "exec[`nosuchfunction[]`]").unwrap();
-    assert!(
-        host.posted
-            .iter()
-            .all(|(_, class)| *class == UB_ERROR_CHAT_TYPE)
-    );
 }

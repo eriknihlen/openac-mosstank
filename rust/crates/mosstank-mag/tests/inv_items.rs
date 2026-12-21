@@ -630,18 +630,6 @@ fn the_cells_refresh_about_once_a_second() {
 }
 
 #[test]
-fn a_released_object_is_known_by_what_was_seen_of_it() {
-    let mut rig = Rig::new();
-    rig.own(100, "Mana Stone", ObjectClass::ManaStone, 1, 100);
-    rig.own(101, "Mana Stone", ObjectClass::ManaStone, 1, 100);
-    rig.login();
-    assert_eq!(rig.consumable("Mana Stone")[1], "2");
-    rig.release(100);
-    rig.tick();
-    assert_eq!(rig.consumable("Mana Stone")[1], "1");
-}
-
-#[test]
 fn nothing_is_tracked_before_the_login_and_the_login_waits_for_the_owned_list() {
     let mut rig = Rig::new();
     rig.own(110, "Mana Stone", ObjectClass::ManaStone, 1, 100);

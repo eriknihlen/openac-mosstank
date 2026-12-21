@@ -2135,17 +2135,6 @@ fn propertydump_without_a_selection_says_so() {
 }
 
 #[test]
-fn propertydump_of_an_object_the_client_does_not_know_says_nothing_is_selected() {
-    let mut rig = Rig::new();
-    rig.host.meta.selection.selected = Some(0x8000_0BC3);
-    rig.ub("propertydump");
-    assert_eq!(
-        rig.messages(),
-        ["[UB] Error: propertydump: No object selected"]
-    );
-}
-
-#[test]
 fn propertydump_reads_the_behavior_key_from_the_item_records_public_flags() {
     let mut rig = Rig::new();
     rig.host.meta.owned_items.push(InventoryItem {

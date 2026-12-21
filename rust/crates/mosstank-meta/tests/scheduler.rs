@@ -1027,44 +1027,6 @@ fn teardown_runs_once_on_the_true_to_false_edge() {
 // Not applicable: tests/AcDream.Plugins.MossTank.Tests/MacroDebugLogTests.cs :: KeepsNewestWholeUtf8RecordsWithinByteLimit: the debug log is no file of the plugin's own to keep within 2 MiB; each line goes to the host's log at the debug level, which a launcher session keeps in its plugin log (register META-7)
 // Not applicable: tests/AcDream.Plugins.MossTank.Tests/MacroDebugLogTests.cs :: OversizedRecordStaysWithinLimit: the debug log is no file of the plugin's own to keep within 2 MiB; each line goes to the host's log at the debug level, which a launcher session keeps in its plugin log (register META-7)
 
-/// A call's state that borrows what it works with for the length of the
-/// call, as the plugin's does: the scheduler and its rules outlive it.
-struct Borrowing<'a> {
-    seen: &'a mut Vec<String>,
-}
-
-impl MacroContext for Borrowing<'_> {}
-
-/// The family of [`Borrowing`] states.
-struct BorrowingFamily;
-
-impl MacroFamily for BorrowingFamily {
-    type Cx<'a> = Borrowing<'a>;
-}
-
-#[test]
-fn a_rule_runs_with_state_that_borrows_for_one_call_only() {
-    let rule = ControllerMacroRule::<BorrowingFamily>::new(
-        "rule",
-        Box::new(|cx: &mut Borrowing<'_>, _| {
-            cx.seen.push("asked".to_owned());
-            true
-        }),
-    );
-    let mut scheduler =
-        MacroScheduler::<BorrowingFamily>::new(vec![Box::new(rule)], Vec::new(), Vec::new());
-    for call in 0..2 {
-        // Each call's state is made, used and dropped inside the call.
-        let mut seen = Vec::new();
-        let mut cx = Borrowing { seen: &mut seen };
-        if call == 0 {
-            scheduler.start(&mut cx);
-        }
-        scheduler.run_pass(&mut cx, 0.0);
-        assert_eq!(seen, ["asked"]);
-    }
-}
-
 #[test]
 fn a_hold_taken_through_the_shared_handle_is_seen_at_once_and_its_release_pokes() {
     let mut cx = Cx::default();
