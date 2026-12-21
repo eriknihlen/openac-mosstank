@@ -455,9 +455,11 @@
           selected="{SelectedRouteInsertMode}" onchange="{SelectRouteInsertMode}"
           rows="3" openupward="true" tooltip="Where Add buttons insert the new waypoint." />
     <button x="214" y="171" w="16" h="16" icon="0x060028FD" iconkind="did" anchor="bottom"
-            onclick="{MoveRouteWaypointDown}" tooltip="Advance the current point." />
+            onclick="{MoveRouteWaypointDown}"
+            tooltip="Select the next waypoint down. Insert Above and Insert Below add beside the selected one." />
     <button x="230" y="171" w="16" h="16" icon="0x060028FC" iconkind="did" anchor="bottom"
-            onclick="{MoveRouteWaypointUp}" tooltip="Regress the current point." />
+            onclick="{MoveRouteWaypointUp}"
+            tooltip="Select the next waypoint up. Insert Above and Insert Below add beside the selected one." />
     <button x="246" y="171" w="16" h="16" icon="0x060011F7" iconkind="did" anchor="bottom"
             onclick="{SelectNearestRouteWaypoint}" tooltip="Select the nearest waypoint." />
     <button x="268" y="171" w="64" h="16" text="Next WP" anchor="bottom"

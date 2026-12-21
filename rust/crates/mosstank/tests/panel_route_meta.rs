@@ -85,6 +85,66 @@ fn the_insert_mode_decides_where_a_new_waypoint_lands() {
     assert!(rows[1].contains("77"), "{rows:?}");
 }
 
+/// The two arrow buttons move the selection one row, never a waypoint; the
+/// insert modes then work from the row they chose.
+#[test]
+fn the_arrows_move_the_selection_and_leave_the_route_as_it_is() {
+    let (mut world, mut plugin) = fresh();
+    let p = &mut plugin;
+    for east_west in [0.0, 10.0, 20.0] {
+        stand_at(&mut world, east_west);
+        world.act(p, "AddRoutePoint");
+    }
+    // The rows with the walked-to mark, which stays put too.
+    world.act(p, "SkipRouteWaypoint");
+    assert_eq!(marked_rows(&mut world, p), [1]);
+    let route = waypoints(&mut world, p);
+    world.act_int(p, "SelectRouteWaypoint", 0);
+
+    // Down to the last row, and no further.
+    for expected in [1, 2, 2] {
+        world.act(p, "MoveRouteWaypointDown");
+        assert_eq!(world.ui_int(p, "SelectedRouteWaypointIndex"), expected);
+        assert_eq!(waypoints(&mut world, p), route);
+    }
+    // Up to the first row, and no further.
+    for expected in [1, 0, 0] {
+        world.act(p, "MoveRouteWaypointUp");
+        assert_eq!(world.ui_int(p, "SelectedRouteWaypointIndex"), expected);
+        assert_eq!(waypoints(&mut world, p), route);
+    }
+
+    // A waypoint added after the arrows lands beside the row they chose.
+    world.act_text(p, "SelectRouteInsertMode", "Insert Above");
+    world.act(p, "MoveRouteWaypointDown");
+    stand_at(&mut world, 99.0);
+    world.act(p, "AddRoutePoint");
+    let rows = waypoints(&mut world, p);
+    assert_eq!(rows.len(), 4);
+    assert!(rows[1].contains("99"), "{rows:?}");
+    assert!(rows[2].contains("10"), "{rows:?}");
+
+    world.act_text(p, "SelectRouteInsertMode", "Insert Below");
+    world.act(p, "MoveRouteWaypointDown");
+    world.act(p, "MoveRouteWaypointDown");
+    stand_at(&mut world, 77.0);
+    world.act(p, "AddRoutePoint");
+    let rows = waypoints(&mut world, p);
+    assert_eq!(rows.len(), 5);
+    assert!(rows[3].contains("20"), "{rows:?}");
+    assert!(rows[4].contains("77"), "{rows:?}");
+}
+
+#[test]
+fn the_arrows_do_nothing_on_an_empty_route() {
+    let (mut world, mut plugin) = fresh();
+    let p = &mut plugin;
+    world.act(p, "MoveRouteWaypointDown");
+    world.act(p, "MoveRouteWaypointUp");
+    assert_eq!(world.ui_int(p, "SelectedRouteWaypointIndex"), 0);
+    assert!(waypoints(&mut world, p).is_empty());
+}
+
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.cs :: RouteRecallComboShowsVtanksTerseCaptionsButTheWaypointKeepsTheFullName
 #[test]
 fn the_recall_menu_shows_terse_captions_and_the_waypoint_keeps_the_full_name() {
@@ -413,23 +473,13 @@ fn editing_the_route_keeps_the_walked_to_waypoint_marked() {
     world.act_int(p, "DeleteRouteWaypointAt", 4);
     assert_eq!(marked_rows(&mut world, p), [2]);
 
-    // Moving the walked-to row carries the mark with it; moving a
-    // neighbour past it shifts it.
-    world.act_int(p, "SelectRouteWaypoint", 2);
-    world.act(p, "MoveRouteWaypointUp");
-    assert_eq!(marked_rows(&mut world, p), [1]);
-    world.act_int(p, "SelectRouteWaypoint", 0);
-    world.act(p, "MoveRouteWaypointDown");
-    assert_eq!(marked_rows(&mut world, p), [0]);
-
     // Removing the walked-to row hands the mark to the one in its place;
     // a mode change keeps it.
-    world.act_int(p, "SelectRouteWaypoint", 0);
+    world.act_int(p, "SelectRouteWaypoint", 2);
     world.act(p, "RemoveRouteWaypoint");
-    assert_eq!(marked_rows(&mut world, p), [0]);
-    world.act(p, "SkipRouteWaypoint");
+    assert_eq!(marked_rows(&mut world, p), [2]);
     world.act_text(p, "SelectRouteMode", "Linear");
-    assert_eq!(marked_rows(&mut world, p), [1]);
+    assert_eq!(marked_rows(&mut world, p), [2]);
 }
 
 #[test]
