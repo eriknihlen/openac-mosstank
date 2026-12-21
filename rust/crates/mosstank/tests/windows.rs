@@ -320,14 +320,12 @@ fn the_inventory_window_sits_on_the_dock_with_its_own_icon() {
     assert!(!inventory.descriptor.start_visible);
 }
 
-// The Monster Rules window: on the dock with an icon no other window has,
-// closed until opened, and open without the main window.
+// The Monster Rules window: off the dock and without a button of its own
+// (owner, 2026-12-22: the Monsters page's button opens it), closed until
+// opened, and open without the main window.
 #[test]
-fn the_monster_rules_window_sits_on_the_dock_and_opens_on_its_own() {
+fn the_monster_rules_window_is_off_the_dock_and_opens_on_its_own() {
     let (mut world, mut plugin) = fresh();
-    let icons: Vec<u32> = (WINDOWS.iter().filter_map(|window| window.icon))
-        .map(|icon| icon.0)
-        .collect();
     let shown = |world: &World, window: &str| {
         let panel = world
             .fake
@@ -341,9 +339,7 @@ fn the_monster_rules_window_sits_on_the_dock_and_opens_on_its_own() {
             panel.descriptor.icon_surface_id,
         )
     };
-    let (on_dock, visible, icon) = shown(&world, "monster-rules");
-    assert!(on_dock && !visible);
-    assert_eq!(icons.iter().filter(|other| **other == icon).count(), 1);
+    assert_eq!(shown(&world, "monster-rules"), (false, false, 0));
     act(&mut world, &mut plugin, "OpenMonsterRules");
     assert!(shown(&world, "monster-rules").1);
     assert!(!shown(&world, "main").1, "the main window stays closed");

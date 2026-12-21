@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use ac_plugin_abi::ui::UiValue;
+use mosstank_combat::pets::is_pet_device;
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_dotnet::collections::fold_ignore_case;
 use mosstank_dotnet::text::{casing, ordinal};
@@ -328,6 +329,9 @@ struct Equipment {
     listed_names: Vec<String>,
     row_ids: Vec<Option<u32>>,
     row_names: Vec<Option<String>>,
+    /// The Hands cells, which say which rows are summoning essences: an
+    /// item found to be one later leaves the menus.
+    row_hands: Vec<String>,
     items: Vec<NamedItem>,
 }
 
@@ -1078,7 +1082,8 @@ impl TankCx<'_> {
                 if kept.listed_ids == combat.combat_item_order_ids
                     && kept.listed_names.iter().eq(combat.combat_item_names.iter())
                     && kept.row_ids == rows.object_ids
-                    && kept.row_names == rows.held_names =>
+                    && kept.row_names == rows.held_names
+                    && kept.row_hands == rows.hands =>
             {
                 kept
             }
@@ -1087,6 +1092,7 @@ impl TankCx<'_> {
                 listed_names: combat.combat_item_names.iter().cloned().collect(),
                 row_ids: rows.object_ids.clone(),
                 row_names: rows.held_names.clone(),
+                row_hands: rows.hands.clone(),
                 items: self.name_equipment(),
             },
         };
@@ -1095,6 +1101,7 @@ impl TankCx<'_> {
 
     /// The Items page's items as a rule's weapon and off hand menus name
     /// them: as the page does, items it names alike told apart by a number.
+    /// A summoning essence is held in no hand, so it is not among them.
     fn name_equipment(&mut self) -> Vec<NamedItem> {
         // How many items were named each name so far.
         let mut given: HashMap<String, usize> = WEAPON_MODES
@@ -1144,10 +1151,23 @@ impl TankCx<'_> {
         let choices: Vec<(u32, String)> = named.iter().map(|(choice, _)| choice.clone()).collect();
         match equipment_choice(&actions, offhand, &choices) {
             Some(at) => named[at].1.clone(),
-            None => format!(
-                "{} (not on the Items page)",
-                self.item_display_name(object_id, &name)
-            ),
+            None => {
+                // The menus leave essences out, but a rule may still hold one.
+                let owned = self.client.rules().owned_items_shared();
+                let essence = owned
+                    .iter()
+                    .find(|item| match object_id {
+                        0 => item.name == name,
+                        id => item.object_id == id,
+                    })
+                    .is_some_and(is_pet_device);
+                let why = if essence {
+                    "a summoning essence"
+                } else {
+                    "not on the Items page"
+                };
+                format!("{} ({why})", self.item_display_name(object_id, &name))
+            }
         }
     }
 

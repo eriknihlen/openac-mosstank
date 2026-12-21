@@ -1394,6 +1394,63 @@ fn the_weapon_and_off_hand_menus_offer_the_items_page() {
     assert_eq!(world.ui_list(p, "MonsterWeaponColumn")[1], "<AUTO>");
 }
 
+/// A summoning essence on the Items page is held in no hand: the weapon and
+/// off hand menus pass it over and still offer the weapons.
+#[test]
+fn the_weapon_and_off_hand_menus_leave_out_summoning_essences() {
+    let (mut world, mut plugin) = listed("Summoner");
+    let p = &mut plugin;
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    let essence = ac_plugin_abi::items::InventoryItem {
+        pet_class: 1,
+        ..item(20, "Acid K'nath Essence (180)", 0x80)
+    };
+    world.own_items(vec![item(10, "Fire Sword", 1), essence]);
+    for id in [10, 20] {
+        world.select_object(id);
+        world.act(p, "AddSelectedItem");
+    }
+    let names = world.ui_list(p, "ItemNameColumn");
+    assert!(
+        names.iter().any(|name| name.starts_with("Acid K'nath")),
+        "the essence is on the Items page: {names:?}"
+    );
+    assert_eq!(
+        world.ui_list(p, "MonsterRuleWeaponNames"),
+        ["Automatic", "None (use a wand)", "Fire Sword"]
+    );
+    assert_eq!(
+        world.ui_list(p, "MonsterRuleOffhandNames"),
+        [
+            "Automatic",
+            "Automatic shield",
+            "Automatic weapon",
+            "Empty",
+            "Fire Sword"
+        ]
+    );
+}
+
+/// A rule that already holds an essence says what it is, not that it is
+/// missing from the Items page.
+#[test]
+fn a_rule_that_holds_a_summoning_essence_says_so() {
+    let (mut world, mut plugin) = with_rows("Old Summoner", &[("Snow Tusker", 20, 0)]);
+    let p = &mut plugin;
+    let essence = ac_plugin_abi::items::InventoryItem {
+        pet_class: 1,
+        ..item(20, "Acid K'nath Essence (180)", 0x80)
+    };
+    world.own_items(vec![essence]);
+    world.select_object(20);
+    world.act(p, "AddSelectedItem");
+    world.act_int(p, "SelectMonsterRulesRow", 0);
+    assert_eq!(
+        world.ui_text(p, "MonsterRuleWeapon"),
+        "Acid K'nath Essence (180) (a summoning essence)"
+    );
+}
+
 /// The server numbers what a character carries from 0x80000000 up, so in the
 /// file's signed numbers those items are negative.
 #[test]

@@ -4,6 +4,7 @@
 use ac_plugin_abi::ui::UiValue;
 use ac_plugin_abi::world::ObjectClass;
 use mosstank_combat::controller::is_profiled;
+use mosstank_combat::pets::is_pet_device;
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_settings::monster::{MonsterActionFlags, MonsterRule, MonsterRuleActions};
 
@@ -541,7 +542,8 @@ impl TankCx<'_> {
     }
 
     /// `MonsterEquipmentChoices`: what a Weapon or Offhand cell cycles
-    /// through, the items the Items page lists, by name. A profile read
+    /// through, the items the Items page lists, by name, but for the
+    /// summoning essences it carries, which no hand holds. A profile read
     /// from VTank lists its items by object id alone, so the choices come
     /// from those ids, each the very object the page names, never another
     /// that shares its name. Only a profile that lists its items by name is
@@ -562,9 +564,11 @@ impl TankCx<'_> {
                     continue;
                 }
                 listed.push(object_id);
-                let name = owned
-                    .iter()
-                    .find(|item| item.object_id == object_id)
+                let held = owned.iter().find(|item| item.object_id == object_id);
+                if held.is_some_and(is_pet_device) {
+                    continue;
+                }
+                let name = held
                     .map(|item| item.name.clone())
                     .or_else(|| combat.combat_item_names_by_id.get(&object_id).cloned());
                 if let Some(name) = name
@@ -582,12 +586,12 @@ impl TankCx<'_> {
         names.sort_by(|a, b| mosstank_dotnet::text::ordinal::compare(a, b));
         names
             .into_iter()
-            .map(|name| {
-                let object_id = owned
-                    .iter()
-                    .find(|item| item.name == name)
-                    .map_or(0, |item| item.object_id);
-                (object_id, name)
+            .filter_map(|name| {
+                let held = owned.iter().find(|item| item.name == name);
+                if held.is_some_and(is_pet_device) {
+                    return None;
+                }
+                Some((held.map_or(0, |item| item.object_id), name))
             })
             .collect()
     }
