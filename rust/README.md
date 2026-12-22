@@ -160,9 +160,9 @@ COMBAT-11).
 ## The Monster Rules window
 
 The rules of the Monsters page, for people who would rather not read its
-grid. **Open editor** on that page opens it, and so does its own button on the
-dock; it stays open when the main window is closed. Both show the same rules
-of the same profile, so a change in one shows in the other.
+grid. **Open editor** on that page opens it; it stays open when the main
+window is closed. Both show the same rules of the same profile, so a change in
+one shows in the other.
 
 - **The box completes a monster's name** from the game database: the rest of
   the name in grey, and below it what Enter adds, with the monster's health and
@@ -185,12 +185,14 @@ of the same profile, so a change in one shows in the other.
   one deleted back in its place, until the profile changes or you log out. A
   button that cannot act now is greyed out, and its tooltip says why.
 - On the right, the selected rule in words: switches for what it casts, menus
-  for its priority, element, weapon, off hand and pet. The weapon can also be
-  **None (use a wand)**, and the off hand **Automatic shield**, **Automatic
-  weapon** or **Empty**: VTank's own choices, which the Monsters page shows as
-  `<WAND>`, `<SHIELD>`, `<WEAPON>` and `<NONE>`. An off-hand weapon picked
-  automatically is one of the main hand's element, or the first on the Items
-  page the off hand may use when there is none.
+  for its priority, element, weapon, off hand and pet. The weapon and off hand
+  menus list every item on the Items page except its summoning essences, which
+  no hand holds (the Monsters page's cells pass them over too). The weapon can
+  also be **None (use a wand)**, and the off hand **Automatic shield**,
+  **Automatic weapon** or **Empty**: VTank's own choices, which the Monsters
+  page shows as `<WAND>`, `<SHIELD>`, `<WEAPON>` and `<NONE>`. An off-hand
+  weapon picked automatically is one of the main hand's element, or the first
+  on the Items page the off hand may use when there is none.
 - **What the bot will do**, at the bottom, is about the monster selected in the
   world: the rule it gets, the debuffs due on it in the order they are cast,
   and the attack, with the weapon and why it was picked (`Silver Fire Sword,

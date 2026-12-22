@@ -361,6 +361,32 @@ fn the_weapon_column_cycles_the_roster_and_persists_by_name() {
     );
 }
 
+/// A summoning essence on the Items page is held in no hand: the Weapon and
+/// Offhand cells cycle past it. New behaviour (owner, 2026-12-22).
+#[test]
+fn the_weapon_and_offhand_cells_cycle_past_a_summoning_essence() {
+    let (mut world, mut plugin) = fresh("Summoner");
+    let p = &mut plugin;
+    let essence = ac_plugin_abi::items::InventoryItem {
+        pet_class: 1,
+        ..item(20, "Acid K'nath Essence (180)", 0x80)
+    };
+    world.own_items(vec![item(10, "Fire Sword", 1), essence]);
+    for id in [10, 20] {
+        world.select_object(id);
+        world.act(p, "AddSelectedItem");
+    }
+    for (action, column) in [
+        ("CycleMonsterWeaponAt", "MonsterWeaponColumn"),
+        ("CycleMonsterOffhandAt", "MonsterOffhandColumn"),
+    ] {
+        world.act_int(p, action, 0);
+        assert_eq!(cell(&mut world, p, column, 0), "Fire Sword");
+        world.act_int(p, action, 0);
+        assert_eq!(cell(&mut world, p, column, 0), "<AUTO>", "{column}");
+    }
+}
+
 // C# source: MossTankPanelTests.cs :: MonsterWeaponColumnCyclesItemsAnImportedProfileListsById (openac-mosstank#26)
 /// A profile read from VTank lists its items by object id alone, with no
 /// names. The Weapon cell still cycles through those items, and each pick

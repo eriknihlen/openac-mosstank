@@ -51,12 +51,6 @@ pub const INVENTORY_ICON_SURFACE_ID: u32 = 0x0600_1BAF;
 /// Its initials when the art is missing.
 pub const INVENTORY_ICON_TEXT: &str = "IN";
 
-/// The Monster Rules window's dock button: the game's Skull Mask icon (a
-/// portal.dat render surface).
-pub const MONSTER_RULES_ICON_SURFACE_ID: u32 = 0x0600_1E31;
-/// Its initials when the art is missing.
-pub const MONSTER_RULES_ICON_TEXT: &str = "MR";
-
 /// The seventeen windows: the C#'s twelve in its registration order, then the
 /// Comps HUD's Edit items window, the Mag tab's Inventory window and its
 /// filters window, the experience meters, and the Monster Rules window.
@@ -194,8 +188,8 @@ pub const WINDOWS: [WindowSpec; 17] = [
         title: "MossTank Monster Rules",
         markup: markup!("mosstank-monster-rules.xml"),
         start_visible: false,
-        on_shelf: true,
-        icon: Some((MONSTER_RULES_ICON_SURFACE_ID, MONSTER_RULES_ICON_TEXT)),
+        on_shelf: false,
+        icon: None,
     },
 ];
 
