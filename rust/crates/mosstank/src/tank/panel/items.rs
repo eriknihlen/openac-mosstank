@@ -12,7 +12,7 @@ use mosstank_loot::crafting::{ALL_PEAS, classify, classify_name};
 use mosstank_settings::items::item_use_specifiers;
 use mosstank_settings::model::{AssistItem, BuffItemEnchantRow, ConsumableCategory};
 
-use super::{Arg, b, clamp_row, f, i, row, t, tl};
+use super::{Arg, b, clamp_row, f, follow_row, i, row, t, tl};
 use mosstank_meta::scheduler::MacroLogChannel;
 
 use crate::tank::TankCx;
@@ -155,8 +155,27 @@ pub(crate) struct ItemRows {
     pub(crate) hands: Vec<String>,
     /// The gems and food first, then the other consumables.
     pub(crate) consumables: Vec<String>,
+    /// What each of those rows is.
+    consumable_rows: Vec<ConsumableRow>,
     pub(crate) excluded_components: Vec<String>,
     pub(crate) excluded_component_icons: Vec<u32>,
+}
+
+/// A row of the Consumables page, which shows two of the profile's lists: a
+/// name can be in both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConsumableRow {
+    name: String,
+    /// Of the gems and food, not of the other consumables.
+    gem: bool,
+}
+
+/// What tells the Items rows apart: an item's id, whatever it is called now,
+/// or its name where the profile lists it by that alone.
+fn item_keys<'a>(object_ids: &[Option<u32>], names: &'a [String]) -> Vec<(Option<u32>, &'a str)> {
+    let rows = object_ids.iter().zip(names);
+    rows.map(|(id, name)| (*id, if id.is_some() { "" } else { name.as_str() }))
+        .collect()
 }
 
 /// An item the profile lists, on either page.
@@ -418,14 +437,10 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
         "AddMySummons" => cx.add_my_summons(),
         "AddSelectedConsumable" => cx.begin_profile_item_addition(true, false),
         "AddAllPeas" => cx.add_all_peas(),
-        "SelectItemRow" => {
-            let count = cx.core.panel.items.rows.len();
-            cx.core.panel.selected_item_row = clamp_row(arg.int(), count);
-        }
+        "SelectItemRow" => cx.select_item_row(arg.int()),
         "SelectConsumableRow" => {
             let count = cx.core.panel.items.consumables.len();
             cx.core.panel.selected_consumable_row = clamp_row(arg.int(), count);
-            cx.remove_selected_consumable();
         }
         "RemoveSelectedItem" => {
             let count = cx.core.panel.items.object_ids.len();
@@ -436,9 +451,21 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             let selected = clamp_row(cx.core.panel.selected_item_row, count);
             cx.delete_item_row_at(selected);
         }
-        "RemoveSelectedConsumable" => cx.remove_selected_consumable(),
+        "RemoveSelectedConsumable" => {
+            let count = cx.core.panel.items.consumables.len();
+            if count == 0 {
+                "The Consumables profile is empty.".clone_into(&mut cx.core.panel.profile_notice);
+                return true;
+            }
+            let selected = clamp_row(cx.core.panel.selected_consumable_row, count);
+            cx.delete_consumable_row_at(selected);
+        }
         "DeleteItemRowAt" => cx.delete_item_row_at(arg.int()),
-        "CycleItemHandsAt" => cx.cycle_item_hands_at(arg.int()),
+        "DeleteConsumableRowAt" => cx.delete_consumable_row_at(arg.int()),
+        "CycleItemHandsAt" => {
+            cx.select_item_row(arg.int());
+            cx.cycle_item_hands_at(arg.int());
+        }
         "SelectExcludedComponentRow" => {
             let count = cx.core.panel.items.excluded_components.len();
             cx.core.panel.selected_excluded_component_row = clamp_row(arg.int(), count);
@@ -514,12 +541,13 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
 
 impl TankCx<'_> {
     /// `RefreshItemEditors`: the consumables' kinds, then every row of the
-    /// Items and Consumables pages.
+    /// Items and Consumables pages. The selections stay on their rows.
     pub(crate) fn refresh_item_editors(&mut self) {
         self.refresh_consumable_categories();
         let owned = self.client.rules().owned_items_shared();
         let page = self.item_rows(&owned);
-        let consumables = self.shown_consumable_rows(&owned);
+        let consumable_rows = self.consumable_rows();
+        let consumables = self.shown_consumable_rows(&consumable_rows, &owned);
         let excluded =
             parse_excluded_components(&self.core.settings.buffs.blacklisted_spell_components);
         let icons: Vec<u32> = excluded
@@ -534,10 +562,22 @@ impl TankCx<'_> {
             })
             .collect();
         let panel = &mut self.core.panel;
-        panel.selected_item_row = clamp_row(panel.selected_item_row, page.rows.len());
-        panel.selected_consumable_row = clamp_row(panel.selected_consumable_row, consumables.len());
-        panel.selected_excluded_component_row =
-            clamp_row(panel.selected_excluded_component_row, excluded.len());
+        let before = &panel.items;
+        panel.selected_item_row = follow_row(
+            panel.selected_item_row,
+            &item_keys(&before.object_ids, &before.names),
+            &item_keys(&page.object_ids, &page.names),
+        );
+        panel.selected_consumable_row = follow_row(
+            panel.selected_consumable_row,
+            &before.consumable_rows,
+            &consumable_rows,
+        );
+        panel.selected_excluded_component_row = follow_row(
+            panel.selected_excluded_component_row,
+            &before.excluded_components,
+            &excluded,
+        );
         panel.items = ItemRows {
             rows: page.rows,
             names: page.names,
@@ -546,6 +586,7 @@ impl TankCx<'_> {
             object_ids: page.object_ids,
             hands: page.hands,
             consumables,
+            consumable_rows,
             excluded_components: excluded,
             excluded_component_icons: icons,
         };
@@ -683,15 +724,19 @@ impl TankCx<'_> {
     /// The Consumables page: the gems and food, then the other consumables
     /// (the profile's own rows in their order, then any added since), each
     /// name once per part.
-    fn consumable_rows(&self) -> Vec<String> {
-        let mut gems: Vec<String> = Vec::new();
-        for entry in &self.core.settings.buffs.gem_food_items {
-            if !gems.contains(&entry.name) {
-                gems.push(entry.name.clone());
+    fn consumable_rows(&self) -> Vec<ConsumableRow> {
+        let mut rows: Vec<ConsumableRow> = Vec::new();
+        let mut add = |name: &str, gem: bool| {
+            let name = name.to_owned();
+            let row = ConsumableRow { name, gem };
+            if !rows.contains(&row) {
+                rows.push(row);
             }
+        };
+        for entry in &self.core.settings.buffs.gem_food_items {
+            add(&entry.name, true);
         }
         let combat = &self.core.settings.combat;
-        let mut others: Vec<String> = Vec::new();
         for name in combat
             .imported_assist_items
             .iter()
@@ -699,18 +744,19 @@ impl TankCx<'_> {
             .filter(|name| combat.consumable_names.contains(name.as_str()))
             .chain(combat.consumable_names.iter())
         {
-            if !others.contains(name) {
-                others.push(name.clone());
-            }
+            add(name, false);
         }
-        gems.extend(others);
-        gems
+        rows
     }
 
     /// The Consumables rows as the page shows them: a name whose buff only
     /// melee attacks use is marked so. The names stored stay as they are.
-    fn shown_consumable_rows(&mut self, owned: &[InventoryItem]) -> Vec<String> {
-        let mut rows = self.consumable_rows();
+    fn shown_consumable_rows(
+        &mut self,
+        rows: &[ConsumableRow],
+        owned: &[InventoryItem],
+    ) -> Vec<String> {
+        let mut rows: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
         for row in &mut rows {
             let spell_id = self
                 .core
@@ -824,9 +870,15 @@ impl TankCx<'_> {
         )
     }
 
-    /// A click on an Items row's name: the whole item leaves the profile,
-    /// every spell row it had and its Hands choice with it, and the profile
-    /// is saved.
+    /// A click on an Items row: the row is the selected one.
+    fn select_item_row(&mut self, index: i32) {
+        let panel = &mut self.core.panel;
+        panel.selected_item_row = clamp_row(index, panel.items.rows.len());
+    }
+
+    /// A right click on an Items row, or Remove on the selected one: the
+    /// whole item leaves the profile, every spell row it had and its Hands
+    /// choice with it, and the profile is saved.
     fn delete_item_row_at(&mut self, index: i32) {
         let items = &self.core.panel.items;
         let Some(at) = row(index, items.rows.len()) else {
@@ -926,38 +978,33 @@ impl TankCx<'_> {
             .retain(|row| row.item_name != item_name);
     }
 
-    /// A click on a Consumables row (or Remove on the selected one): a gem
-    /// or food of that name leaves the gems and food; any other name leaves
-    /// the consumables. The profile is saved.
-    fn remove_selected_consumable(&mut self) {
-        let names = self.consumable_rows();
-        if names.is_empty() {
-            "The Consumables profile is empty.".clone_into(&mut self.core.panel.profile_notice);
+    /// A right click on a Consumables row, or Remove on the selected one: the
+    /// row leaves the profile, which is saved.
+    fn delete_consumable_row_at(&mut self, index: i32) {
+        let rows = &self.core.panel.items.consumable_rows;
+        let Some(at) = row(index, rows.len()) else {
             return;
-        }
-        let at = usize::try_from(clamp_row(
-            self.core.panel.selected_consumable_row,
-            names.len(),
-        ))
-        .unwrap_or(0);
-        let removed = names[at].clone();
+        };
+        let removed = rows[at].clone();
         self.remove_consumable(&removed);
     }
 
-    /// A name off the Consumables page; whether the profile was saved.
-    fn remove_consumable(&mut self, removed: &str) -> bool {
-        let gems = &mut self.core.settings.buffs.gem_food_items;
-        if gems.iter().any(|entry| entry.name == removed) {
-            gems.retain(|entry| entry.name != removed);
+    /// A row off the Consumables page, out of the list it is from; whether
+    /// the profile was saved.
+    fn remove_consumable(&mut self, removed: &ConsumableRow) -> bool {
+        let name = removed.name.as_str();
+        if removed.gem {
+            let gems = &mut self.core.settings.buffs.gem_food_items;
+            gems.retain(|entry| entry.name != name);
         } else {
             let combat = &mut self.core.settings.combat;
-            combat.consumable_names.remove(removed);
-            combat.consumable_categories.remove(removed);
+            combat.consumable_names.remove(name);
+            combat.consumable_categories.remove(name);
             combat
                 .imported_assist_items
-                .retain(|item| item.name != removed);
+                .retain(|item| item.name != name);
         }
-        self.core.panel.profile_notice = format!("Removed {removed}.");
+        self.core.panel.profile_notice = format!("Removed {name}.");
         self.refresh_item_editors();
         self.core.save_profile(self.client)
     }
@@ -1222,15 +1269,13 @@ impl TankCx<'_> {
     /// # Errors
     /// The profile was not saved: why.
     pub(crate) fn remove_carried_item(&mut self, item: &InventoryItem) -> Result<(), String> {
+        let same = |row: &ConsumableRow| {
+            mosstank_dotnet::text::ordinal::equals_ignore_case(&row.name, &item.name)
+        };
         let saved = if self.is_on_page(item, false) {
             self.remove_item_from_page(Some(item.object_id), &item.name)
-        } else if self.is_on_page(item, true) {
-            // The page's own spelling of the name.
-            let listed = self
-                .consumable_rows()
-                .into_iter()
-                .find(|name| mosstank_dotnet::text::ordinal::equals_ignore_case(name, &item.name))
-                .unwrap_or_else(|| item.name.clone());
+        } else if let Some(listed) = self.consumable_rows().into_iter().find(same) {
+            // The page's own spelling of the name; a gem's row comes first.
             self.remove_consumable(&listed)
         } else {
             self.remove_item_from_page(None, &item.name)
@@ -1264,7 +1309,7 @@ impl TankCx<'_> {
             });
         }
         let categories = &self.core.settings.combat.consumable_categories;
-        for name in self.consumable_rows() {
+        for ConsumableRow { name, .. } in self.consumable_rows() {
             let item = owned
                 .iter()
                 .find(|item| mosstank_dotnet::text::ordinal::equals_ignore_case(&item.name, &name));

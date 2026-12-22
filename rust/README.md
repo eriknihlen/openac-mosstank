@@ -30,11 +30,12 @@ cargo build --workspace --target wasm32-unknown-unknown --release
 
 The SDK crates (`openac-plugin`, `openac-plugin-compat`, `ac-plugin-abi`)
 come from the OpenAC repository by git, pinned to a commit in
-`Cargo.toml`: OpenAC at fcb5bc79, plugin API 1.19 (whether the server
-refused an inventory request; 1.15: a tell to an object by its id; 1.11: who
-changed the selection; 1.10: every enchantment on the character,
-right-aligned list columns). MossTank needs an OpenAC client with plugin API
-1.19 (older clients refuse the plugin).
+`Cargo.toml`: OpenAC at 959b6977, plugin API 1.21 (a right click on a list's
+row; 1.19: whether the server refused an inventory request; 1.15: a tell to
+an object by its id; 1.11: who changed the selection; 1.10: every enchantment
+on the character, right-aligned list columns). MossTank needs OpenAC client
+0.2.31 or later, the first with plugin API 1.21 (older clients refuse the
+plugin).
 
 `scripts/check.ps1` (or `scripts/check.sh`) runs the full check: formatting,
 clippy, the tests, the WebAssembly build, the module's imports, and the
@@ -71,6 +72,23 @@ The launcher installs it from this repository's `wasm-v` releases, checks
 them for updates, and stages the plugin disabled; enabling it is a separate
 choice on that tab.
 
+## Selecting and removing rows
+
+In the lists of the Items, Consumables and Route pages a left click selects a
+row and a right click removes it, at once and without asking. In VTank a click
+on a row removes it (`docs/divergences.md`, UI-6).
+
+- **Left click**, in any column, selects the row; on the Items page a click on
+  Hands also changes the hand the item is used in.
+- **Right click**, in any column, takes that row out of the profile or the
+  route and saves it. The selection stays on its row when another one goes; when
+  the selected row goes, the next one is selected.
+- **Remove**, on the Items and Consumables pages, removes the selected row.
+- On the Route page **Insert Above** and **Insert Below** add a waypoint beside
+  the selected one. Selecting a waypoint does not change where the character
+  walks next, except with the button that selects the nearest one: the route
+  goes on from there.
+
 ## Buff consumables
 
 Gems and other items that cast a buff of five minutes or more go on the
@@ -91,8 +109,9 @@ Where VTank's automatic weapon choice finds several weapons equally good (the
 same slayer, imbue, rating or plain element), it takes the last on the Items
 page, or the first among equal ratings. MossTank takes the one that hits
 hardest, as long as they use the same weapon skill and shoot the same kind of
-ammunition. A weapon named on the monster's rule always wins, and the off
-hand is chosen as before.
+ammunition. A weapon named on the monster's rule always wins. The off hand
+follows the main hand's element, and how hard a weapon hits does not count
+there (`docs/divergences.md`, COMBAT-12).
 
 How hard a weapon hits comes from its appraisal, without the character's
 buffs: the server adds Blood Drinker and the like to the weapon in hand, so
@@ -160,9 +179,9 @@ COMBAT-11).
 ## The Monster Rules window
 
 The rules of the Monsters page, for people who would rather not read its
-grid. **Open editor** on that page opens it, and so does its own button on the
-dock; it stays open when the main window is closed. Both show the same rules
-of the same profile, so a change in one shows in the other.
+grid. **Open editor** on that page opens it; it stays open when the main
+window is closed. Both show the same rules of the same profile, so a change in
+one shows in the other.
 
 - **The box completes a monster's name** from the game database: the rest of
   the name in grey, and below it what Enter adds, with the monster's health and
@@ -185,10 +204,15 @@ of the same profile, so a change in one shows in the other.
   one deleted back in its place, until the profile changes or you log out. A
   button that cannot act now is greyed out, and its tooltip says why.
 - On the right, the selected rule in words: switches for what it casts, menus
-  for its priority, element, weapon, off hand and pet. The weapon can also be
-  **None (use a wand)**, and the off hand **Automatic shield**, **Automatic
-  weapon** or **Empty**: VTank's own choices, which the Monsters page shows as
-  `<WAND>`, `<SHIELD>`, `<WEAPON>` and `<NONE>`.
+  for its priority, element, weapon, off hand and pet. The weapon and off hand
+  menus list every item on the Items page except its summoning essences, which
+  no hand holds (the Monsters page's cells pass them over too). The weapon can
+  also be **None (use a wand)**, and the off hand **Automatic shield**,
+  **Automatic weapon** or **Empty**: VTank's own choices, which the Monsters
+  page shows as `<WAND>`, `<SHIELD>`, `<WEAPON>` and `<NONE>`. An off-hand
+  weapon picked automatically is one of the main hand's element. When there is
+  none, the off hand keeps the weapon it holds, or takes the first on the Items
+  page it may use.
 - **What the bot will do**, at the bottom, is about the monster selected in the
   world: the rule it gets, the debuffs due on it in the order they are cast,
   and the attack, with the weapon and why it was picked (`Silver Fire Sword,

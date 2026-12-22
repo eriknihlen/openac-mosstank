@@ -8,7 +8,9 @@ use ac_plugin_abi::Event;
 use ac_plugin_abi::LogLevel;
 use ac_plugin_abi::ui::{ActionValue, TypedBindingKind, UiAction, UiEvent, UiValue};
 use common::World;
-use mosstank::panel::{INVENTORY_ICON_SURFACE_ID, WINDOWS, is_handler, schema};
+use mosstank::panel::{
+    INVENTORY_ICON_SURFACE_ID, PLAIN_NUMBER_HANDLERS, WINDOWS, is_handler, schema, takes_a_row,
+};
 
 fn fresh() -> (World, mosstank::MossTank) {
     let mut world = World::with_character("Window Tester");
@@ -142,6 +144,38 @@ fn every_handler_a_window_names_is_answered() {
         }
     }
     assert!(unanswered.is_empty(), "unanswered: {unanswered:?}");
+}
+
+/// The handlers that count as told a row are the ones a list or a column of
+/// it calls, in every window, and no other control's.
+#[test]
+fn the_handlers_told_a_row_are_the_ones_the_lists_call() {
+    let mut rows = 0;
+    let mut numbers = Vec::new();
+    for window in &WINDOWS {
+        let document = roxmltree::Document::parse(window.markup).unwrap();
+        for node in document.descendants().filter(roxmltree::Node::is_element) {
+            let control = node.tag_name().name();
+            for attribute in node.attributes() {
+                let bound = attribute.value().strip_prefix('{');
+                let bound = bound.and_then(|name| name.strip_suffix('}'));
+                let (true, Some(handler)) = (attribute.name().starts_with("on"), bound) else {
+                    continue;
+                };
+                let of_a_list = matches!(control, "list" | "column");
+                let place = format!("{} <{control}> {handler}", window.id);
+                assert_eq!(takes_a_row(handler), of_a_list, "{place}");
+                rows += usize::from(of_a_list);
+                if matches!(control, "radio" | "number") {
+                    numbers.push(handler.to_owned());
+                }
+            }
+        }
+    }
+    assert!(rows > 60, "{rows}");
+    numbers.sort();
+    numbers.dedup();
+    assert_eq!(numbers, PLAIN_NUMBER_HANDLERS);
 }
 
 // Source: src/AcDream.Plugins.MossTank/MossTankPanel.cs :: ShowRemote,
@@ -320,14 +354,12 @@ fn the_inventory_window_sits_on_the_dock_with_its_own_icon() {
     assert!(!inventory.descriptor.start_visible);
 }
 
-// The Monster Rules window: on the dock with an icon no other window has,
-// closed until opened, and open without the main window.
+// The Monster Rules window: off the dock and without a button of its own
+// (owner, 2026-12-22: the Monsters page's button opens it), closed until
+// opened, and open without the main window.
 #[test]
-fn the_monster_rules_window_sits_on_the_dock_and_opens_on_its_own() {
+fn the_monster_rules_window_is_off_the_dock_and_opens_on_its_own() {
     let (mut world, mut plugin) = fresh();
-    let icons: Vec<u32> = (WINDOWS.iter().filter_map(|window| window.icon))
-        .map(|icon| icon.0)
-        .collect();
     let shown = |world: &World, window: &str| {
         let panel = world
             .fake
@@ -341,9 +373,7 @@ fn the_monster_rules_window_sits_on_the_dock_and_opens_on_its_own() {
             panel.descriptor.icon_surface_id,
         )
     };
-    let (on_dock, visible, icon) = shown(&world, "monster-rules");
-    assert!(on_dock && !visible);
-    assert_eq!(icons.iter().filter(|other| **other == icon).count(), 1);
+    assert_eq!(shown(&world, "monster-rules"), (false, false, 0));
     act(&mut world, &mut plugin, "OpenMonsterRules");
     assert!(shown(&world, "monster-rules").1);
     assert!(!shown(&world, "main").1, "the main window stays closed");

@@ -121,7 +121,6 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.core.panel.selected_route_waypoint = clamp_row(arg.int(), count);
         }
         "DeleteRouteWaypointAt" => cx.delete_route_waypoint_at(arg.int()),
-        "RouteWaypointFillerClick" => {}
         "SelectNearestRouteWaypoint" => cx.select_nearest_route_waypoint(),
         "SkipRouteWaypoint" => {
             let line = cx.skip_route_waypoints(1);
@@ -264,8 +263,8 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.core.save_edited_route(cx.client);
             cx.core.route_notice = format!("Removed {removed}.");
         }
-        "MoveRouteWaypointUp" => cx.move_route_waypoint(-1),
-        "MoveRouteWaypointDown" => cx.move_route_waypoint(1),
+        "MoveRouteWaypointUp" => cx.step_route_selection(-1),
+        "MoveRouteWaypointDown" => cx.step_route_selection(1),
         "RouteMinimumDistanceDown" => {
             let navigation = &mut cx.core.settings.navigation;
             navigation.minimum_distance_meters =
@@ -421,7 +420,9 @@ impl TankCx<'_> {
         self.core.route_notice = format!("Added {}: {}.", kind.name(), target.name);
     }
 
-    /// `DeleteRouteWaypointAtCore`.
+    /// A right click on a waypoint (`DeleteRouteWaypointAtCore`): it leaves
+    /// the route. The selection stays on its own waypoint, or moves to the
+    /// one after the removed one.
     fn delete_route_waypoint_at(&mut self, index: i32) {
         let waypoints = &mut self.core.settings.navigation.waypoints;
         let Some(at) = row(index, waypoints.len()) else {
@@ -429,7 +430,7 @@ impl TankCx<'_> {
         };
         let removed = waypoints.remove(at).display_text();
         self.core.panel.selected_route_waypoint = clamp_row(
-            self.core.panel.selected_route_waypoint,
+            cursor_after_removal(self.core.panel.selected_route_waypoint, index),
             self.core.settings.navigation.waypoints.len(),
         );
         let current = cursor_after_removal(self.core.navigation.current_waypoint_index(), index);
@@ -470,30 +471,12 @@ impl TankCx<'_> {
         self.core.route_notice = format!("Selected nearest waypoint ({text}).");
     }
 
-    /// `MoveRouteWaypoint`.
-    fn move_route_waypoint(&mut self, direction: i32) {
+    /// The arrow buttons: the selection one row up or down, stopping at the
+    /// ends. The waypoints and the one being walked to stay as they are.
+    fn step_route_selection(&mut self, direction: i32) {
         let count = self.core.settings.navigation.waypoints.len();
-        if count < 2 {
-            return;
-        }
-        let source = clamp_row(self.core.panel.selected_route_waypoint, count);
-        let destination = source + direction.signum();
-        let Some(destination) = row(destination, count) else {
-            return;
-        };
-        let current = cursor_after_move(
-            self.core.navigation.current_waypoint_index(),
-            source,
-            i32::try_from(destination).unwrap_or(0),
-        );
-        let source = usize::try_from(source).unwrap_or(0);
-        let waypoints = &mut self.core.settings.navigation.waypoints;
-        let waypoint = waypoints.remove(source);
-        waypoints.insert(destination, waypoint);
-        self.core.panel.selected_route_waypoint = i32::try_from(destination).unwrap_or(0);
-        self.keep_navigation_at(current);
-        self.refresh_route_editor();
-        self.core.save_edited_route(self.client);
+        let selected = clamp_row(self.core.panel.selected_route_waypoint, count);
+        self.core.panel.selected_route_waypoint = clamp_row(selected + direction, count);
     }
 
     /// `SelectRouteMode`: Follow aims the follow route; any other mode is
@@ -584,23 +567,9 @@ fn cursor_after_insertion(current: i32, at: i32, count: i32) -> i32 {
     }
 }
 
-/// Where the route's cursor stands once the waypoint at `at` is removed: a
-/// row taken from above pulls it up, and removing the waypoint being walked
-/// to leaves the cursor on the one that took its place.
+/// Where the route's cursor, or the grid's selection, stands once the
+/// waypoint at `at` is removed: a row taken from above pulls it up, and
+/// removing the waypoint it is on leaves it on the one that took its place.
 fn cursor_after_removal(current: i32, at: i32) -> i32 {
     if at < current { current - 1 } else { current }
-}
-
-/// Where the route's cursor stands once the waypoint at `source` is moved to
-/// `destination`: it follows the waypoint being walked to.
-fn cursor_after_move(current: i32, source: i32, destination: i32) -> i32 {
-    if current == source {
-        destination
-    } else if source < current && destination >= current {
-        current - 1
-    } else if source > current && destination <= current {
-        current + 1
-    } else {
-        current
-    }
 }

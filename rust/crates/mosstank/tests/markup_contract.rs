@@ -221,9 +221,11 @@ fn delegate_shape_mismatches(
         match name(node) {
             "field" | "menu" => expected.push(("onchange", TypedBindingKind::TextAction)),
             "slider" => expected.push(("onchange", TypedBindingKind::FloatAction)),
-            "list" | "radio" | "number" => {
+            "list" => {
                 expected.push(("onchange", TypedBindingKind::IntAction));
+                expected.push(("onrightclick", TypedBindingKind::IntAction));
             }
+            "radio" | "number" => expected.push(("onchange", TypedBindingKind::IntAction)),
             "checkbox" => expected.push(("onchange", TypedBindingKind::BoolAction)),
             _ => {}
         }
@@ -451,16 +453,17 @@ fn the_items_tab_is_vtanks_plus_the_remove_button_and_the_weapon_switch() {
     }
 }
 
-/// A click on a name removes the item and one on Hands changes it; the cells
-/// that only tell something select the row and no more. The list draws the
-/// headings itself, so each stands over its column in every theme's font, the
-/// numbers' to the right as they are.
+/// A left click on a row selects it, and on Hands changes the hand too; no
+/// column removes it, which a right click does (register UI-6). The list draws
+/// the headings itself, so each stands over its column in every theme's font,
+/// the numbers' to the right as they are.
 #[test]
-fn the_items_list_says_what_each_column_is_and_only_two_of_them_act() {
+fn the_items_list_says_what_each_column_is_and_only_hands_acts() {
     let document = document("mosstank.xml");
     let group = page(document.root_element(), "ItemsVisible");
     let list = named(group, "list").next().unwrap();
     assert_eq!(attr(list, "header"), Some("true"));
+    assert_eq!(attr(list, "onrightclick"), Some("{DeleteItemRowAt}"));
     let columns: Vec<_> = named(list, "column")
         .map(|column| {
             (
@@ -477,7 +480,7 @@ fn the_items_list_says_what_each_column_is_and_only_two_of_them_act() {
             (
                 "Weapons / Wands / Shields / Pets",
                 "{ItemNameColumn}",
-                "{DeleteItemRowAt}",
+                "{SelectItemRow}",
                 None
             ),
             ("Hands", "{ItemHandsColumn}", "{CycleItemHandsAt}", None),
@@ -503,6 +506,40 @@ fn the_items_list_says_what_each_column_is_and_only_two_of_them_act() {
     for words in ["average", "missile", "caster", "without your buffs", "?"] {
         assert!(tooltip.contains(words), "{words}: {tooltip}");
     }
+}
+
+/// The Items, Consumables and Route pages say in one line what the two mouse
+/// buttons do to a row (register UI-6), and draw the selected one with a band
+/// in every theme.
+#[test]
+fn the_pages_a_right_click_removes_rows_from_say_so() {
+    // As the client draws it: 194 px in the classic look's font, 204 in the
+    // one of the other themes.
+    const TIP: &str = "Left click selects, right click removes.";
+    const WIDEST: f32 = 204.0;
+    let document = document("mosstank.xml");
+    for visible in ["ItemsVisible", "ConsumablesVisible", "RouteVisible"] {
+        let group = page(document.root_element(), visible);
+        let tip = only(group, "label", "text", TIP);
+        assert!(number(tip, "w") >= WIDEST, "{visible}");
+        for list in named(group, "list") {
+            assert_eq!(attr(list, "selectionband"), Some("true"), "{visible}");
+            let tooltip = attr(list, "tooltip").unwrap();
+            assert!(tooltip.starts_with("Left click a "), "{tooltip}");
+            assert!(tooltip.contains("right click to remove"), "{tooltip}");
+        }
+    }
+}
+
+/// Selecting a waypoint leaves the walk alone, but for the button of the
+/// nearest one, which says so.
+#[test]
+fn the_nearest_waypoints_button_says_the_route_goes_on_from_it() {
+    let document = document("mosstank.xml");
+    let group = page(document.root_element(), "RouteVisible");
+    let nearest = only(group, "button", "onclick", "{SelectNearestRouteWaypoint}");
+    let tooltip = attr(nearest, "tooltip").unwrap();
+    assert!(tooltip.contains("the route goes on from it"), "{tooltip}");
 }
 
 /// The line about the elements nothing covers stands beside the buttons.

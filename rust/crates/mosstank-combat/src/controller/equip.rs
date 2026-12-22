@@ -9,6 +9,7 @@ use ac_plugin_abi::combat::{CombatMode, CombatTarget};
 use ac_plugin_abi::items::{EquipmentItem, EquipmentStatus, InventoryItem};
 use ac_plugin_abi::world::ObjectClass;
 use mosstank_automation::Automation;
+use mosstank_automation::equipment::SHIELD_SLOT;
 use mosstank_automation::surface::is_assessed;
 use mosstank_data::attack_spells::resolve_magic_damage_mode;
 use mosstank_data::damage::{MonsterDamageType, UNLISTED_ELEMENT_ORDER};
@@ -26,6 +27,7 @@ use super::{
 };
 use crate::debuff::DebuffIdentity;
 use crate::gate::{AmmunitionHooks, CombatModeGate, GateTurn, Prepare, find_wielded};
+use crate::pets::is_pet_device;
 
 /// The off-hand slots (shield or a one-handed melee weapon).
 const OFF_HAND_LOCATIONS: u32 = 0x0020_0000 | 0x0010_0000;
@@ -171,17 +173,23 @@ fn can_fill_off_hand(item: &InventoryItem) -> bool {
     item.valid_locations & OFF_HAND_LOCATIONS != 0 && item.valid_locations & TWO_HANDED == 0
 }
 
-/// The pack item a rule's named off hand means.
+/// The pack item a rule's named off hand means; none for a summoning
+/// essence, which no hand holds: asked for, it would never come, and the
+/// fight would wait for it.
 pub(super) fn resolve_inventory_offhand_object_id(
     actions: &MonsterRuleActions,
     items: &[InventoryItem],
 ) -> u32 {
     if actions.offhand_object_id != 0
-        && items
+        && let Some(item) = items
             .iter()
-            .any(|item| item.object_id == actions.offhand_object_id)
+            .find(|item| item.object_id == actions.offhand_object_id)
     {
-        return actions.offhand_object_id;
+        return if is_pet_device(item) {
+            0
+        } else {
+            item.object_id
+        };
     }
     if actions.offhand_name.trim().is_empty() {
         return 0;
@@ -223,6 +231,20 @@ fn weapon_element_of(weapon: u32, owned: &[EquipmentItem]) -> MonsterDamageType 
         .iter()
         .find(|item| item.object_id == weapon)
         .map_or(MonsterDamageType::None, own_element)
+}
+
+/// The element the main hand was picked for: the one the rule asks for, else
+/// the weapon's own.
+fn main_hand_element(
+    actions: &MonsterRuleActions,
+    items: &[EquipmentItem],
+    primary: u32,
+) -> MonsterDamageType {
+    match actions.damage_type {
+        MonsterDamageType::Auto | MonsterDamageType::Prismatic => weapon_element_of(primary, items),
+        MonsterDamageType::Fists => MonsterDamageType::Bludgeon,
+        asked => asked,
+    }
 }
 
 pub(super) fn own_element(weapon: &EquipmentItem) -> MonsterDamageType {
@@ -996,10 +1018,13 @@ impl Decision<'_> {
         match actions.secondary_equip_raw {
             secondary_equip::NONE => Some(0),
             secondary_equip::AUTO_WEAPON => {
-                Some(self.select_automatic_secondary_weapon(cx, items, primary))
+                Some(self.select_automatic_secondary_weapon(cx, actions, items, primary))
             }
+            // The gate picks the shield.
             secondary_equip::AUTO_SHIELD => None,
-            secondary_equip::AUTO => Some(self.resolve_automatic_secondary(cx, items, primary)),
+            secondary_equip::AUTO => {
+                Some(self.resolve_automatic_secondary(cx, actions, items, primary))
+            }
             _ => Some(0),
         }
     }
@@ -1007,6 +1032,7 @@ impl Decision<'_> {
     fn resolve_automatic_secondary(
         &mut self,
         cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
         items: &[EquipmentItem],
         primary: u32,
     ) -> u32 {
@@ -1016,7 +1042,7 @@ impl Decision<'_> {
         if shield && !dual_wield {
             return shield_item;
         }
-        let weapon = self.select_automatic_secondary_weapon(cx, items, primary);
+        let weapon = self.select_automatic_secondary_weapon(cx, actions, items, primary);
         if !shield && dual_wield {
             return weapon;
         }
@@ -1027,12 +1053,19 @@ impl Decision<'_> {
         }
     }
 
+    /// The off hand's weapon: the first on the Items page of the element the
+    /// main hand was picked for; with none, the one the off hand holds now,
+    /// while it fits, else the first that does (register COMBAT-12).
     fn select_automatic_secondary_weapon(
         &mut self,
         cx: &mut Look<'_>,
+        actions: &MonsterRuleActions,
         items: &[EquipmentItem],
         primary: u32,
     ) -> u32 {
+        let element = main_hand_element(actions, items, primary);
+        let mut held = 0;
+        let mut first = 0;
         for item in in_profile_order(cx.settings, items) {
             if item.object_id == primary
                 || item.object_class != ObjectClass::MeleeWeapon
@@ -1043,9 +1076,17 @@ impl Decision<'_> {
             {
                 continue;
             }
-            return item.object_id;
+            if element != MonsterDamageType::None && own_element(&item) == element {
+                return item.object_id;
+            }
+            if item.equipped_location == SHIELD_SLOT {
+                held = item.object_id;
+            }
+            if first == 0 {
+                first = item.object_id;
+            }
         }
-        0
+        if held != 0 { held } else { first }
     }
 
     /// The element the attack resolves to for a rule and monster (once per

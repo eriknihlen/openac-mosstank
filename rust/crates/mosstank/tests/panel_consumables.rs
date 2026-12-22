@@ -276,7 +276,7 @@ fn removing_an_imported_consumable_deletes_only_its_exact_assist_row() {
             "Mana Cake"
         ]
     );
-    world.act_int(&mut plugin, "SelectConsumableRow", 2);
+    world.act_int(&mut plugin, "DeleteConsumableRowAt", 2);
 
     let saved = saved_assist_items(&mut world, &mut plugin);
     assert!(rows_named(&saved, "Bread").is_empty());

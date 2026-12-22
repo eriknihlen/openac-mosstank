@@ -2,8 +2,8 @@
 <!--
   The Monster Rules window: the rules of the Monsters page as a list on the
   left and the chosen rule in words on the right, with a box above them that
-  completes a monster's name. Opened from its dock button or the Monsters
-  page's Open editor; both edit the same rules.
+  completes a monster's name. Opened with the Monsters page's Open editor;
+  both edit the same rules.
 
   The list shows DEFAULT last, as "Everything else"; its place in the rules
   does not change. The grey text (MonsterRulesGhostText) is a label under the

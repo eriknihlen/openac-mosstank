@@ -241,7 +241,17 @@ impl FakeAutomation {
         self.apply_confirmed_equip(object_id);
     }
 
+    /// The server takes an equip: the item goes to its own slot.
     fn apply_confirmed_equip(&mut self, object_id: u32) {
+        let slot = self
+            .equipment_items
+            .iter()
+            .find(|item| item.object_id == object_id)
+            .map_or(0, |item| item.valid_locations);
+        self.apply_confirmed_equip_at(object_id, slot);
+    }
+
+    fn apply_confirmed_equip_at(&mut self, object_id: u32, slot: u32) {
         if !self
             .equipment_items
             .iter()
@@ -250,7 +260,7 @@ impl FakeAutomation {
             return;
         }
         let previous = self.equipment_items.clone();
-        self.equipment_items = mark_equipped(&previous, object_id);
+        self.equipment_items = mark_equipped(&previous, object_id, slot);
         for before in &previous {
             let after = self
                 .equipment_items
@@ -301,11 +311,7 @@ impl FakeAutomation {
 }
 
 /// A slot holds one thing: wielding an item takes whatever was there out.
-fn mark_equipped(items: &[EquipmentItem], object_id: u32) -> Vec<EquipmentItem> {
-    let slot = items
-        .iter()
-        .find(|item| item.object_id == object_id)
-        .map_or(0, |item| item.valid_locations);
+fn mark_equipped(items: &[EquipmentItem], object_id: u32, slot: u32) -> Vec<EquipmentItem> {
     items
         .iter()
         .map(|item| {
@@ -709,7 +715,9 @@ impl Automation for FakeAutomation {
         self.last_equip_object_id = object_id;
         self.call_log
             .push(format!("EquipSecondary:{object_id:08X}"));
-        self.apply_confirmed_equip(object_id);
+        // The client wields it in the off hand: the shield slot, even for a
+        // one-handed weapon whose own slot is the melee one.
+        self.apply_confirmed_equip_at(object_id, OFF_HAND_SLOT);
         EquipmentResult {
             status: EquipmentStatus::Started,
             notice: None,
@@ -924,6 +932,9 @@ pub fn spell(id: u32, name: &str) -> SpellInfo {
 
 /// The slot a quiver goes in.
 pub const AMMUNITION_SLOT: u32 = 0x0080_0000;
+
+/// The off hand's slot (a shield's, or a second weapon's).
+pub const OFF_HAND_SLOT: u32 = 0x0020_0000;
 
 /// One piece of equipment (`Equipment`), with the C# helper's defaults.
 #[derive(Debug, Clone)]

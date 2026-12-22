@@ -172,6 +172,16 @@ pub(crate) fn row(index: i32, count: usize) -> Option<usize> {
     usize::try_from(index).ok().filter(|row| *row < count)
 }
 
+/// Where a list's selection stands once its rows were built again: on the
+/// same row, wherever that one is now, or, with it gone, on the one in its
+/// place (the last one when there is none).
+pub(crate) fn follow_row<K: PartialEq>(selected: i32, before: &[K], now: &[K]) -> i32 {
+    row(selected, before.len())
+        .and_then(|at| now.iter().position(|row| *row == before[at]))
+        .and_then(|at| i32::try_from(at).ok())
+        .unwrap_or_else(|| clamp_row(selected, now.len()))
+}
+
 /// The argument a handler fired with.
 #[derive(Debug, Clone)]
 pub(crate) enum Arg {
@@ -335,9 +345,13 @@ impl Tank {
         self.begin_call(client);
         let arg = Arg::from(value);
         let (mut cx, _) = self.cx(client);
+        // Until a load under way is over the windows show the rows of the set
+        // before, so a row clicked meanwhile is one of those, and its number
+        // is another row of the set that loads.
+        let of_the_set_before = cx.core.staged_load.is_some() && crate::panel::takes_a_row(name);
         cx.finish_staged_load();
         cx.refresh_live_ub_rows(true);
-        let handled = cx.ui_act(name, &arg);
+        let handled = of_the_set_before || cx.ui_act(name, &arg);
         cx.core.write_out(cx.client);
         self.end_call(client);
         handled

@@ -51,12 +51,6 @@ pub const INVENTORY_ICON_SURFACE_ID: u32 = 0x0600_1BAF;
 /// Its initials when the art is missing.
 pub const INVENTORY_ICON_TEXT: &str = "IN";
 
-/// The Monster Rules window's dock button: the game's Skull Mask icon (a
-/// portal.dat render surface).
-pub const MONSTER_RULES_ICON_SURFACE_ID: u32 = 0x0600_1E31;
-/// Its initials when the art is missing.
-pub const MONSTER_RULES_ICON_TEXT: &str = "MR";
-
 /// The seventeen windows: the C#'s twelve in its registration order, then the
 /// Comps HUD's Edit items window, the Mag tab's Inventory window and its
 /// filters window, the experience meters, and the Monster Rules window.
@@ -194,8 +188,8 @@ pub const WINDOWS: [WindowSpec; 17] = [
         title: "MossTank Monster Rules",
         markup: markup!("mosstank-monster-rules.xml"),
         start_visible: false,
-        on_shelf: true,
-        icon: Some((MONSTER_RULES_ICON_SURFACE_ID, MONSTER_RULES_ICON_TEXT)),
+        on_shelf: false,
+        icon: None,
     },
 ];
 
@@ -561,6 +555,29 @@ pub fn is_handler(kind: TypedBindingKind) -> bool {
             | TypedBindingKind::FloatListAction
             | TypedBindingKind::IntListAction
     )
+}
+
+/// The handlers that are told a number and no row: what a radio or a number
+/// control is set to. A test holds them to the markup.
+pub const PLAIN_NUMBER_HANDLERS: [&str; 4] = [
+    "SetCompsHudLayout",
+    "SetCompsHudSelectedWarn",
+    "SetMagFilterEquipped",
+    "SetMagFilterType",
+];
+
+/// Whether a handler is told a row of a list, by its place among the rows the
+/// window shows. The value does not say so, as the client tells a switch as a
+/// number too: it is the handlers the windows declare as taking an int, but
+/// for [`PLAIN_NUMBER_HANDLERS`].
+#[must_use]
+pub fn takes_a_row(handler: &str) -> bool {
+    let takes_an_int = WINDOWS
+        .iter()
+        .filter_map(|window| bindings_table::of(window.id))
+        .flatten()
+        .any(|(name, kind)| *name == handler && *kind == TypedBindingKind::IntAction);
+    takes_an_int && !PLAIN_NUMBER_HANDLERS.contains(&handler)
 }
 
 /// Every value binding `panels` name, once each, in first-use order.
