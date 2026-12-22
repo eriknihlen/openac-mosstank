@@ -14,7 +14,7 @@ use ac_plugin_abi::world::Position;
 use common::{World, item};
 use mosstank::MossTank;
 use mosstank::panel::WINDOWS;
-use mosstank_formats::usd::{VtankCell, VtankRow};
+use mosstank_formats::usd::{VtankCell, VtankDatabase, VtankRow};
 use roxmltree::{Document, Node};
 
 /// A list of the main window.
@@ -511,5 +511,118 @@ fn the_remove_buttons_remove_the_selected_row() {
         assert_eq!(selected(&world, list), (2, Some(listed[3].clone())));
         press(&mut world, p, remove);
         assert_eq!(rows(&world, list), listed[..2], "{remove}");
+    }
+}
+
+// ── While a profile loads ───────────────────────────────────────────────
+
+/// Another settings profile begins to load, with the same rows the other way
+/// round. The big loot profile that loads with it makes it take some ticks,
+/// and the window shows the rows of the set before until it is over.
+fn begin_a_long_load(world: &mut World, plugin: &mut MossTank) {
+    use mosstank_formats::{fixtures, utl};
+    let loading = |plugin: &MossTank| plugin.tank().unwrap().is_loading_profiles();
+    let mut loot = utl::try_read(Some(&fixtures::read_vtank("loot-c.utl"))).unwrap();
+    let rules = loot.rules.clone();
+    while loot.rules.len() < 3000 {
+        loot.rules.extend(rules.iter().cloned());
+    }
+    let big = "mosstank/loot/Big.utl";
+    world.profiles.insert(big, &utl::write(&loot));
+    let pick = ActionValue::Text("Big".to_owned());
+    send(world, plugin, "SelectLootProfile", pick);
+    for _ in 0..200 {
+        world.tick(plugin);
+    }
+    assert!(!loading(plugin));
+
+    let profile = world.profiles.get("mosstank/profiles/Clicks.usd");
+    let mut database = VtankDatabase::parse(profile.unwrap()).unwrap();
+    for table in ["BuffedItems", "GemFoodItems", "AssistItems"] {
+        database.find_mut(table).unwrap().rows.reverse();
+    }
+    let reversed = "mosstank/profiles/Reversed.usd";
+    world.profiles.insert(reversed, &database.render());
+    world.vt(plugin, "settings load Reversed");
+    assert!(loading(plugin), "loaded at once: this proves nothing");
+}
+
+/// A row clicked then is one of the set before, and its number another row of
+/// the set that loads: neither button does anything with it. The click ends
+/// the wait, as any does, so the next one is on the rows it was made on.
+#[test]
+fn a_row_clicked_while_a_profile_loads_is_left_alone() {
+    let sorted = |world: &World, list: List| {
+        let mut rows = rows(world, list);
+        rows.sort();
+        rows
+    };
+    for list in LISTS {
+        for mouse in [Mouse::Right, Mouse::Left] {
+            let (mut world, mut plugin) = (list.page)();
+            let p = &mut plugin;
+            click(&mut world, p, list, Mouse::Left, 0, 2);
+            let (listed, chosen) = (rows(&world, list), selected(&world, list).1);
+            begin_a_long_load(&mut world, p);
+            assert_eq!(rows(&world, list), listed, "{list:?}");
+
+            click(&mut world, p, list, mouse, 0, 0);
+            assert!(!p.tank().unwrap().is_loading_profiles());
+            let mut all = listed.clone();
+            all.sort();
+            assert_eq!(sorted(&world, list), all, "{list:?} {mouse:?}");
+            assert_eq!(selected(&world, list).1, chosen, "{list:?} {mouse:?}");
+
+            let shown = rows(&world, list);
+            click(&mut world, p, list, Mouse::Right, 0, 0);
+            assert_eq!(rows(&world, list), without(&shown, 0), "{list:?}");
+        }
+    }
+}
+
+/// Only a row's number is void then. What a switch, a choice, a menu, a field
+/// or a button says does not hang on the rows shown.
+#[test]
+fn what_takes_no_row_works_while_a_profile_loads() {
+    let (mut world, mut plugin) = items_page();
+    let p = &mut plugin;
+    let text = |text: &str| ActionValue::Text(text.to_owned());
+    for (handler, value, name, expected) in [
+        // The client tells a switch as a number too.
+        (
+            "SetCompsHudShown",
+            ActionValue::from_bool(true),
+            "CompsHudShown",
+            UiValue::Bool(true),
+        ),
+        (
+            "SetMagFilterType",
+            ActionValue::Int(3),
+            "MagFilterType",
+            UiValue::Int(3),
+        ),
+        (
+            "SelectRouteInsertMode",
+            text("Insert Above"),
+            "SelectedRouteInsertMode",
+            UiValue::Text("Insert Above".to_owned()),
+        ),
+        (
+            "SetRouteChatDraft",
+            text("/ub count"),
+            "RouteChatDraft",
+            UiValue::Text("/ub count".to_owned()),
+        ),
+        (
+            "ShowRoute",
+            ActionValue::None,
+            "RouteVisible",
+            UiValue::Bool(true),
+        ),
+    ] {
+        begin_a_long_load(&mut world, p);
+        assert_ne!(world.ui(p, name), expected, "{handler}");
+        send(&mut world, p, handler, value);
+        assert_eq!(world.ui(p, name), expected, "{handler}");
     }
 }

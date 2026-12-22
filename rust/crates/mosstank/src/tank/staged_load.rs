@@ -17,7 +17,8 @@
 //! step: nothing of the macro acts on a set that is half loaded, and the
 //! autostart, the commands and the windows wait for it. A window action
 //! that arrives meanwhile finishes the load first, as it would find it
-//! finished in the C#.
+//! finished in the C#; a click on a row does no more than that, as it was
+//! made on the rows of the set before.
 
 use std::collections::VecDeque;
 

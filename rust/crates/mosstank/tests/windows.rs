@@ -8,7 +8,9 @@ use ac_plugin_abi::Event;
 use ac_plugin_abi::LogLevel;
 use ac_plugin_abi::ui::{ActionValue, TypedBindingKind, UiAction, UiEvent, UiValue};
 use common::World;
-use mosstank::panel::{INVENTORY_ICON_SURFACE_ID, WINDOWS, is_handler, schema};
+use mosstank::panel::{
+    INVENTORY_ICON_SURFACE_ID, PLAIN_NUMBER_HANDLERS, WINDOWS, is_handler, schema, takes_a_row,
+};
 
 fn fresh() -> (World, mosstank::MossTank) {
     let mut world = World::with_character("Window Tester");
@@ -142,6 +144,38 @@ fn every_handler_a_window_names_is_answered() {
         }
     }
     assert!(unanswered.is_empty(), "unanswered: {unanswered:?}");
+}
+
+/// The handlers that count as told a row are the ones a list or a column of
+/// it calls, in every window, and no other control's.
+#[test]
+fn the_handlers_told_a_row_are_the_ones_the_lists_call() {
+    let mut rows = 0;
+    let mut numbers = Vec::new();
+    for window in &WINDOWS {
+        let document = roxmltree::Document::parse(window.markup).unwrap();
+        for node in document.descendants().filter(roxmltree::Node::is_element) {
+            let control = node.tag_name().name();
+            for attribute in node.attributes() {
+                let bound = attribute.value().strip_prefix('{');
+                let bound = bound.and_then(|name| name.strip_suffix('}'));
+                let (true, Some(handler)) = (attribute.name().starts_with("on"), bound) else {
+                    continue;
+                };
+                let of_a_list = matches!(control, "list" | "column");
+                let place = format!("{} <{control}> {handler}", window.id);
+                assert_eq!(takes_a_row(handler), of_a_list, "{place}");
+                rows += usize::from(of_a_list);
+                if matches!(control, "radio" | "number") {
+                    numbers.push(handler.to_owned());
+                }
+            }
+        }
+    }
+    assert!(rows > 60, "{rows}");
+    numbers.sort();
+    numbers.dedup();
+    assert_eq!(numbers, PLAIN_NUMBER_HANDLERS);
 }
 
 // Source: src/AcDream.Plugins.MossTank/MossTankPanel.cs :: ShowRemote,

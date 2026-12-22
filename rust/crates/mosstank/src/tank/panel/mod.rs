@@ -345,9 +345,13 @@ impl Tank {
         self.begin_call(client);
         let arg = Arg::from(value);
         let (mut cx, _) = self.cx(client);
+        // Until a load under way is over the windows show the rows of the set
+        // before, so a row clicked meanwhile is one of those, and its number
+        // is another row of the set that loads.
+        let of_the_set_before = cx.core.staged_load.is_some() && crate::panel::takes_a_row(name);
         cx.finish_staged_load();
         cx.refresh_live_ub_rows(true);
-        let handled = cx.ui_act(name, &arg);
+        let handled = of_the_set_before || cx.ui_act(name, &arg);
         cx.core.write_out(cx.client);
         self.end_call(client);
         handled

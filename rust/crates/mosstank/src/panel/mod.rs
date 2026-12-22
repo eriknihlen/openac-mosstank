@@ -557,6 +557,29 @@ pub fn is_handler(kind: TypedBindingKind) -> bool {
     )
 }
 
+/// The handlers that are told a number and no row: what a radio or a number
+/// control is set to. A test holds them to the markup.
+pub const PLAIN_NUMBER_HANDLERS: [&str; 4] = [
+    "SetCompsHudLayout",
+    "SetCompsHudSelectedWarn",
+    "SetMagFilterEquipped",
+    "SetMagFilterType",
+];
+
+/// Whether a handler is told a row of a list, by its place among the rows the
+/// window shows. The value does not say so, as the client tells a switch as a
+/// number too: it is the handlers the windows declare as taking an int, but
+/// for [`PLAIN_NUMBER_HANDLERS`].
+#[must_use]
+pub fn takes_a_row(handler: &str) -> bool {
+    let takes_an_int = WINDOWS
+        .iter()
+        .filter_map(|window| bindings_table::of(window.id))
+        .flatten()
+        .any(|(name, kind)| *name == handler && *kind == TypedBindingKind::IntAction);
+    takes_an_int && !PLAIN_NUMBER_HANDLERS.contains(&handler)
+}
+
 /// Every value binding `panels` name, once each, in first-use order.
 fn value_names(panels: &[(Panel, Vec<(String, TypedBindingKind)>)]) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
