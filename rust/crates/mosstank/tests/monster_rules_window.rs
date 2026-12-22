@@ -1453,10 +1453,26 @@ fn the_special_weapon_and_off_hand_modes_are_shown_set_and_kept() {
             (weapon.to_owned(), offhand.to_owned())
         );
     }
-    // The Monsters page says what it always did.
+    // The Monsters page tells the modes apart too (issue #87).
     assert_eq!(
         world.ui_list(p, "MonsterWeaponColumn"),
-        ["<AUTO>", "<AUTO>", "<AUTO>", "<AUTO>"]
+        ["<WAND>", "<AUTO>", "<AUTO>", "<AUTO>"]
+    );
+    assert_eq!(
+        world.ui_list(p, "MonsterOffhandColumn"),
+        ["<SHIELD>", "<WEAPON>", "<NONE>", "<AUTO>"]
+    );
+    // So does its summary of the DEFAULT rule, the last row.
+    assert_eq!(
+        world.ui_text(p, "MonsterEquipmentText"),
+        "Weapon <AUTO>   Offhand <AUTO>"
+    );
+    world.act_int(p, "SelectMonsterRulesRow", 3);
+    world.act_text(p, "SetMonsterRuleWeapon", "None (use a wand)");
+    world.act_text(p, "SetMonsterRuleOffhand", "Automatic shield");
+    assert_eq!(
+        world.ui_text(p, "MonsterEquipmentText"),
+        "Weapon <WAND>   Offhand <SHIELD>"
     );
     // An edit of something else leaves them alone.
     world.act_int(p, "SelectMonsterRulesRow", 0);

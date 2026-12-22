@@ -5,7 +5,9 @@ use ac_plugin_abi::ui::UiValue;
 use ac_plugin_abi::world::ObjectClass;
 use mosstank_combat::controller::is_profiled;
 use mosstank_data::damage::MonsterDamageType;
-use mosstank_settings::monster::{MonsterActionFlags, MonsterRule, MonsterRuleActions};
+use mosstank_settings::monster::{
+    MonsterActionFlags, MonsterRule, MonsterRuleActions, secondary_equip, weapon_to_use,
+};
 
 use super::meta_tab::{MOVE_DOWN_ICON, MOVE_UP_ICON};
 use super::{Arg, i, t, tl};
@@ -172,6 +174,31 @@ pub(super) fn equipment_choice(
         })
 }
 
+/// The mode a rule's weapon (or off hand) is in, as the grid's narrow cells
+/// say it; `None` when the rule names an item.
+fn equipment_mode(actions: &MonsterRuleActions, offhand: bool) -> Option<&'static str> {
+    let (object_id, name) = if offhand {
+        (actions.offhand_object_id, &actions.offhand_name)
+    } else {
+        (actions.weapon_object_id, &actions.weapon_name)
+    };
+    if object_id != 0 || !mosstank_dotnet::text::casing::is_white_space_only(name) {
+        return None;
+    }
+    Some(if offhand {
+        match actions.secondary_equip_raw {
+            secondary_equip::AUTO_SHIELD => "<SHIELD>",
+            secondary_equip::AUTO_WEAPON => "<WEAPON>",
+            secondary_equip::NONE => "<NONE>",
+            _ => "<AUTO>",
+        }
+    } else if actions.weapon_to_use_raw == weapon_to_use::NONE {
+        "<WAND>"
+    } else {
+        "<AUTO>"
+    })
+}
+
 /// Puts an item (0 and no name: automatic) in a rule's weapon or off hand.
 pub(super) fn set_equipment(
     actions: &mut MonsterRuleActions,
@@ -262,18 +289,14 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
             let rules: Vec<MonsterRuleActions> = actions(cx);
             tl(rules
                 .iter()
-                .map(|actions| {
-                    cx.rule_weapon_display_name(actions.weapon_object_id, &actions.weapon_name)
-                })
+                .map(|actions| cx.rule_weapon_display_name(actions))
                 .collect())
         }
         "MonsterOffhandColumn" => {
             let rules: Vec<MonsterRuleActions> = actions(cx);
             tl(rules
                 .iter()
-                .map(|actions| {
-                    cx.item_display_name(actions.offhand_object_id, &actions.offhand_name)
-                })
+                .map(|actions| cx.rule_equipment_display_name(actions, true))
                 .collect())
         }
         "MonsterMoveUpIcons" => Some(UiValue::UintList(vec![MOVE_UP_ICON; count])),
@@ -291,8 +314,8 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
                 .iter()
                 .find(|rule| rule.is_default())
                 .map_or_else(MonsterRuleActions::default, |rule| rule.actions().clone());
-            let weapon = cx.item_display_name(default.weapon_object_id, &default.weapon_name);
-            let offhand = cx.item_display_name(default.offhand_object_id, &default.offhand_name);
+            let weapon = cx.rule_equipment_display_name(&default, false);
+            let offhand = cx.rule_equipment_display_name(&default, true);
             t(format!("Weapon {weapon}   Offhand {offhand}"))
         }
         _ => None,
@@ -390,21 +413,33 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
 impl TankCx<'_> {
     /// `RuleWeaponDisplayName`: a pick the Items list no longer carries
     /// reads INVALID, as the Items page says of its own missing rows.
-    pub(crate) fn rule_weapon_display_name(
-        &mut self,
-        object_id: u32,
-        durable_name: &str,
-    ) -> String {
-        if object_id == 0 && mosstank_dotnet::text::casing::is_white_space_only(durable_name) {
-            return "<AUTO>".to_owned();
-        }
-        if is_profiled(&self.core.settings.combat, object_id, durable_name) {
-            return self.item_display_name(object_id, durable_name);
+    fn rule_weapon_display_name(&mut self, actions: &MonsterRuleActions) -> String {
+        let (object_id, durable_name) = (actions.weapon_object_id, &actions.weapon_name);
+        if equipment_mode(actions, false).is_some()
+            || is_profiled(&self.core.settings.combat, object_id, durable_name)
+        {
+            return self.rule_equipment_display_name(actions, false);
         }
         if object_id != 0 {
             format!("<INVALID 0x{object_id:08X}>")
         } else {
             format!("<INVALID {durable_name}>")
+        }
+    }
+
+    /// A rule's weapon or off hand: its mode, else its item's name.
+    fn rule_equipment_display_name(
+        &mut self,
+        actions: &MonsterRuleActions,
+        offhand: bool,
+    ) -> String {
+        if let Some(mode) = equipment_mode(actions, offhand) {
+            return mode.to_owned();
+        }
+        if offhand {
+            self.item_display_name(actions.offhand_object_id, &actions.offhand_name)
+        } else {
+            self.item_display_name(actions.weapon_object_id, &actions.weapon_name)
         }
     }
 
