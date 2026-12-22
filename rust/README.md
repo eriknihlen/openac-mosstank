@@ -30,11 +30,12 @@ cargo build --workspace --target wasm32-unknown-unknown --release
 
 The SDK crates (`openac-plugin`, `openac-plugin-compat`, `ac-plugin-abi`)
 come from the OpenAC repository by git, pinned to a commit in
-`Cargo.toml`: OpenAC at fcb5bc79, plugin API 1.19 (whether the server
-refused an inventory request; 1.15: a tell to an object by its id; 1.11: who
-changed the selection; 1.10: every enchantment on the character,
-right-aligned list columns). MossTank needs an OpenAC client with plugin API
-1.19 (older clients refuse the plugin).
+`Cargo.toml`: OpenAC at 959b6977, plugin API 1.21 (a right click on a list's
+row; 1.19: whether the server refused an inventory request; 1.15: a tell to
+an object by its id; 1.11: who changed the selection; 1.10: every enchantment
+on the character, right-aligned list columns). MossTank needs OpenAC client
+0.2.31 or later, the first with plugin API 1.21 (older clients refuse the
+plugin).
 
 `scripts/check.ps1` (or `scripts/check.sh`) runs the full check: formatting,
 clippy, the tests, the WebAssembly build, the module's imports, and the
@@ -70,6 +71,22 @@ In the OpenAC launcher, on the plugins tab:
 The launcher installs it from this repository's `wasm-v` releases, checks
 them for updates, and stages the plugin disabled; enabling it is a separate
 choice on that tab.
+
+## Selecting and removing rows
+
+In the lists of the Items, Consumables and Route pages a left click selects a
+row and a right click removes it, at once and without asking. In VTank a click
+on a row removes it (`docs/divergences.md`, UI-6).
+
+- **Left click**, in any column, selects the row; on the Items page a click on
+  Hands also changes the hand the item is used in.
+- **Right click**, in any column, takes that row out of the profile or the
+  route and saves it. The selection stays on its row when another one goes; when
+  the selected row goes, the next one is selected.
+- **Remove**, on the Items and Consumables pages, removes the selected row.
+- On the Route page **Insert Above** and **Insert Below** add a waypoint beside
+  the selected one. Selecting a waypoint does not change where the character
+  walks next.
 
 ## Buff consumables
 

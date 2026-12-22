@@ -332,11 +332,12 @@
   <group x="8" y="42" w="976" h="229" visible="{ItemsVisible}" anchor="left top right bottom">
     <!-- The list draws its own headings, each over its column in any theme's
          font. The last column takes the room the others leave. -->
-    <list x="4" y="8" w="968" h="161" rowheight="18" header="true" anchor="left top right bottom"
-          selected="{SelectedItemRowIndex}" onchange="{SelectItemRow}"
-          tooltip="Click a name to remove the item, or Hands to choose the hand it is used in. Strength is what the automatic choice compares between weapons of one skill, without your buffs: the average damage of a swing (two-handed, of one of its strikes) or of a throw, a launcher's missile damage, or what a caster adds to spells against monsters. For a summoning essence it is the pet score: its pet's estimated damage a second with the essence's bonuses, higher is better. ? means not known yet.">
+    <list x="4" y="8" w="968" h="145" rowheight="18" header="true" anchor="left top right bottom"
+          selected="{SelectedItemRowIndex}" onchange="{SelectItemRow}" selectionband="true"
+          onrightclick="{DeleteItemRowAt}"
+          tooltip="Left click a row to select it, right click to remove the item. A left click on Hands also changes the hand it is used in. Strength is what the automatic choice compares between weapons of one skill, without your buffs: the average damage of a swing (two-handed, of one of its strikes) or of a throw, a launcher's missile damage, or what a caster adds to spells against monsters. For a summoning essence it is the pet score: its pet's estimated damage a second with the essence's bonuses, higher is better. ? means not known yet.">
       <column type="text" width="364" header="Weapons / Wands / Shields / Pets"
-              items="{ItemNameColumn}" colors="{ItemNameColors}" onclick="{DeleteItemRowAt}" />
+              items="{ItemNameColumn}" colors="{ItemNameColors}" onclick="{SelectItemRow}" />
       <column type="text" width="76" header="Hands"
               items="{ItemHandsColumn}" onclick="{CycleItemHandsAt}" />
       <column type="text" width="80" header="Element"
@@ -346,6 +347,7 @@
       <column type="text" width="352" header="Special"
               items="{ItemSpecialColumn}" onclick="{SelectItemRow}" />
     </list>
+    <label x="4" y="157" w="414" h="16" text="Left click selects, right click removes." color="theme:muted|#FFC7B98F" anchor="bottom" />
     <button x="4" y="181" w="100" h="24" text="Add" onclick="{AddSelectedItem}" anchor="bottom"
             tooltip="Add the item selected in your inventory, with the buffs it wants kept up." />
     <button x="110" y="181" w="120" h="24" text="Add (no buffs)"
@@ -369,21 +371,25 @@
   </group>
 
   <group x="8" y="42" w="976" h="229" visible="{ConsumablesVisible}" anchor="left top right bottom">
-    <label x="4" y="8"
+    <label x="4" y="2"
            text="Gems / Food / Kits / Potions / Charges / Grenades / Lockpicks"
            color="theme:text|#FFE8DEC3" />
-    <label x="566" y="8" text="Excluded Scarab Types:" color="theme:text|#FFE8DEC3" anchor="right" />
-    <list x="4" y="28" w="414" h="147" rowheight="18" anchor="left top bottom"
+    <label x="566" y="2" text="Excluded Scarab Types:" color="theme:text|#FFE8DEC3" anchor="right" />
+    <list x="4" y="22" w="414" h="145" rowheight="18" anchor="left top bottom"
           items="{ConsumableRows}" selected="{SelectedConsumableRowIndex}"
-          onchange="{SelectConsumableRow}" tooltip="Click a row to remove it." />
-    <list x="566" y="28" w="406" h="147" rowheight="18" anchor="right top bottom"
+          onchange="{SelectConsumableRow}" selectionband="true"
+          onrightclick="{DeleteConsumableRowAt}"
+          tooltip="Left click a row to select it, right click to remove it." />
+    <list x="566" y="22" w="406" h="145" rowheight="18" anchor="right top bottom"
           selected="{SelectedExcludedComponentIndex}" onchange="{SelectExcludedComponentRow}"
-          tooltip="Click a row to remove it from the blacklist.">
+          selectionband="true" onrightclick="{DeleteExcludedComponentAt}"
+          tooltip="Left click a row to select it, right click to remove it from the blacklist.">
       <column type="icon" width="23" iconkind="did" values="{ExcludedComponentIcons}"
-              onclick="{DeleteExcludedComponentAt}" />
+              onclick="{SelectExcludedComponentRow}" />
       <column type="text" width="*" items="{ExcludedComponentRows}"
-              onclick="{DeleteExcludedComponentAt}" />
+              onclick="{SelectExcludedComponentRow}" />
     </list>
+    <label x="4" y="169" w="414" h="16" text="Left click selects, right click removes." color="theme:muted|#FFC7B98F" anchor="bottom" />
     <button x="4" y="189" w="176" h="25" text="Add"
             onclick="{AddSelectedConsumable}" anchor="bottom" />
     <button x="188" y="189" w="110" h="25" text="Add All Peas"
@@ -393,7 +399,7 @@
     <!-- The Comps HUD: whether it shows, its layout, and the window that
          chooses what it counts; Add to HUD puts the item selected in the
          game on it. -->
-    <group x="424" y="28" w="136" h="147" background="theme:field|#FF0C0906"
+    <group x="424" y="22" w="136" h="145" background="theme:field|#FF0C0906"
            border="theme:border|#FF8C7B4E">
       <label x="6" y="4" w="124" h="16" text="Comps HUD" color="theme:text|#FFE8DEC3" />
       <checkbox x="6" y="22" w="124" h="18" text="Show HUD" checked="{CompsHudShown}"
@@ -436,16 +442,18 @@
   </group>
 
   <group x="8" y="42" w="976" h="229" visible="{RouteVisible}" anchor="left top right bottom">
-    <label x="4" y="0" w="370" h="16" text="Navigation Waypoints" color="theme:text|#FFE8DEC3" />
+    <label x="4" y="0" w="130" h="16" text="Navigation Waypoints" color="theme:text|#FFE8DEC3" />
+    <label x="140" y="0" w="234" h="16" text="Left click selects, right click removes." color="theme:muted|#FFC7B98F" />
     <list x="4" y="16" w="370" h="151" rowheight="17" anchor="left top bottom"
           selected="{SelectedRouteWaypointIndex}" onchange="{SelectRouteWaypoint}"
-          tooltip="Click a waypoint to remove it.">
+          selectionband="true" onrightclick="{DeleteRouteWaypointAt}"
+          tooltip="Left click a waypoint to select it, right click to remove it. Insert Above and Insert Below add beside the selected one.">
       <column type="text" width="324" items="{RouteWaypointTextColumn}"
-              colors="{RouteWaypointColors}" onclick="{DeleteRouteWaypointAt}" />
+              colors="{RouteWaypointColors}" onclick="{SelectRouteWaypoint}" />
       <column type="text" width="30" items="{RouteWaypointCountColumn}"
-              colors="{RouteWaypointColors}" onclick="{DeleteRouteWaypointAt}" />
+              colors="{RouteWaypointColors}" onclick="{SelectRouteWaypoint}" />
       <column type="text" width="*" items="{RouteWaypointFillerColumn}"
-              colors="{RouteWaypointColors}" onclick="{RouteWaypointFillerClick}" />
+              colors="{RouteWaypointColors}" onclick="{SelectRouteWaypoint}" />
     </list>
 
     <menu x="4" y="171" w="80" h="16" items="{RouteModeNames}" anchor="bottom"

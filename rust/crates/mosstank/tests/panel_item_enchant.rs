@@ -209,7 +209,7 @@ fn unknown_and_empty_imported_buffed_item_spells_stay_inert() {
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.cs :: ImportedBuffedItemUiDeletesOneSpellPairAndKeepsItsSiblings
-// The Items page now has one row per item, and its click removes the item.
+// The Items page now has one row per item, and a right click removes the item.
 #[test]
 fn imported_buffed_item_ui_deletes_the_whole_item() {
     let mut world = World::with_automation(selection_wired(item_enchant_automation()));
