@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "ac-plugin-abi"
 version = "0.2.30"
-source = "git+https://github.com/eriknihlen/OpenAC?rev=e1e070013d78972b3cef37d92890fa46b12881d2#e1e070013d78972b3cef37d92890fa46b12881d2"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
 dependencies = [
  "ac-plugin-ui",
  "ac-plugin-version",
@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "ac-plugin-icon"
 version = "0.2.30"
-source = "git+https://github.com/eriknihlen/OpenAC?rev=e1e070013d78972b3cef37d92890fa46b12881d2#e1e070013d78972b3cef37d92890fa46b12881d2"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
 dependencies = [
  "miniz_oxide 0.9.1",
  "thiserror 2.0.21",
@@ -23,7 +23,7 @@ dependencies = [
 [[package]]
 name = "ac-plugin-ui"
 version = "0.2.30"
-source = "git+https://github.com/eriknihlen/OpenAC?rev=e1e070013d78972b3cef37d92890fa46b12881d2#e1e070013d78972b3cef37d92890fa46b12881d2"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
 dependencies = [
  "ac-plugin-icon",
  "fontdue",
@@ -35,7 +35,7 @@ dependencies = [
 [[package]]
 name = "ac-plugin-version"
 version = "0.2.30"
-source = "git+https://github.com/eriknihlen/OpenAC?rev=e1e070013d78972b3cef37d92890fa46b12881d2#e1e070013d78972b3cef37d92890fa46b12881d2"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
 
 [[package]]
 name = "accesskit"
@@ -2761,7 +2761,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "openac-plugin"
 version = "0.2.30"
-source = "git+https://github.com/eriknihlen/OpenAC?rev=e1e070013d78972b3cef37d92890fa46b12881d2#e1e070013d78972b3cef37d92890fa46b12881d2"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
 dependencies = [
  "ac-plugin-abi",
  "ac-plugin-ui",
@@ -2770,7 +2770,7 @@ dependencies = [
 [[package]]
 name = "openac-plugin-compat"
 version = "0.2.30"
-source = "git+https://github.com/eriknihlen/OpenAC?rev=e1e070013d78972b3cef37d92890fa46b12881d2#e1e070013d78972b3cef37d92890fa46b12881d2"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
 dependencies = [
  "fancy-regex",
  "regex-automata",

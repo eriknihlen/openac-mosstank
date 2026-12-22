@@ -30,7 +30,7 @@ cargo build --workspace --target wasm32-unknown-unknown --release
 
 The SDK crates (`openac-plugin`, `openac-plugin-compat`, `ac-plugin-abi`)
 come from the OpenAC repository by git, pinned to a commit in
-`Cargo.toml`: OpenAC at e1e07001, plugin API 1.21 (a right click on a list's
+`Cargo.toml`: OpenAC at 959b6977, plugin API 1.21 (a right click on a list's
 row; 1.19: whether the server refused an inventory request; 1.15: a tell to
 an object by its id; 1.11: who changed the selection; 1.10: every enchantment
 on the character, right-aligned list columns). MossTank needs OpenAC client
