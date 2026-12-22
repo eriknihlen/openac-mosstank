@@ -208,8 +208,9 @@ one shows in the other.
   also be **None (use a wand)**, and the off hand **Automatic shield**,
   **Automatic weapon** or **Empty**: VTank's own choices, which the Monsters
   page shows as `<WAND>`, `<SHIELD>`, `<WEAPON>` and `<NONE>`. An off-hand
-  weapon picked automatically is one of the main hand's element, or the first
-  on the Items page the off hand may use when there is none.
+  weapon picked automatically is one of the main hand's element. When there is
+  none, the off hand keeps the weapon it holds, or takes the first on the Items
+  page it may use.
 - **What the bot will do**, at the bottom, is about the monster selected in the
   world: the rule it gets, the debuffs due on it in the order they are cast,
   and the attack, with the weapon and why it was picked (`Silver Fire Sword,

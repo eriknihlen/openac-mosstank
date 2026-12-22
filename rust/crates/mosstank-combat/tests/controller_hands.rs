@@ -509,24 +509,58 @@ fn both_hands_follow_the_element_from_one_fight_to_the_next() {
     }
 }
 
-/// Without a second weapon of the element that the off hand may use, it
-/// takes the first that fits.
+/// Without a second weapon of the element that the off hand may use, it keeps
+/// the one it holds while that one fits, and takes the first that does when it
+/// has none.
 #[test]
-fn the_off_hand_takes_the_first_weapon_when_none_has_the_element() {
+fn the_off_hand_keeps_its_weapon_when_none_has_the_element() {
+    let start = || {
+        let mut fight = dual_wield_fight(
+            &[
+                (1, "Fire Dagger", 0x10),
+                (2, "Cold Dagger", 0x08),
+                (3, "Slash Dagger", 0x01),
+                (4, "Slash Sword", 0x01),
+                (5, "Cold Sword", 0x08),
+            ],
+            secondary_equip::AUTO_WEAPON,
+        );
+        // The main hand alone may use it.
+        fight.settings.item_use_specifiers.insert(3, 1);
+        fight
+    };
+    let mut fight = start();
+    assert_eq!(hands_against(&mut fight, 14, SLASH_MONSTER), (4, 1));
+
+    let mut fight = start();
+    assert_eq!(hands_against(&mut fight, 14, COLD_MONSTER), (5, 2));
+    fight.surface.call_log.clear();
+    assert_eq!(hands_against(&mut fight, 15, SLASH_MONSTER), (4, 2));
+    let asked = secondary_calls(&fight.surface.call_log);
+    assert!(asked.is_empty(), "{asked:?}");
+
+    // The player takes it from the off hand between two fights.
+    let mut fight = start();
+    assert_eq!(hands_against(&mut fight, 14, COLD_MONSTER), (5, 2));
+    fight.settings.item_use_specifiers.insert(2, 1);
+    assert_eq!(hands_against(&mut fight, 15, SLASH_MONSTER), (4, 1));
+}
+
+/// The weapon in the off hand is the one the main hand needs next: the off
+/// hand takes another.
+#[test]
+fn the_off_hand_gives_its_weapon_up_to_the_main_hand() {
     let mut fight = dual_wield_fight(
         &[
             (1, "Fire Dagger", 0x10),
-            (2, "Cold Dagger", 0x08),
-            (3, "Slash Dagger", 0x01),
-            (4, "Slash Sword", 0x01),
-            (5, "Cold Sword", 0x08),
+            (2, "Slash Dagger", 0x01),
+            (3, "Cold Dagger", 0x08),
         ],
         secondary_equip::AUTO_WEAPON,
     );
-    // The main hand alone may use it.
-    fight.settings.item_use_specifiers.insert(3, 1);
-    assert_eq!(hands_against(&mut fight, 14, COLD_MONSTER), (5, 2));
-    assert_eq!(hands_against(&mut fight, 15, SLASH_MONSTER), (4, 1));
+    assert_eq!(hands_against(&mut fight, 14, FIRE_MONSTER), (1, 2));
+    assert_eq!(hands_against(&mut fight, 15, SLASH_MONSTER), (2, 1));
+    assert_eq!(hands_against(&mut fight, 16, COLD_MONSTER), (3, 1));
 }
 
 /// An element the rule names is the off hand's too, whatever the weapon the

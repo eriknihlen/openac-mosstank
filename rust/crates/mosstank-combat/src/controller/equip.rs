@@ -9,6 +9,7 @@ use ac_plugin_abi::combat::{CombatMode, CombatTarget};
 use ac_plugin_abi::items::{EquipmentItem, EquipmentStatus, InventoryItem};
 use ac_plugin_abi::world::ObjectClass;
 use mosstank_automation::Automation;
+use mosstank_automation::equipment::SHIELD_SLOT;
 use mosstank_automation::surface::is_assessed;
 use mosstank_data::attack_spells::resolve_magic_damage_mode;
 use mosstank_data::damage::{MonsterDamageType, UNLISTED_ELEMENT_ORDER};
@@ -1053,8 +1054,8 @@ impl Decision<'_> {
     }
 
     /// The off hand's weapon: the first on the Items page of the element the
-    /// main hand was picked for, else the first that fits (register
-    /// COMBAT-12).
+    /// main hand was picked for; with none, the one the off hand holds now,
+    /// while it fits, else the first that does (register COMBAT-12).
     fn select_automatic_secondary_weapon(
         &mut self,
         cx: &mut Look<'_>,
@@ -1063,6 +1064,7 @@ impl Decision<'_> {
         primary: u32,
     ) -> u32 {
         let element = main_hand_element(actions, items, primary);
+        let mut held = 0;
         let mut first = 0;
         for item in in_profile_order(cx.settings, items) {
             if item.object_id == primary
@@ -1074,14 +1076,17 @@ impl Decision<'_> {
             {
                 continue;
             }
-            if element == MonsterDamageType::None || own_element(&item) == element {
+            if element != MonsterDamageType::None && own_element(&item) == element {
                 return item.object_id;
+            }
+            if item.equipped_location == SHIELD_SLOT {
+                held = item.object_id;
             }
             if first == 0 {
                 first = item.object_id;
             }
         }
-        first
+        if held != 0 { held } else { first }
     }
 
     /// The element the attack resolves to for a rule and monster (once per
