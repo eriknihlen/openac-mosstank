@@ -72,6 +72,22 @@ The launcher installs it from this repository's `wasm-v` releases, checks
 them for updates, and stages the plugin disabled; enabling it is a separate
 choice on that tab.
 
+## Selecting and removing rows
+
+In the lists of the Items, Consumables and Route pages a left click selects a
+row and a right click removes it, at once and without asking. In VTank a click
+on a row removes it (`docs/divergences.md`, UI-6).
+
+- **Left click**, in any column, selects the row; on the Items page a click on
+  Hands also changes the hand the item is used in.
+- **Right click**, in any column, takes that row out of the profile or the
+  route and saves it. The selection stays on its row when another one goes; when
+  the selected row goes, the next one is selected.
+- **Remove**, on the Items and Consumables pages, removes the selected row.
+- On the Route page **Insert Above** and **Insert Below** add a waypoint beside
+  the selected one. Selecting a waypoint does not change where the character
+  walks next.
+
 ## Buff consumables
 
 Gems and other items that cast a buff of five minutes or more go on the

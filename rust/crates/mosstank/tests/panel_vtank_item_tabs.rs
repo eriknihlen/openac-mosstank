@@ -1,6 +1,6 @@
 //! The Items and Consumables pages as VTank shows them: one Items row per
 //! profiled item, named from the world or `<INVALID id>`, " (NO BUFFS)" in
-//! red for an item kept without buffs, a name click that takes the whole
+//! red for an item kept without buffs, a right click that takes the whole
 //! item out, a Hands column read from and written to ItemUseSpecifiers, the
 //! names refreshed when a listed weapon arrives, and the gems and food
 //! listed ahead of the other consumables.
@@ -195,7 +195,7 @@ fn an_item_the_client_does_not_know_reads_invalid_with_its_signed_id() {
 }
 
 #[test]
-fn clicking_a_name_removes_the_whole_item_and_its_hands_row_and_saves() {
+fn a_right_click_removes_the_whole_item_and_its_hands_row_and_saves() {
     let (mut world, mut plugin) = load(
         &Profile {
             buffed: &[(10, 101), (11, 103), (10, 102)],
@@ -353,7 +353,7 @@ fn an_item_added_without_buffs_is_saved_as_the_item_with_no_spell() {
 }
 
 #[test]
-fn the_consumables_page_lists_gems_and_food_first_and_a_click_removes_from_the_right_table() {
+fn the_consumables_page_lists_gems_and_food_first_and_removes_from_the_right_table() {
     let (mut world, mut plugin) = load(
         &Profile {
             gem_food: &[("Gem B", 2001), ("Dual", 2003), ("Food A", 2002)],
@@ -367,21 +367,20 @@ fn the_consumables_page_lists_gems_and_food_first_and_a_click_removes_from_the_r
         world.ui_list(p, "ConsumableRows"),
         ["Gem B", "Dual", "Food A", "Kit Z", "Dual", "Phial"]
     );
-    // The second "Dual" is the assist item's, but the name is a gem's
-    // first, so it leaves the gems and food.
-    world.act_int(p, "SelectConsumableRow", 4);
+    // "Dual" is a gem and another consumable: each row leaves its own table.
+    world.act_int(p, "DeleteConsumableRowAt", 4);
     assert_eq!(
         world.ui_list(p, "ConsumableRows"),
-        ["Gem B", "Food A", "Kit Z", "Dual", "Phial"]
+        ["Gem B", "Dual", "Food A", "Kit Z", "Phial"]
     );
-    world.act_int(p, "SelectConsumableRow", 2);
+    world.act_int(p, "DeleteConsumableRowAt", 1);
     assert_eq!(
         world.ui_list(p, "ConsumableRows"),
-        ["Gem B", "Food A", "Dual", "Phial"]
+        ["Gem B", "Food A", "Kit Z", "Phial"]
     );
     world.tick(p);
     assert_eq!(saved_names(&world, "GemFoodItems"), ["Gem B", "Food A"]);
-    assert_eq!(saved_names(&world, "AssistItems"), ["Dual", "Phial"]);
+    assert_eq!(saved_names(&world, "AssistItems"), ["Kit Z", "Phial"]);
 }
 
 #[test]

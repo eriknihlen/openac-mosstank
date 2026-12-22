@@ -172,6 +172,16 @@ pub(crate) fn row(index: i32, count: usize) -> Option<usize> {
     usize::try_from(index).ok().filter(|row| *row < count)
 }
 
+/// Where a list's selection stands once its rows were built again: on the
+/// same row, wherever that one is now, or, with it gone, on the one in its
+/// place (the last one when there is none).
+pub(crate) fn follow_row<K: PartialEq>(selected: i32, before: &[K], now: &[K]) -> i32 {
+    row(selected, before.len())
+        .and_then(|at| now.iter().position(|row| *row == before[at]))
+        .and_then(|at| i32::try_from(at).ok())
+        .unwrap_or_else(|| clamp_row(selected, now.len()))
+}
+
 /// The argument a handler fired with.
 #[derive(Debug, Clone)]
 pub(crate) enum Arg {

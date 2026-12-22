@@ -121,7 +121,6 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.core.panel.selected_route_waypoint = clamp_row(arg.int(), count);
         }
         "DeleteRouteWaypointAt" => cx.delete_route_waypoint_at(arg.int()),
-        "RouteWaypointFillerClick" => {}
         "SelectNearestRouteWaypoint" => cx.select_nearest_route_waypoint(),
         "SkipRouteWaypoint" => {
             let line = cx.skip_route_waypoints(1);
@@ -421,7 +420,9 @@ impl TankCx<'_> {
         self.core.route_notice = format!("Added {}: {}.", kind.name(), target.name);
     }
 
-    /// `DeleteRouteWaypointAtCore`.
+    /// A right click on a waypoint (`DeleteRouteWaypointAtCore`): it leaves
+    /// the route. The selection stays on its own waypoint, or moves to the
+    /// one after the removed one.
     fn delete_route_waypoint_at(&mut self, index: i32) {
         let waypoints = &mut self.core.settings.navigation.waypoints;
         let Some(at) = row(index, waypoints.len()) else {
@@ -429,7 +430,7 @@ impl TankCx<'_> {
         };
         let removed = waypoints.remove(at).display_text();
         self.core.panel.selected_route_waypoint = clamp_row(
-            self.core.panel.selected_route_waypoint,
+            cursor_after_removal(self.core.panel.selected_route_waypoint, index),
             self.core.settings.navigation.waypoints.len(),
         );
         let current = cursor_after_removal(self.core.navigation.current_waypoint_index(), index);
@@ -566,9 +567,9 @@ fn cursor_after_insertion(current: i32, at: i32, count: i32) -> i32 {
     }
 }
 
-/// Where the route's cursor stands once the waypoint at `at` is removed: a
-/// row taken from above pulls it up, and removing the waypoint being walked
-/// to leaves the cursor on the one that took its place.
+/// Where the route's cursor, or the grid's selection, stands once the
+/// waypoint at `at` is removed: a row taken from above pulls it up, and
+/// removing the waypoint it is on leaves it on the one that took its place.
 fn cursor_after_removal(current: i32, at: i32) -> i32 {
     if at < current { current - 1 } else { current }
 }

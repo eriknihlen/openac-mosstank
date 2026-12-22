@@ -64,7 +64,7 @@ fn the_items_and_consumables_tabs_add_the_selection_to_real_profiles() {
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.cs :: ItemsGridNameClickDeletesAndHandsClickCyclesHandedness
 #[test]
-fn the_items_grid_deletes_on_the_name_and_cycles_hands() {
+fn the_items_grid_deletes_on_a_right_click_and_cycles_hands() {
     let (mut world, mut plugin) = fresh();
     let p = &mut plugin;
     world.own_items(vec![item(10, "Fire Sword", 1), item(11, "Ice Wand", 1)]);
@@ -104,7 +104,7 @@ fn the_no_buffs_suffix_stays_on_the_name_and_out_of_the_hands() {
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.cs :: ConsumablesLeftListRowClickRemovesTheRowDirectly
 #[test]
-fn a_click_on_a_consumable_row_removes_it() {
+fn a_right_click_on_a_consumable_row_removes_it() {
     let (mut world, mut plugin) = fresh();
     let p = &mut plugin;
     world.own_items(vec![
@@ -115,7 +115,7 @@ fn a_click_on_a_consumable_row_removes_it() {
     add(&mut world, p, "AddSelectedConsumable", 21);
     // After the profile's two gems and food.
     assert_eq!(world.ui_list(p, "ConsumableRows").len(), 4);
-    world.act_int(p, "SelectConsumableRow", 2);
+    world.act_int(p, "DeleteConsumableRowAt", 2);
     assert_eq!(
         world.ui_list(p, "ConsumableRows")[2..],
         ["Iron Phial of Vulnerability"]
@@ -124,7 +124,7 @@ fn a_click_on_a_consumable_row_removes_it() {
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.cs :: ExcludedComponentsGridAddsBySelectionAndDeletesByAnyCellClick
 #[test]
-fn the_excluded_components_grid_adds_the_selection_and_deletes_on_a_click() {
+fn the_excluded_components_grid_adds_the_selection_and_deletes_on_a_right_click() {
     let (mut world, mut plugin) = fresh();
     let p = &mut plugin;
     let mut scarab = item(20, "Charged Yellow Scarab", 0x20);
