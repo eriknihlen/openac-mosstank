@@ -554,6 +554,33 @@ fn the_off_hand_follows_the_element_the_rule_names() {
     assert_eq!(hands_against(&mut fight, 16, FIRE_MONSTER), (3, 2));
 }
 
+/// A rule may still hold a summoning essence in its off hand, from when the
+/// menus offered them. No hand holds one: the fight goes on without it.
+#[test]
+fn an_essence_in_a_rules_off_hand_does_not_stop_the_fight() {
+    const ESSENCE: u32 = 0x8001_B293;
+    let mut fight = dual_wield_fight(&[(1, "Fire Sword", 0x10)], secondary_equip::AUTO);
+    let essence = ac_plugin_abi::items::InventoryItem {
+        pet_class: 1,
+        ..inventory_item(ESSENCE, "Acid K'nath Essence (180)", 0x80, 0, false)
+    };
+    fight.settings.rules = vec![rule_with(
+        "DEFAULT",
+        MonsterRuleActions {
+            flags: MonsterActionFlags::ATTACK,
+            damage_type: MonsterDamageType::Auto,
+            offhand_object_id: ESSENCE,
+            offhand_name: essence.name.clone(),
+            ..MonsterRuleActions::default()
+        },
+    )];
+    fight.surface.world_only_object_ids.insert(ESSENCE);
+    fight.surface.item_entries.push(essence);
+    assert_eq!(hands_against(&mut fight, 17, FIRE_MONSTER), (1, 0));
+    let asked = secondary_calls(&fight.surface.call_log);
+    assert!(asked.is_empty(), "{asked:?}");
+}
+
 // Source: tests/AcDream.Plugins.MossTank.Tests/CombatControllerTests.cs :: LoadingAProfileWithoutHandRulesReleasesTheEarlierRestriction
 #[test]
 fn loading_a_profile_without_hand_rules_releases_the_earlier_restriction() {

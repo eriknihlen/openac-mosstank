@@ -26,6 +26,7 @@ use super::{
 };
 use crate::debuff::DebuffIdentity;
 use crate::gate::{AmmunitionHooks, CombatModeGate, GateTurn, Prepare, find_wielded};
+use crate::pets::is_pet_device;
 
 /// The off-hand slots (shield or a one-handed melee weapon).
 const OFF_HAND_LOCATIONS: u32 = 0x0020_0000 | 0x0010_0000;
@@ -171,17 +172,23 @@ fn can_fill_off_hand(item: &InventoryItem) -> bool {
     item.valid_locations & OFF_HAND_LOCATIONS != 0 && item.valid_locations & TWO_HANDED == 0
 }
 
-/// The pack item a rule's named off hand means.
+/// The pack item a rule's named off hand means; none for a summoning
+/// essence, which no hand holds: asked for, it would never come, and the
+/// fight would wait for it.
 pub(super) fn resolve_inventory_offhand_object_id(
     actions: &MonsterRuleActions,
     items: &[InventoryItem],
 ) -> u32 {
     if actions.offhand_object_id != 0
-        && items
+        && let Some(item) = items
             .iter()
-            .any(|item| item.object_id == actions.offhand_object_id)
+            .find(|item| item.object_id == actions.offhand_object_id)
     {
-        return actions.offhand_object_id;
+        return if is_pet_device(item) {
+            0
+        } else {
+            item.object_id
+        };
     }
     if actions.offhand_name.trim().is_empty() {
         return 0;
