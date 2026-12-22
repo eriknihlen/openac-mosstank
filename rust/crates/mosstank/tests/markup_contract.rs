@@ -531,6 +531,17 @@ fn the_pages_a_right_click_removes_rows_from_say_so() {
     }
 }
 
+/// Selecting a waypoint leaves the walk alone, but for the button of the
+/// nearest one, which says so.
+#[test]
+fn the_nearest_waypoints_button_says_the_route_goes_on_from_it() {
+    let document = document("mosstank.xml");
+    let group = page(document.root_element(), "RouteVisible");
+    let nearest = only(group, "button", "onclick", "{SelectNearestRouteWaypoint}");
+    let tooltip = attr(nearest, "tooltip").unwrap();
+    assert!(tooltip.contains("the route goes on from it"), "{tooltip}");
+}
+
 /// The line about the elements nothing covers stands beside the buttons.
 #[test]
 fn the_items_page_names_the_elements_nothing_covers() {

@@ -86,7 +86,8 @@ on a row removes it (`docs/divergences.md`, UI-6).
 - **Remove**, on the Items and Consumables pages, removes the selected row.
 - On the Route page **Insert Above** and **Insert Below** add a waypoint beside
   the selected one. Selecting a waypoint does not change where the character
-  walks next.
+  walks next, except with the button that selects the nearest one: the route
+  goes on from there.
 
 ## Buff consumables
 
@@ -108,8 +109,9 @@ Where VTank's automatic weapon choice finds several weapons equally good (the
 same slayer, imbue, rating or plain element), it takes the last on the Items
 page, or the first among equal ratings. MossTank takes the one that hits
 hardest, as long as they use the same weapon skill and shoot the same kind of
-ammunition. A weapon named on the monster's rule always wins, and the off
-hand is chosen as before.
+ammunition. A weapon named on the monster's rule always wins. The off hand
+follows the main hand's element, and how hard a weapon hits does not count
+there (`docs/divergences.md`, COMBAT-12).
 
 How hard a weapon hits comes from its appraisal, without the character's
 buffs: the server adds Blood Drinker and the like to the weapon in hand, so
