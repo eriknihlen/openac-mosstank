@@ -403,29 +403,42 @@ pub(super) fn value(cx: &mut TankCx<'_>, name: &str) -> Option<UiValue> {
             "Refill worn mana below {}%",
             cx.core.settings.inventory.refill_worn_mana_percent
         )),
-        "ExtraBuffRows" => {
-            let buffs = &cx.core.settings.buffs;
-            let (names, ids) = (
-                buffs.extra_buff_spell_names.clone(),
-                buffs.extra_buff_spell_ids.clone(),
-            );
-            tl(cx.buff_rows(&names, &ids))
-        }
-        "BlacklistedBuffFamilyRows" => {
-            let buffs = &cx.core.settings.buffs;
-            let (names, ids) = (
-                buffs.blacklisted_buff_family_names.clone(),
-                buffs.anti_extra_buff_spell_ids.clone(),
-            );
-            tl(cx.buff_rows(&names, &ids))
-        }
-        "SelectedExtraBuffIndex" => i(panel.selected_extra_buff_row),
-        "SelectedBlacklistedBuffIndex" => i(panel.selected_blacklisted_buff_row),
+        "ExtraBuffRows" => tl(cx.buff_rows(false)),
+        "BlacklistedBuffFamilyRows" => tl(cx.buff_rows(true)),
+        "SelectedExtraBuffIndex" => i(cx.selected_buff_row(false)),
+        "SelectedBlacklistedBuffIndex" => i(cx.selected_buff_row(true)),
         "BuffPickerVisible" => b(panel.buff_picker_visible),
         "BuffPickerSearchText" => t(panel.buff_picker_search_text.clone()),
         "BuffPickerRows" => tl(cx.buff_picker_rows()),
         "SelectedBuffPickerIndex" => i(panel.selected_buff_picker_row),
         _ => None,
+    }
+}
+
+/// The selected row of a Buffs list. The list is sorted by name and worked
+/// out anew each time it is shown, so the buff is kept beside its number.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct BuffSelection {
+    row: i32,
+    /// None until a row is chosen, and on an empty list.
+    name: Option<String>,
+}
+
+impl BuffSelection {
+    fn at(index: i32, rows: &[String]) -> Self {
+        let at = clamp_row(index, rows.len());
+        Self {
+            row: at,
+            name: row(at, rows.len()).map(|at| rows[at].clone()),
+        }
+    }
+
+    /// The buff's row, or, with it gone, the one in its place.
+    fn row_in(&self, rows: &[String]) -> i32 {
+        rows.iter()
+            .position(|name| Some(name) == self.name.as_ref())
+            .and_then(|at| i32::try_from(at).ok())
+            .unwrap_or_else(|| clamp_row(self.row, rows.len()))
     }
 }
 
@@ -503,16 +516,10 @@ pub(super) fn act(cx: &mut TankCx<'_>, name: &str, arg: &Arg) -> bool {
             cx.refresh_item_editors();
             cx.core.request_profile_save();
         }
-        "DeleteExtraBuffAt" => {
-            cx.core.panel.selected_extra_buff_row = arg.int();
-            cx.delete_buff_row(false, arg.int());
-            cx.core.request_profile_save();
-        }
-        "DeleteBlacklistedBuffFamilyAt" => {
-            cx.core.panel.selected_blacklisted_buff_row = arg.int();
-            cx.delete_buff_row(true, arg.int());
-            cx.core.request_profile_save();
-        }
+        "SelectExtraBuffRow" => cx.select_buff_row(false, arg.int()),
+        "SelectBlacklistedBuffRow" => cx.select_buff_row(true, arg.int()),
+        "DeleteExtraBuffAt" => cx.delete_buff_row(false, arg.int()),
+        "DeleteBlacklistedBuffFamilyAt" => cx.delete_buff_row(true, arg.int()),
         "ShowExtraBuffPicker" => cx.show_buff_picker(false),
         "ShowBlacklistedBuffPicker" => cx.show_buff_picker(true),
         "SetBuffPickerSearchText" => {
@@ -1618,13 +1625,19 @@ impl TankCx<'_> {
         self.core.settings.combat.blacklisted_spell_components = joined;
     }
 
-    /// `BuffRows`: the names and the spells by id, once each,
-    /// alphabetically.
-    fn buff_rows(
-        &mut self,
-        names: &mosstank_dotnet::collections::OrdinalStringSet,
-        ids: &[u32],
-    ) -> Vec<String> {
+    /// `BuffRows`: the names and the spells by id of one of the Buffs
+    /// page's lists, once each, alphabetically.
+    fn buff_rows(&mut self, blacklist: bool) -> Vec<String> {
+        let buffs = &self.core.settings.buffs;
+        let (names, ids) = if blacklist {
+            (
+                &buffs.blacklisted_buff_family_names,
+                &buffs.anti_extra_buff_spell_ids,
+            )
+        } else {
+            (&buffs.extra_buff_spell_names, &buffs.extra_buff_spell_ids)
+        };
+        let (names, ids) = (names.clone(), ids.clone());
         let mut rows: Vec<String> = Vec::new();
         for name in names.iter() {
             if !rows.contains(name) {
@@ -1632,13 +1645,38 @@ impl TankCx<'_> {
             }
         }
         for id in ids {
-            let name = self.buff_row_name(*id);
+            let name = self.buff_row_name(id);
             if !rows.contains(&name) {
                 rows.push(name);
             }
         }
         rows.sort_by(|a, b| mosstank_dotnet::text::ordinal::compare(a, b));
         rows
+    }
+
+    fn buff_selection(&mut self, blacklist: bool) -> &mut BuffSelection {
+        let panel = &mut self.core.panel;
+        if blacklist {
+            &mut panel.selected_blacklisted_buff
+        } else {
+            &mut panel.selected_extra_buff
+        }
+    }
+
+    /// Where the selection stands: on its buff, wherever the list has it now.
+    fn selected_buff_row(&mut self, blacklist: bool) -> i32 {
+        // Nothing chosen yet: the first row, whatever the list holds.
+        if self.buff_selection(blacklist).name.is_none() {
+            return 0;
+        }
+        let rows = self.buff_rows(blacklist);
+        self.buff_selection(blacklist).row_in(&rows)
+    }
+
+    /// A left click on a row of a Buffs list.
+    fn select_buff_row(&mut self, blacklist: bool, index: i32) {
+        let rows = self.buff_rows(blacklist);
+        *self.buff_selection(blacklist) = BuffSelection::at(index, &rows);
     }
 
     /// `BuffRowName`.
@@ -1650,23 +1688,19 @@ impl TankCx<'_> {
             .map_or_else(|| format!("Spell {spell_id}"), |spell| spell.name)
     }
 
-    /// `DeleteBuffRow`.
+    /// A right click on a row of a Buffs list (`DeleteBuffRow`): the buff
+    /// leaves the list, by name and by id, and the profile is saved.
     fn delete_buff_row(&mut self, blacklist: bool, index: i32) {
-        let buffs = &self.core.settings.buffs;
-        let (names, ids) = if blacklist {
-            (
-                buffs.blacklisted_buff_family_names.clone(),
-                buffs.anti_extra_buff_spell_ids.clone(),
-            )
-        } else {
-            (
-                buffs.extra_buff_spell_names.clone(),
-                buffs.extra_buff_spell_ids.clone(),
-            )
-        };
-        let rows = self.buff_rows(&names, &ids);
+        let rows = self.buff_rows(blacklist);
         let Some(at) = row(index, rows.len()) else {
             return;
+        };
+        let chosen = self.buff_selection(blacklist).row_in(&rows);
+        let buffs = &self.core.settings.buffs;
+        let ids = if blacklist {
+            buffs.anti_extra_buff_spell_ids.clone()
+        } else {
+            buffs.extra_buff_spell_ids.clone()
         };
         let selected = rows[at].clone();
         let mut keep: Vec<u32> = Vec::new();
@@ -1686,6 +1720,10 @@ impl TankCx<'_> {
             buffs.extra_buff_spell_names.remove(selected.as_str());
             buffs.extra_buff_spell_ids = keep;
         }
+        let left = self.buff_rows(blacklist);
+        let chosen = follow_row(chosen, &rows, &left);
+        *self.buff_selection(blacklist) = BuffSelection::at(chosen, &left);
+        self.core.request_profile_save();
     }
 
     /// `ShowBuffPickerCore`.
