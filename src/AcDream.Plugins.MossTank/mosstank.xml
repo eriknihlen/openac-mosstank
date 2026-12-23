@@ -429,7 +429,10 @@
            tooltip="Named spell exemplars selected for self-buff upkeep." />
     <list x="4" y="18" w="320" h="151" rowheight="17" anchor="left top bottom"
           items="{ExtraBuffRows}" selected="{SelectedExtraBuffIndex}"
-          onchange="{DeleteExtraBuffAt}" tooltip="Click a row to remove it." />
+          selectionband="true" onchange="{SelectExtraBuffRow}"
+          onrightclick="{DeleteExtraBuffAt}"
+          tooltip="Left click a row to select it, right click to remove it." />
+    <label x="334" y="18" w="308" h="16" text="Left click selects, right click removes." color="theme:muted|#FFC7B98F" />
     <button x="4" y="173" w="120" h="18" text="Add..." onclick="{ShowExtraBuffPicker}" anchor="bottom" />
 
     <label x="652" y="0" w="320" h="16" text="Blacklisted Buff Families" color="theme:text|#FFE8DEC3"
@@ -437,7 +440,9 @@
            tooltip="Named buff families excluded from self-buff upkeep." />
     <list x="652" y="18" w="320" h="151" rowheight="17" anchor="right top bottom"
           items="{BlacklistedBuffFamilyRows}" selected="{SelectedBlacklistedBuffIndex}"
-          onchange="{DeleteBlacklistedBuffFamilyAt}" tooltip="Click a row to remove it." />
+          selectionband="true" onchange="{SelectBlacklistedBuffRow}"
+          onrightclick="{DeleteBlacklistedBuffFamilyAt}"
+          tooltip="Left click a row to select it, right click to remove it from the blacklist." />
     <button x="652" y="173" w="120" h="18" text="Add..." onclick="{ShowBlacklistedBuffPicker}" anchor="right bottom" />
   </group>
 

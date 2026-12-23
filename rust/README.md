@@ -74,8 +74,8 @@ choice on that tab.
 
 ## Selecting and removing rows
 
-In the lists of the Items, Consumables and Route pages a left click selects a
-row and a right click removes it, at once and without asking. In VTank a click
+In the lists of the Items, Consumables, Buffs and Route pages a left click
+selects a row and a right click removes it, at once and without asking. In VTank a click
 on a row removes it (`docs/divergences.md`, UI-6).
 
 - **Left click**, in any column, selects the row; on the Items page a click on

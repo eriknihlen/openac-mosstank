@@ -508,7 +508,7 @@ fn the_items_list_says_what_each_column_is_and_only_hands_acts() {
     }
 }
 
-/// The Items, Consumables and Route pages say in one line what the two mouse
+/// The Items, Consumables, Buffs and Route pages say in one line what the two mouse
 /// buttons do to a row (register UI-6), and draw the selected one with a band
 /// in every theme.
 #[test]
@@ -518,7 +518,12 @@ fn the_pages_a_right_click_removes_rows_from_say_so() {
     const TIP: &str = "Left click selects, right click removes.";
     const WIDEST: f32 = 204.0;
     let document = document("mosstank.xml");
-    for visible in ["ItemsVisible", "ConsumablesVisible", "RouteVisible"] {
+    for visible in [
+        "ItemsVisible",
+        "ConsumablesVisible",
+        "BuffsVisible",
+        "RouteVisible",
+    ] {
         let group = page(document.root_element(), visible);
         let tip = only(group, "label", "text", TIP);
         assert!(number(tip, "w") >= WIDEST, "{visible}");
@@ -565,6 +570,7 @@ fn the_items_page_names_the_elements_nothing_covers() {
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankMarkupContractTests.cs :: BuffsTabIsVtankOnlySixControls
+/// Beside them stands only the line on the mouse buttons (register UI-6).
 #[test]
 fn the_buffs_tab_is_vtanks_six_controls() {
     let document = document("mosstank.xml");
@@ -573,7 +579,14 @@ fn the_buffs_tab_is_vtanks_six_controls() {
     let buttons: Vec<&str> = named(group, "button").map(text).collect();
     assert_eq!(buttons, ["Add...", "Add..."]);
     let labels: Vec<&str> = named(group, "label").map(text).collect();
-    assert_eq!(labels, ["Extra Buff Spells", "Blacklisted Buff Families"]);
+    assert_eq!(
+        labels,
+        [
+            "Extra Buff Spells",
+            "Left click selects, right click removes.",
+            "Blacklisted Buff Families"
+        ]
+    );
     assert_eq!(named(group, "toggle").count(), 0);
     assert_eq!(named(group, "slider").count(), 0);
 }

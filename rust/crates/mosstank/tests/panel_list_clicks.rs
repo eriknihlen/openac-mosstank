@@ -1,4 +1,4 @@
-//! The Items, Consumables and Route pages' lists as the player clicks them:
+//! The Items, Consumables, Buffs and Route pages' lists as the player clicks them:
 //! a left click selects a row, a right click removes it (register UI-6).
 //! Each click is worked out from the window's own markup, as the client's
 //! list does, and reaches the plugin as the event the client sends; what a
@@ -11,7 +11,7 @@ use ac_plugin_abi::calls;
 use ac_plugin_abi::navigation::NavigationSnapshot;
 use ac_plugin_abi::ui::{ActionValue, PanelValues, UiAction, UiEvent, UiValue};
 use ac_plugin_abi::world::Position;
-use common::{World, item};
+use common::{World, item, spell};
 use mosstank::MossTank;
 use mosstank::panel::WINDOWS;
 use mosstank_formats::usd::{VtankCell, VtankDatabase, VtankRow};
@@ -56,7 +56,26 @@ const ROUTE: List = List {
     rows: "RouteWaypointTextColumn",
     columns: 3,
 };
-const LISTS: [List; 4] = [ITEMS, CONSUMABLES, EXCLUDED_SCARABS, ROUTE];
+const EXTRA_BUFFS: List = List {
+    page: buffs_page,
+    selected: "SelectedExtraBuffIndex",
+    rows: "ExtraBuffRows",
+    columns: 1,
+};
+const EXCLUDED_BUFFS: List = List {
+    page: buffs_page,
+    selected: "SelectedBlacklistedBuffIndex",
+    rows: "BlacklistedBuffFamilyRows",
+    columns: 1,
+};
+const LISTS: [List; 6] = [
+    ITEMS,
+    CONSUMABLES,
+    EXCLUDED_SCARABS,
+    EXTRA_BUFFS,
+    EXCLUDED_BUFFS,
+    ROUTE,
+];
 
 // ── The pages ───────────────────────────────────────────────────────────
 
@@ -68,6 +87,9 @@ fn world() -> (World, MossTank) {
     };
     let number = |a: i32, b: i32| row(VtankCell::int(a), b);
     let named = |name: &str, b: i32| row(VtankCell::string(name), b);
+    let spell_row = |id: i32| VtankRow {
+        cells: vec![VtankCell::int(id)],
+    };
     let mut database = mosstank_settings::defaults::create();
     for (table, rows) in [
         (
@@ -80,6 +102,8 @@ fn world() -> (World, MossTank) {
             vec![named("Gem A", 2001), named("Both", 2002)],
         ),
         ("AssistItems", vec![named("Kit C", 0), named("Both", 7)]),
+        ("ExtraBuffSpells", [2, 4, 6, 8].map(spell_row).to_vec()),
+        ("AntiExtraBuffSpells", [3, 5, 7, 9].map(spell_row).to_vec()),
     ] {
         database.find_mut(table).unwrap().rows = rows;
     }
@@ -128,6 +152,18 @@ fn excluded_scarabs() -> (World, MossTank) {
         world.select_object(scarab);
         press(&mut world, &mut plugin, "AddSelectedComponent");
     }
+    (world, plugin)
+}
+
+/// Both of its lists have four rows; the character knows nine buffs.
+fn buffs_page() -> (World, MossTank) {
+    let (mut world, mut plugin) = world();
+    world.know_spells(
+        (1..=9)
+            .map(|id| spell(id, id * 10, "Increases the caster's Focus by 10 points."))
+            .collect(),
+    );
+    press(&mut world, &mut plugin, "ShowBuffs");
     (world, plugin)
 }
 
@@ -490,6 +526,54 @@ fn the_selection_stays_on_its_consumable_when_one_is_added_above_it() {
         selected(&world, CONSUMABLES),
         (5, Some(vulnerability.to_owned()))
     );
+}
+
+/// The Buffs lists are sorted, so a buff added may land above the selected
+/// one: the selection stays on its buff. The other list's is its own.
+#[test]
+fn the_selection_stays_on_its_buff_when_one_is_added_above_it() {
+    for (list, other, picker) in [
+        (EXTRA_BUFFS, EXCLUDED_BUFFS, "ShowExtraBuffPicker"),
+        (EXCLUDED_BUFFS, EXTRA_BUFFS, "ShowBlacklistedBuffPicker"),
+    ] {
+        let (mut world, mut plugin) = buffs_page();
+        let p = &mut plugin;
+        let chosen = rows(&world, list)[2].clone();
+        click(&mut world, p, list, Mouse::Left, 0, 2);
+        click(&mut world, p, other, Mouse::Left, 0, 1);
+        let others = selected(&world, other);
+        press(&mut world, p, picker);
+        send(&mut world, p, "PickBuffAt", ActionValue::Int(0));
+        assert_eq!(rows(&world, list)[0], "Spell 1", "{list:?}");
+        assert_eq!(selected(&world, list), (3, Some(chosen)), "{list:?}");
+        assert_eq!(selected(&world, other), others, "{list:?}");
+    }
+}
+
+/// A right click takes the buff out of the saved profile, out of the table of
+/// the list clicked; a left click saves nothing (tested above for every list).
+#[test]
+fn a_right_click_takes_the_buff_out_of_the_saved_profile() {
+    for (list, table, left) in [
+        (EXTRA_BUFFS, "ExtraBuffSpells", [2, 6, 8]),
+        (EXCLUDED_BUFFS, "AntiExtraBuffSpells", [3, 7, 9]),
+    ] {
+        let (mut world, mut plugin) = buffs_page();
+        click(&mut world, &mut plugin, list, Mouse::Right, 0, 1);
+        let saved = world.profiles.get("mosstank/profiles/Clicks.usd").unwrap();
+        let database = VtankDatabase::parse(saved).unwrap();
+        let ids = |table: &str| -> Vec<i32> {
+            let rows = &database.find(table).unwrap().rows;
+            rows.iter()
+                .map(|row| row.cells[0].as_int().unwrap())
+                .collect()
+        };
+        assert_eq!(ids(table), left, "{table}");
+        assert_eq!(
+            ids("ExtraBuffSpells").len() + ids("AntiExtraBuffSpells").len(),
+            7
+        );
+    }
 }
 
 // ── The Remove buttons ──────────────────────────────────────────────────
