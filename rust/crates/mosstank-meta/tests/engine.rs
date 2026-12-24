@@ -1213,3 +1213,94 @@ fn the_profile_generation_moves_on_a_replace_and_not_on_an_edit() {
     engine.set_initial_profile(profile(Vec::new()));
     assert_ne!(replaced, engine.profile_generation());
 }
+
+// Not a port: the C# builds the pattern at every look, this engine once.
+/// A chat pattern used again matches and captures as a fresh one: each
+/// line's own groups, a group that took no part cleared, two rules with one
+/// text both answered, and a pattern that does not compile never matching.
+#[test]
+fn a_chat_pattern_used_again_captures_each_lines_own_groups() {
+    const PATTERN: &str = r"^(?<who>\w+) (?:gives (?<what>\w+)|leaves)$";
+    let chat_rule = |pattern: &str, action_text: &str| {
+        MetaRule::new(
+            DEFAULT_STATE,
+            MetaCondition {
+                kind: MetaConditionKind::ChatMessageCapture,
+                text: pattern.to_owned(),
+                ..MetaCondition::default()
+            },
+            action(MetaActionKind::ExpressionAction, action_text),
+        )
+    };
+    let mut host = host();
+    let mut services = TestServices::default();
+    let mut engine = enabled(
+        &mut host,
+        vec![
+            chat_rule("(unclosed", "setvar[`broken`,1]"),
+            chat_rule(PATTERN, "setvar[`first`,getvar[`first`]+1]"),
+            chat_rule(PATTERN, "setvar[`second`,getvar[`second`]+1]"),
+        ],
+    );
+    let lines = [
+        ("Horan gives Pyreal", "Horan", 1.0, "Pyreal"),
+        ("Barris leaves", "Barris", 0.0, ""),
+        ("Mossy gives Sword", "Mossy", 1.0, "Sword"),
+    ];
+    for (index, (line, who, gave, what)) in lines.into_iter().enumerate() {
+        // A pass with no chat matches nothing and changes no capture.
+        engine.transition(&mut host, &mut services, DEFAULT_STATE);
+        engine.on_tick(&mut host, &mut services, DECISION_INTERVAL_SECONDS);
+        #[allow(clippy::cast_precision_loss)]
+        let matched = index as f64;
+        assert_eq!(
+            number(&mut engine, &mut host, &mut services, "getvar[`first`]"),
+            matched
+        );
+
+        let mut said = worded(0, 0, "", line, "", 0, line, 0);
+        said.sequence = index as u64 + 1;
+        host.chat.push(said);
+        engine.on_tick(&mut host, &mut services, DECISION_INTERVAL_SECONDS);
+        for rule in ["getvar[`first`]", "getvar[`second`]"] {
+            assert_eq!(
+                number(&mut engine, &mut host, &mut services, rule),
+                matched + 1.0,
+                "{line}"
+            );
+        }
+        assert_eq!(
+            string(
+                &mut engine,
+                &mut host,
+                &mut services,
+                "getvar[`capturegroup_who`]"
+            ),
+            who
+        );
+        assert_eq!(
+            number(
+                &mut engine,
+                &mut host,
+                &mut services,
+                "testvar[`capturegroup_what`]"
+            ),
+            gave
+        );
+        if gave > 0.0 {
+            assert_eq!(
+                string(
+                    &mut engine,
+                    &mut host,
+                    &mut services,
+                    "getvar[`capturegroup_what`]"
+                ),
+                what
+            );
+        }
+    }
+    assert_eq!(
+        number(&mut engine, &mut host, &mut services, "testvar[`broken`]"),
+        0.0
+    );
+}
