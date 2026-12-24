@@ -67,6 +67,9 @@ pub struct MossTank {
     windows_stale: bool,
     /// The last push due was left to this tick (a push waits a tick at most).
     windows_deferred: bool,
+    /// A window attached, and pickers left for a later push (one folder is
+    /// listed a push) are still to come: they follow a tick apart.
+    windows_catching_up: bool,
     /// What the costly values (the pickers, the meta grid, the loot rows)
     /// were worked out from at the last push (register UI-4).
     pushed_keys: std::collections::HashMap<String, u64>,
@@ -94,8 +97,19 @@ impl MossTank {
         &self.meta_windows
     }
 
-    /// Pushes every window's values as the shell has them now.
+    /// Pushes every window's values as the shell has them now, while a
+    /// window shows them: without one they are not worked out, and all of
+    /// them follow when one attaches ([`Event::WindowAttached`]).
     fn push_windows(&mut self, host: &mut Host<'_>) {
+        if self.tank.as_ref().is_some_and(Tank::window_attached) {
+            self.push_values(host);
+        } else if let Some(windows) = self.windows.as_mut() {
+            windows.skip_push();
+        }
+    }
+
+    /// Pushes every window's values as the shell has them now, seen or not.
+    fn push_values(&mut self, host: &mut Host<'_>) {
         let Some(windows) = self.windows.as_mut() else {
             return;
         };
@@ -103,6 +117,7 @@ impl MossTank {
         let Some(tank) = self.tank.as_mut() else {
             return;
         };
+        let mut listing_left = false;
         let values: std::collections::HashMap<&str, ac_plugin_abi::ui::UiValue> = {
             let mut client = HostAutomation::for_call(
                 host,
@@ -143,7 +158,11 @@ impl MossTank {
                     // has a value waits for the next (register UI-4).
                     if let Some(key) = tank.ui_value_key(&mut client, name) {
                         let kept = pushed.get(name.as_str());
-                        if kept == Some(&key.key) || (key.listing && listed && kept.is_some()) {
+                        if kept == Some(&key.key) {
+                            return None;
+                        }
+                        if key.listing && listed && kept.is_some() {
+                            listing_left = true;
                             return None;
                         }
                         listed |= key.listing;
@@ -162,6 +181,8 @@ impl MossTank {
             self.pushed_keys.clear();
             self.ever_pushed.clear();
         }
+        self.windows_catching_up &= listing_left;
+        self.windows_stale |= self.windows_catching_up;
         // The meta's windows read the views and the status list as they
         // stand.
         self.meta_windows.push(host, &mut |window_id, name| {
@@ -278,7 +299,9 @@ impl MossTank {
         self.go_to_pause = GoToPause::take(host);
         // The host was used here, past the shell's view.
         self.kept.end_call();
-        self.push_windows(host);
+        // Once with or without a window: one that attaches later starts from
+        // values of every kind.
+        self.push_values(host);
         let available = host.character().is_some();
         host.info(if available {
             "MossTank enabled"
@@ -467,6 +490,12 @@ impl MossTank {
                 }
                 _ => tank.on_event(&mut client, &event),
             }
+        }
+        // A window attached: everything drawn only for one is brought up to
+        // date with the next tick.
+        if matches!(event, Event::WindowAttached(true)) {
+            self.windows_stale = true;
+            self.windows_catching_up = true;
         }
         // What the player did is shown at once; what the client told is shown
         // with the next push, a tenth of a second apart, so a busy server's

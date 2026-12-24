@@ -259,6 +259,8 @@ pub struct NetworkHudController {
     settings_poll_remaining: f64,
     repaint_remaining: f64,
     shown: bool,
+    /// Somebody sees the canvas ([`Self::set_drawn`]).
+    drawn: bool,
     dirty: bool,
     rows: Vec<NetworkHudRow>,
     /// The point of the canvas a left press took hold of, while it is held.
@@ -279,6 +281,7 @@ impl NetworkHudController {
             settings_poll_remaining: 0.0,
             repaint_remaining: 0.0,
             shown: false,
+            drawn: true,
             dirty: true,
             rows: Vec::new(),
             grab: None,
@@ -331,6 +334,13 @@ impl NetworkHudController {
         }
         self.shown = value;
         self.dirty = true;
+    }
+
+    /// Whether anybody sees the readout. While nobody does, a frame follows
+    /// the settings as ever and leaves the rows as they are; the first frame
+    /// somebody does builds and paints them.
+    pub fn set_drawn(&mut self, drawn: bool) {
+        self.drawn = drawn;
     }
 
     /// Whether the canvas should be on screen: on, and either open or
@@ -400,6 +410,11 @@ impl NetworkHudController {
             self.dirty = true;
         }
         if !visible {
+            return;
+        }
+        if !self.drawn {
+            // Due at once when somebody looks.
+            self.dirty = true;
             return;
         }
 

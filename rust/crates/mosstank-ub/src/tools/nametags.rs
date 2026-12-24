@@ -304,6 +304,8 @@ pub struct NametagController {
     /// How many objects the last frame looked at for tags (the whole
     /// world, on a scan; else none).
     scanned: usize,
+    /// Somebody sees the labels ([`Self::set_drawn`]).
+    drawn: bool,
 }
 
 impl Default for NametagController {
@@ -329,7 +331,16 @@ impl NametagController {
             walking: false,
             push_count: 0,
             scanned: 0,
+            drawn: true,
         }
+    }
+
+    /// Whether anybody sees the labels. While nobody does, a frame follows
+    /// the objects and asks for their appraisals as ever and only leaves
+    /// the labels unmade; the first frame somebody does hands over the set
+    /// as it is then.
+    pub fn set_drawn(&mut self, drawn: bool) {
+        self.drawn = drawn;
     }
 
     /// How many objects the last frame looked at for tags: the whole world
@@ -386,7 +397,7 @@ impl NametagController {
             self.apply_settings(settings.read());
         }
         if !self.settings.enabled {
-            self.push_if_changed(host);
+            self.draw(host);
             return;
         }
         let frame = &mut Frame::default();
@@ -403,7 +414,7 @@ impl NametagController {
         }
         self.walking = false;
         self.flush_destruction_queue();
-        self.push_if_changed(host);
+        self.draw(host);
     }
 
     /// The session ended: every tag belongs to a world that is gone; the
@@ -542,6 +553,13 @@ impl NametagController {
         }
         tag.out_of_range = out_of_range;
         self.tags.insert(object_id, tag);
+    }
+
+    /// A frame's labels, while somebody sees them.
+    fn draw(&mut self, host: &mut dyn UbHost) {
+        if self.drawn {
+            self.push_if_changed(host);
+        }
     }
 
     /// Rebuilds the set the client should show and hands it over only when

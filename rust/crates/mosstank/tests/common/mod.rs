@@ -95,6 +95,13 @@ impl World {
         world
     }
 
+    /// A window shows the session from now on. A plugin already enabled is
+    /// told with [`Event::WindowAttached`], as the client tells it.
+    pub fn attach_window(&mut self) {
+        self.fake.window_attached = true;
+        self.fake.ui.set_window_attached(true);
+    }
+
     /// From now on, client function `C` answers `reply`.
     pub fn set_reply<C: Call>(&mut self, reply: &C::Reply) {
         self.fake.set_reply::<C>(reply);

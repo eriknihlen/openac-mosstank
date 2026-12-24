@@ -1489,6 +1489,8 @@ fn the_mana_overlay_is_drawn_on_the_game_dragged_closed_and_back_after_a_relog()
     use ac_plugin_abi::ui::PointerEvent;
     use mosstank_mag::mana_overlay::{CLOSE_BOX, DEFAULT_PLACE, WIDTH, height_for};
     let (mut world, mut plugin) = wearing_a_test_ring();
+    world.attach_window();
+    world.send(&mut plugin, ac_plugin_abi::Event::WindowAttached(true));
     world.tick(&mut plugin);
     // Off by default: nothing drawn.
     assert!(overlay(&world).is_none_or(|(_, shown, ..)| !shown));
@@ -1545,6 +1547,24 @@ fn the_mana_overlay_is_drawn_on_the_game_dragged_closed_and_back_after_a_relog()
     let (_, shown, _, place, _) = overlay(&world).unwrap();
     assert!(shown, "drawn again after the relog");
     assert_eq!(place, moved);
+}
+
+/// Without a window nothing of the overlay is made; the first tick with one
+/// draws it as the items are then.
+#[test]
+fn the_mana_overlay_is_drawn_from_the_tick_a_window_attaches() {
+    let (mut world, mut plugin) = wearing_a_test_ring();
+    world.act_int(&mut plugin, "SetMagManaShowOverlay", 1);
+    world.ticks(&mut plugin, 20);
+    assert!(overlay(&world).is_none(), "nobody sees it");
+
+    world.fake.clock.monotonic_ms = 41_000;
+    world.attach_window();
+    world.send(&mut plugin, ac_plugin_abi::Event::WindowAttached(true));
+    world.tick(&mut plugin);
+    let (_, shown, _, _, texts) = overlay(&world).expect("drawn");
+    assert!(shown);
+    assert_eq!(texts, ["Test Ring", "99 / 200", "1h06m"]);
 }
 
 /// `(M) Xbow (OD +N)` for N 10 down to 1, in a real profile's shape: crossbow

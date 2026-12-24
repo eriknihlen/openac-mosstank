@@ -887,7 +887,7 @@ impl Tank {
             pending_relog: None,
             held_meta_lines: held_lines::HeldMetaLines::default(),
             last_portal_generation: 0,
-            window_attached: false,
+            window_attached: client.meta().has_ui(),
             automation_was_available: false,
             prologue_owns_action: false,
             heavy_frame: false,
@@ -1272,6 +1272,13 @@ impl Tank {
     #[must_use]
     pub fn has_held_commands(&self) -> bool {
         !self.core.held_commands.is_empty()
+    }
+
+    /// Whether a window shows the session: nobody sees what is drawn for
+    /// one otherwise.
+    #[must_use]
+    pub fn window_attached(&self) -> bool {
+        self.core.window_attached
     }
 
     /// Whether the last frame did a frame's worth of once-only work.

@@ -41,6 +41,7 @@ impl TankCx<'_> {
         {
             let parts = &mut *self.ub;
             let mut ui = parts.canvases.recorder();
+            parts.hud.set_drawn(self.core.window_attached);
             parts.landscape.on_tick(
                 &CatalogLandscapeSettings(&parts.catalog),
                 &mut ui,

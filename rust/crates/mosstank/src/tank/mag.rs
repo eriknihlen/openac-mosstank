@@ -524,6 +524,13 @@ impl TankCx<'_> {
     pub(crate) fn mana_overlay_frame(&mut self) {
         let catalog = &self.ub.catalog;
         let wanted = UbCatalog::flag(catalog, settings::MANA_SHOW_OVERLAY);
+        if !self.core.window_attached {
+            // Nobody sees it: the first frame with a window draws it.
+            if wanted {
+                self.mag.mana.work_out_states(self.client.mag());
+            }
+            return;
+        }
         let place = (
             UbCatalog::value(catalog, settings::MANA_OVERLAY_X).as_int32(),
             UbCatalog::value(catalog, settings::MANA_OVERLAY_Y).as_int32(),
