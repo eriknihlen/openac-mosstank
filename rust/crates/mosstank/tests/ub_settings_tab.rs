@@ -262,6 +262,62 @@ fn handler_lines_are_meta_rules_and_meta_rules_are_handler_lines() {
     );
 }
 
+// Not a port: the handler lines are kept between calls until a rule may have
+// changed.
+/// Every way a rule changes is seen by the next read, and lines the profile
+/// did not take are not kept.
+#[test]
+fn an_edited_rule_is_seen_in_the_handler_lines_at_once() {
+    const READ: &str = "uboptget[`GameEvents.Handlers`]";
+    let mut world = ub_world();
+    let mut plugin = world.enable();
+    let p = &mut plugin;
+    let read = |world: &mut World, p: &mut MossTank| {
+        world
+            .with_tank(p, |tank, client| tank.evaluate_expression(client, READ))
+            .expect("it reads")
+            .to_display_string()
+    };
+    let empty = read(&mut world, p);
+
+    // A line that is no handler changes no rule: it is gone again.
+    world.act_text(p, "SetUbFilterText", "GameEvents.Handlers");
+    world.act_int(p, "ClickUbSettingValue", 0);
+    world.act_text(p, "AddUbListEntry", "nonsense");
+    assert_eq!(values(&mut world, p)[0], "(empty)");
+    assert_eq!(read(&mut world, p), empty);
+    world.act(p, "HideUbListEditor");
+
+    let edit = |world: &mut World, p: &mut MossTank, line: &str, how: &str| {
+        world.act_text(p, "SetMetaStateDraft", "Default");
+        world.act_text(p, "SelectMetaCondition", "CharacterDeath");
+        world.act_text(p, "SelectMetaAction", "ChatCommand");
+        world.act_text(p, "SetMetaActionTextDraft", line);
+        world.act(p, how);
+    };
+    edit(&mut world, p, "/one", "AddMetaRule");
+    assert!(read(&mut world, p).contains("/one"));
+    edit(&mut world, p, "/two", "AddMetaRule");
+    let both = read(&mut world, p);
+    assert!(both.find("/one") < both.find("/two"), "{both}");
+
+    world.act_int(p, "MoveMetaRuleUpAt", 1);
+    let moved = read(&mut world, p);
+    assert!(moved.find("/two") < moved.find("/one"), "{moved}");
+
+    world.act_int(p, "SelectMetaRule", 0);
+    edit(&mut world, p, "/three", "ApplyMetaRule");
+    let replaced = read(&mut world, p);
+    assert!(
+        replaced.contains("/three") && !replaced.contains("/two"),
+        "{replaced}"
+    );
+
+    world.act_int(p, "DeleteMetaRuleAt", 0);
+    world.act_int(p, "DeleteMetaRuleAt", 0);
+    assert_eq!(read(&mut world, p), empty);
+}
+
 // Source: tests/AcDream.Plugins.MossTank.Tests/MossTankPanelTests.UbSettingsTab.cs :: NoUbFileOrFolderEverLandsInThePluginsOwnStorage
 /// The UB tree belongs to the person: it lives in the shared profile
 /// folder, and nothing UB-shaped lands in the plugin's own storage.

@@ -92,6 +92,8 @@ pub struct UbSettingStore {
     character: String,
     profile: String,
     storage_available: bool,
+    /// Bumped by everything that may change a value read ([`Self::revision`]).
+    revision: u64,
 }
 
 impl Default for UbSettingStore {
@@ -111,7 +113,22 @@ impl UbSettingStore {
             character: String::new(),
             profile: DEFAULT_PROFILE_NAME.to_owned(),
             storage_available: false,
+            revision: 0,
         }
+    }
+
+    /// A number that moves whenever a value read may have changed: a tier
+    /// read from its file or let go of, a value written or cleared. The
+    /// same number, the same values.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// Lets go of a tier's values: they are read again.
+    fn forget_tier(&mut self, scope: UbSettingScope) {
+        self.tiers[index(scope)].forget();
+        self.revision += 1;
     }
 
     /// The named profile in use.
@@ -145,7 +162,7 @@ impl UbSettingStore {
         }
         self.server = new_server;
         self.character = new_character;
-        self.tiers[index(UbSettingScope::Character)].forget();
+        self.forget_tier(UbSettingScope::Character);
         self.line_files.clear();
         // Which profile this character opens is its own choice, so it is
         // known only once the character is.
@@ -154,7 +171,7 @@ impl UbSettingStore {
             Some(chosen) if !chosen.is_empty() => chosen.to_owned(),
             _ => DEFAULT_PROFILE_NAME.to_owned(),
         };
-        self.tiers[index(UbSettingScope::Profile)].forget();
+        self.forget_tier(UbSettingScope::Profile);
         self.load(storage, log);
         self
     }
@@ -174,7 +191,7 @@ impl UbSettingStore {
             return;
         }
         self.profile = chosen.clone();
-        self.tiers[index(UbSettingScope::Profile)].forget();
+        self.forget_tier(UbSettingScope::Profile);
         self.load(storage, log);
         self.write_raw(UbSettingScope::Character, PROFILE_NAME_KEY, &chosen);
         self.flush(storage, log);
@@ -216,8 +233,8 @@ impl UbSettingStore {
             IgnoreCaseStringMap::new()
         };
         self.profile = chosen.clone();
+        self.forget_tier(UbSettingScope::Profile);
         let tier = &mut self.tiers[index(UbSettingScope::Profile)];
-        tier.forget();
         tier.loaded = true;
         for (key, text) in carried.iter() {
             tier.values.insert(key.clone(), text.clone());
@@ -470,6 +487,7 @@ impl UbSettingStore {
         let tier = &mut self.tiers[index(scope)];
         tier.values.insert(name.to_owned(), Some(text.to_owned()));
         tier.dirty = true;
+        self.revision += 1;
     }
 
     fn load_tier(
@@ -485,6 +503,7 @@ impl UbSettingStore {
         }
         tier.loaded = true;
         tier.values.clear();
+        self.revision += 1;
         let Some(key) = key else {
             return;
         };
@@ -651,6 +670,7 @@ impl UbSettingValues for UbSettingStore {
             return false;
         }
         tier.dirty = true;
+        self.revision += 1;
         true
     }
 

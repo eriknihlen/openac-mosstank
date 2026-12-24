@@ -11,7 +11,7 @@
 //! profile, the alias list in its own file, the open UB profile in the
 //! store (register UB-5).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use ac_plugin_abi::callback::InterceptDecision;
@@ -125,6 +125,10 @@ const NETWORK_UI: &str = "NetworkUI.Enabled";
 #[derive(Debug, Default)]
 pub(crate) struct LiveRows {
     values: std::collections::HashMap<&'static str, UbSettingValue>,
+    /// The meta profile's revision the handler lines kept were read at;
+    /// `None` when they are not what the profile says (never read, or
+    /// written during the call).
+    handlers_read_at: Option<u64>,
     /// Whether an alias list written now outlives the session.
     alias_can_save: bool,
     written: Vec<(&'static str, UbSettingValue)>,
@@ -141,6 +145,9 @@ impl LiveRows {
     /// A write: the row reads it at once, and its owner takes it at the end
     /// of the call.
     fn write(&mut self, name: &'static str, value: UbSettingValue) {
+        if name == HANDLERS {
+            self.handlers_read_at = None;
+        }
         self.values.insert(name, value.clone());
         self.written.push((name, value));
     }
@@ -426,6 +433,8 @@ pub struct UbParts {
     pub(crate) tags: mosstank_ub::network::TagPublisher,
     /// The aliases' one interceptor on typed chat (`InitializeAliases`).
     pub(crate) aliases: mosstank_ub::alias::AliasController,
+    /// [`Self::displays`] as last read, and the store's revision then.
+    displays_read: Cell<Option<(u64, [UbDisplay; 4])>>,
 }
 
 /// The four kinds of UB line.
@@ -510,6 +519,7 @@ impl UbParts {
             canvases: crate::canvases::Canvases::default(),
             tags,
             aliases: mosstank_ub::alias::AliasController::new(),
+            displays_read: Cell::new(None),
         }
     }
 
@@ -555,9 +565,19 @@ impl UbParts {
         self.catalog.values().clone()
     }
 
-    /// How each kind of UB line is shown now (`UbMessageDisplay`).
+    /// How each kind of UB line is shown now (`UbMessageDisplay`): asked
+    /// many times a frame, and read again only when the store's values may
+    /// have changed (none of these rows has a live owner).
     pub(crate) fn displays(&self) -> [UbDisplay; 4] {
-        KINDS.map(|kind| message_display(&self.catalog, kind))
+        let revision = self.store.borrow().revision();
+        if let Some((read_at, displays)) = self.displays_read.get()
+            && read_at == revision
+        {
+            return displays;
+        }
+        let displays = KINDS.map(|kind| message_display(&self.catalog, kind));
+        self.displays_read.set(Some((revision, displays)));
+        displays
     }
 }
 
@@ -968,10 +988,6 @@ impl TankCx<'_> {
                 UbSettingValue::from_int(settings.navigation.jump_attempts),
             ),
             (
-                HANDLERS,
-                UbSettingValue::from_collection(&mosstank_meta::events::lines(self.meta.profile())),
-            ),
-            (
                 SHARING_VITALS,
                 UbSettingValue::from_bool(settings.vitals.help_network_peers),
             ),
@@ -980,6 +996,14 @@ impl TankCx<'_> {
                 UbSettingValue::from_bool(settings.vitals.team_overlay),
             ),
         ];
+        // The handler lines are read from every rule of the profile: only when
+        // one may have changed.
+        let revision = self.meta.profile_revision();
+        let live = self.ub.catalog.values().1.clone();
+        if live.borrow().handlers_read_at != Some(revision) {
+            let lines = mosstank_meta::events::lines(self.meta.profile());
+            values.push((HANDLERS, UbSettingValue::from_collection(&lines)));
+        }
         let mut alias_can_save = None;
         if files {
             let selected = self
@@ -1005,11 +1029,11 @@ impl TankCx<'_> {
             alias_can_save =
                 Some(key.is_some() && self.client.stores().storage(Root::Profiles).is_available());
         }
-        let live = self.ub.catalog.values().1.clone();
         let mut live = live.borrow_mut();
         for (name, value) in values {
             live.values.insert(name, value);
         }
+        live.handlers_read_at = Some(revision);
         if let Some(can_save) = alias_can_save {
             live.alias_can_save = can_save;
         }
