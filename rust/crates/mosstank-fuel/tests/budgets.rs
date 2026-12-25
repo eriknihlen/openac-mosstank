@@ -857,6 +857,9 @@ fn new_session() -> Session {
         most_large_writes: (0, String::new(), String::new()),
         table,
     };
+    // With a window: a call costs the most then (the windows' values, the
+    // labels and the overlays are worked out only for one).
+    session.world.attach_window();
     session.world.fake.clock.utc_unix_ms = 1_760_000_000_000;
     session.world.fake.clock.utc_unix_100ns = 17_600_000_000_000_000;
     session.world.fake.clock.random_seed = 12345;

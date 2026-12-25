@@ -216,6 +216,8 @@ fn the_remote_and_the_main_window_swap() {
 #[test]
 fn a_tab_click_shows_its_page_and_hides_the_others() {
     let (mut world, mut plugin) = fresh();
+    world.attach_window();
+    world.send(&mut plugin, Event::WindowAttached(true));
     let main = world
         .fake
         .ui

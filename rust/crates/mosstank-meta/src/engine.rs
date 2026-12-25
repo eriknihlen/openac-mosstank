@@ -9,7 +9,8 @@
 //! plugin are handed to every call. The client's notifications reach it
 //! through the `on_*` methods, which the plugin calls from its events.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use ac_plugin_abi::LogLevel;
 use ac_plugin_abi::items::ItemUseCompletion;
@@ -65,6 +66,33 @@ struct Watchdog {
     samples: [Position; 10],
 }
 
+/// How many chat patterns stay compiled; past it they start over.
+const CHAT_PATTERNS_MAX: usize = 1024;
+
+/// The chat conditions' patterns, compiled the first time a chat line is
+/// held against them and kept by their text (`None` for one that does not
+/// compile, which matches nothing). Compiling costs far more than matching,
+/// and a pattern's compile depends on its text alone, so an edited rule or
+/// another profile needs nothing forgotten.
+#[derive(Debug, Default)]
+struct ChatPatterns(HashMap<String, Option<Rc<DotNetRegex>>>);
+
+impl ChatPatterns {
+    fn compiled(&mut self, text: &str) -> Option<Rc<DotNetRegex>> {
+        if let Some(known) = self.0.get(text) {
+            return known.clone();
+        }
+        let made = DotNetRegex::new(text, RegexOptions::CULTURE_INVARIANT)
+            .ok()
+            .map(Rc::new);
+        if self.0.len() >= CHAT_PATTERNS_MAX {
+            self.0.clear();
+        }
+        self.0.insert(text.to_owned(), made.clone());
+        made
+    }
+}
+
 /// The engine's own state: everything but the runtime and the views.
 #[derive(Debug)]
 struct Core {
@@ -74,6 +102,7 @@ struct Core {
     profile_generation: u64,
     /// Bumped each time `profile` is replaced or one of its rules edited.
     profile_revision: u64,
+    chat_patterns: ChatPatterns,
     rule_ids: Vec<u64>,
     next_rule_id: u64,
     fired: HashSet<u64>,
@@ -248,6 +277,7 @@ impl Core {
             profile: MetaProfile::default(),
             profile_generation: 0,
             profile_revision: 0,
+            chat_patterns: ChatPatterns::default(),
             rule_ids: Vec::new(),
             next_rule_id: 1,
             fired: HashSet::new(),
@@ -1162,7 +1192,11 @@ impl MetaEngine {
     }
 
     fn chat_match(&mut self, condition: &MetaCondition, capture: bool) -> Result<bool, String> {
-        let Ok(regex) = DotNetRegex::new(&condition.text, RegexOptions::CULTURE_INVARIANT) else {
+        // Most passes bring no chat: nothing to match, whatever the pattern.
+        if self.core.chat_batch.is_empty() {
+            return Ok(false);
+        }
+        let Some(regex) = self.core.chat_patterns.compiled(&condition.text) else {
             return Ok(false);
         };
         let accepted = parse_colors(&condition.secondary_text);

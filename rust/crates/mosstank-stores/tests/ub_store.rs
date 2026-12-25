@@ -756,3 +756,75 @@ fn the_file_is_written_as_system_text_json_writes_it() {
         Some("{\r\n  \"A.First\": \"caf\\u00E9 \\u003C1\\u003E\",\r\n  \"b.Second\": \"x\"\r\n}")
     );
 }
+
+/// Whoever keeps what it read keeps it until the revision moves: everything
+/// that changes a value moves it, and reading and saving do not.
+#[test]
+fn everything_that_changes_a_value_moves_the_revision() {
+    const NAME: &str = "Plugin.ErrorMessageDisplay.Color";
+    type Change = fn(&mut UbSettingStore, &mut MemoryStorage);
+    let reads = |store: &UbSettingStore| {
+        [
+            UbSettingScope::Global,
+            UbSettingScope::Profile,
+            UbSettingScope::Character,
+        ]
+        .map(|scope| store.read(scope, NAME).map(|value| value.as_int32()))
+    };
+    let changes: [(&str, Change); 9] = [
+        ("write", |store, _| {
+            store.write(UbSettingScope::Profile, NAME, UbSettingValue::from_int(3));
+        }),
+        ("write over it", |store, _| {
+            store.write(UbSettingScope::Profile, NAME, UbSettingValue::from_int(4));
+        }),
+        ("another profile", |store, storage| {
+            store.select_profile(storage, &mut NullLog, "Other");
+        }),
+        ("the first profile again", |store, storage| {
+            store.select_profile(storage, &mut NullLog, "default");
+        }),
+        ("a new, empty profile", |store, storage| {
+            let made = store.create_profile(storage, &mut NullLog, "Fresh", false);
+            assert!(made.unwrap().0);
+        }),
+        (
+            "another character, on the first profile",
+            |store, storage| {
+                store.bind(storage, &mut NullLog, Some("Coldeve"), Some("Second"));
+            },
+        ),
+        (
+            "the character before, on the empty one",
+            |store, storage| {
+                store.bind(storage, &mut NullLog, Some("Coldeve"), Some("Acdream"));
+            },
+        ),
+        ("the first profile once more", |store, storage| {
+            store.select_profile(storage, &mut NullLog, "default");
+        }),
+        ("clear", |store, _| {
+            assert!(store.clear(UbSettingScope::Profile, NAME));
+        }),
+    ];
+    let mut storage = MemoryStorage::new();
+    let mut store = store(&mut storage);
+    for (what, change) in changes {
+        let (before, revision) = (reads(&store), store.revision());
+        change(&mut store, &mut storage);
+        assert_ne!(reads(&store), before, "{what}: a change to see");
+        assert_ne!(store.revision(), revision, "{what}");
+
+        let (after, revision) = (reads(&store), store.revision());
+        store.flush(&mut storage, &mut NullLog);
+        store.load(&mut storage, &mut NullLog);
+        assert_eq!(reads(&store), after, "{what}");
+        assert_eq!(store.revision(), revision, "{what}: nothing changed");
+    }
+
+    // The first read of the files counts too.
+    let mut first = UbSettingStore::new();
+    let revision = first.revision();
+    first.load(&mut storage, &mut NullLog);
+    assert_ne!(first.revision(), revision);
+}

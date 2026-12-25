@@ -52,6 +52,7 @@ fn wait(world: &mut World, plugin: &mut MossTank, seconds: u64) {
 
 fn in_world() -> (World, MossTank) {
     let mut world = World::with_character("Tester");
+    world.attach_window();
     world.fake.clock.monotonic_ms = 1_000;
     show(&mut world, 1_000_000, 500, 100);
     let mut plugin = world.enable();

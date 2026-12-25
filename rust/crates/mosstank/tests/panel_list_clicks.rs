@@ -108,6 +108,7 @@ fn world() -> (World, MossTank) {
         database.find_mut(table).unwrap().rows = rows;
     }
     let mut world = World::panel_character("Clicker");
+    world.attach_window();
     world.own_items(vec![
         item(10, "Fire Sword", 1),
         item(11, "Ice Sword", 1),

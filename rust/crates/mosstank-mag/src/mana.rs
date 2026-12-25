@@ -731,6 +731,16 @@ impl ManaTracker {
         self.dirty = false;
     }
 
+    /// Works out the state of every item whose appraisal is new, as
+    /// [`Self::refresh`] does on its way, for a frame nobody sees the view
+    /// of: an item's state is the one it had when its appraisal came.
+    pub fn work_out_states(&mut self, host: &mut dyn MagHost) {
+        let mut casts = ItemCasts::default();
+        for item in &mut self.items {
+            item.state(host, &mut casts);
+        }
+    }
+
     /// The view last built ([`Self::refresh`]).
     #[must_use]
     pub fn view(&self) -> &ManaView {

@@ -12,6 +12,18 @@ use crate::client::TankClient;
 impl Tank {
     /// One frame of the autostart (`TickAutostart`).
     pub fn tick_autostart(&mut self, client: &mut dyn TankClient) {
+        // Applied already, and the frame's own call left nothing for another
+        // to finish (a save written ahead a part a call, register STORE-7;
+        // rows to rebuild; lines to write out): there is nothing to do.
+        if self.core.autostart_applied_for_current_session
+            && !self.core.settings_save_due
+            && !self.core.profile_save_due
+            && !self.core.panel.items_dirty
+            && self.core.lines.borrow().is_empty()
+            && client.rules().is_available()
+        {
+            return;
+        }
         self.begin_call(client);
         let (mut cx, _) = self.cx(client);
         cx.tick_autostart();

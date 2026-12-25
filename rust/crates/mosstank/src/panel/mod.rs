@@ -483,6 +483,12 @@ impl Windows {
         self.since_push >= PUSH_INTERVAL_SECONDS
     }
 
+    /// A push let go by, nobody seeing the windows: the next is an interval
+    /// away.
+    pub fn skip_push(&mut self) {
+        self.since_push = 0.0;
+    }
+
     /// The kind a value binding is declared with.
     #[must_use]
     pub fn kind_of(&self, name: &str) -> Option<TypedBindingKind> {

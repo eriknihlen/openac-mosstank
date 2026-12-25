@@ -109,7 +109,9 @@ impl Tank {
         // `Tank::mag_background_tick`).
         cx.mag_tick();
         // The name tags, first in the frame as the panel runs them.
+        let drawn = cx.core.window_attached;
         let crowded = cx.with_ub(|commands, call| {
+            commands.tools_mut().nametags.set_drawn(drawn);
             commands.tools_mut().tick_nametags(call, elapsed_seconds);
             commands.tools_mut().nametags.scanned_last_frame() > HEAVY_SCAN_OBJECTS
         });
