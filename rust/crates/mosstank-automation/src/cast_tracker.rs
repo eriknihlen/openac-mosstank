@@ -500,7 +500,9 @@ impl SpellCastTracker {
             target_incarnation: self.target_incarnation,
         };
         self.state = SpellCastTrackerState::Idle;
-        self.last_cast_seconds = self.launch_elapsed + self.result_elapsed;
+        // One long frame can overrun the budgets.
+        self.last_cast_seconds =
+            (self.launch_elapsed + self.result_elapsed).min(Self::WORST_CASE_BUSY_SECONDS);
         self.launch_elapsed = 0.0;
         self.result_elapsed = 0.0;
         self.outcome = Some(info.clone());

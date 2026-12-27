@@ -4,8 +4,10 @@
 mod common;
 
 use ac_plugin_abi::combat::{AttackHeight, CombatMode, CombatTarget};
+use ac_plugin_abi::items::ItemUseCompletion;
 use ac_plugin_abi::magic::{CastCompletion, CastGate, SpellInfo};
 use ac_plugin_abi::projectile::{ProjectilePathKind, ProjectilePathResult, ProjectilePathStatus};
+use ac_plugin_abi::types::ChatLine;
 use common::{
     FakeAutomation, Fight, debuff_only, equipment, fire_attack_rule, fixture_facts, game_info,
     in_mode, inventory_item, learned_debuff, magic_spell, only_rule, single_rule, skill, spell,
@@ -574,6 +576,294 @@ fn a_ring_is_an_attack_only_at_what_stands_inside_it() {
             "{distance}"
         );
     }
+}
+
+/// What a debuff goes out from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Source {
+    Learned,
+    Wand,
+    /// A weapon that casts it when it strikes.
+    Weapon,
+}
+
+/// What comes of it, a second after it went out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Answer {
+    Silent,
+    Refused(u32),
+    Lands,
+    /// Answered as done, and the monster resisted.
+    Resisted,
+    /// Answered as done, and not a word of the debuff.
+    NothingCame,
+    /// The swing never starts its charge.
+    NeverSent,
+}
+
+const TOO_BUSY: u32 = 0x1D;
+
+fn debuff_fight(source: Source, attacks: bool) -> Fight {
+    let imperil = learned_debuff(90, "Imperil Other VII");
+    let mut surface = magic(vec![target(10, "Olthoi Slasher", 2.0, 0.0)], Vec::new());
+    surface.known_attack_spells = vec![spell(100, "Incantation of Flame Bolt")];
+    surface.spell_lookup = vec![imperil.clone()];
+    let mut flags = MonsterActionFlags::IMPERIL;
+    if attacks {
+        flags |= MonsterActionFlags::ATTACK;
+    }
+    let mut settings = only_rule(
+        CombatSettings {
+            monster_facts: fixture_facts(),
+            ..CombatSettings::default()
+        },
+        single_rule(flags, MonsterDamageType::Fire),
+    );
+    match source {
+        Source::Learned => surface.known_combat_spells = vec![imperil],
+        Source::Wand => {
+            let mut lens = inventory_item(800, "Imperil Lens", 0x8000, 90, true);
+            lens.item_spellcraft = 400;
+            surface.item_entries = vec![lens];
+            settings.combat_item_object_ids.insert(800);
+        }
+        Source::Weapon => {
+            let mut sword = inventory_item(800, "Imperil Sword", 1, 0, true);
+            sword.item_spellcraft = 400;
+            sword.appraised_spell_ids = vec![90];
+            surface.item_entries = vec![sword];
+            surface.combat_snapshot = in_mode(CombatMode::Melee);
+            surface.tracks_attack_requests = true;
+            settings.combat_item_object_ids.insert(800);
+        }
+    }
+    let mut fight = Fight::new(surface, settings);
+    fight.toggle();
+    fight
+}
+
+/// The server's word on the debuff in flight.
+fn answer_debuff(fight: &mut Fight, source: Source, answer: Answer) {
+    let error = match answer {
+        Answer::Silent | Answer::NeverSent => return,
+        Answer::Refused(error) => error,
+        _ => 0,
+    };
+    let surface = &mut fight.surface;
+    match source {
+        Source::Learned => {
+            let revision = surface.last_cast_completion.revision + 1;
+            surface.last_cast_completion = completion(revision, 90, 10, error);
+        }
+        Source::Wand => {
+            surface.last_item_completion = ItemUseCompletion {
+                revision: surface.last_item_completion.revision + 1,
+                source_id: 800,
+                target_id: 10,
+                weenie_error: error,
+            };
+        }
+        Source::Weapon => {
+            surface.combat_snapshot.server_response_pending = false;
+            surface.combat_snapshot.completion_revision += 1;
+            surface.combat_snapshot.completion_weenie_error = error;
+        }
+    }
+    let text = match answer {
+        Answer::Lands => "You cast Imperil Other VII on Olthoi Slasher",
+        Answer::Resisted => "Olthoi Slasher resists your spell",
+        _ => return,
+    };
+    let sequence = surface.chat_messages.len() as u64 + 1;
+    surface.chat_messages.push(ChatLine {
+        sequence,
+        text: text.to_owned(),
+        log_text_type: 0x07,
+        ..ChatLine::default()
+    });
+}
+
+/// The attack has the turn for this long, after a break this long, or until
+/// the monster is deleted; how long that was. As the scheduler has it, a
+/// learned debuff and a wand's hold the pass and only frames run.
+fn debuff_after_break(
+    fight: &mut Fight,
+    source: Source,
+    answer: Answer,
+    idle: f64,
+    seconds: f64,
+) -> f64 {
+    const FRAME: f64 = 0.25;
+    fight.set_paused(false);
+    let mut since_turn = idle;
+    let mut age = 0.0;
+    let mut spent = 0.0;
+    while spent < seconds && fight.surface.dismissed_ghosts.is_empty() {
+        let held = fight.controller.learned_debuff_cast_in_flight()
+            || fight.controller.held_item_cast_in_flight();
+        if held || fight.controller.has_pending_item_debuff() {
+            age += FRAME;
+            if answer == Answer::NeverSent {
+                fight.surface.combat_snapshot.build_in_progress = false;
+            }
+            if (age - 1.0_f64).abs() < 0.01 {
+                answer_debuff(fight, source, answer);
+            }
+        } else {
+            age = 0.0;
+        }
+        since_turn += FRAME;
+        if held {
+            fight
+                .controller
+                .observe_learned_debuff_receipt(&mut fight.surface, FRAME);
+            fight.with(|controller, cx| controller.observe_held_item_cast(cx, FRAME));
+        } else {
+            fight.tick(since_turn);
+            since_turn = 0.0;
+        }
+        spent += FRAME;
+    }
+    spent
+}
+
+fn debuffs_sent(fight: &Fight, source: Source) -> usize {
+    match source {
+        Source::Learned => fight.surface.cast_spell_ids.len(),
+        Source::Wand => usize::try_from(fight.surface.apply_count).unwrap(),
+        Source::Weapon => usize::try_from(fight.surface.begin_count).unwrap(),
+    }
+}
+
+fn failing_debuffs_forget_the_monster(source: Source, answers: &[Answer]) {
+    for &answer in answers {
+        for attacks in [false, true] {
+            let mut fight = debuff_fight(source, attacks);
+            let spent = debuff_after_break(&mut fight, source, answer, 0.0, 300.0);
+            let case = format!("{source:?} {answer:?}, attacks: {attacks}, {spent} s");
+            assert_eq!(fight.surface.dismissed_ghosts, [10], "{case}");
+            // The stall time of 30 s, the turns between and the sweep's.
+            assert!((30.0..60.0).contains(&spent), "{case}");
+            assert!(!fight.surface.cast_spell_ids.contains(&100), "{case}");
+            assert!(
+                fight
+                    .surface
+                    .posted_system_messages
+                    .iter()
+                    .any(|line| line.ends_with("due to HP tracker notification.")),
+                "{case}"
+            );
+        }
+    }
+}
+
+#[test]
+fn learned_debuffs_that_fail_make_the_monster_a_ghost() {
+    failing_debuffs_forget_the_monster(Source::Learned, &[Answer::Refused(0x4), Answer::Silent]);
+}
+
+#[test]
+fn wand_debuffs_that_fail_make_the_monster_a_ghost() {
+    failing_debuffs_forget_the_monster(
+        Source::Wand,
+        &[Answer::Refused(0x4), Answer::Silent, Answer::NothingCame],
+    );
+}
+
+#[test]
+fn weapon_debuffs_that_fail_make_the_monster_a_ghost() {
+    failing_debuffs_forget_the_monster(
+        Source::Weapon,
+        &[Answer::Refused(0x4), Answer::Silent, Answer::NothingCame],
+    );
+}
+
+/// Debuffs answered this way, a minute's break after each.
+fn debuffs_and_breaks_keep_the_monster(source: Source, answer: Answer, seconds: f64) {
+    // The attack keeps the monster as the target once the debuff is up. (Its
+    // own casts never end here, so none of their time counts.)
+    let mut fight = debuff_fight(source, true);
+    for _ in 0..100 {
+        debuff_after_break(&mut fight, source, answer, 61.0, seconds);
+        fight.set_paused(true);
+    }
+    assert!(debuffs_sent(&fight, source) >= 45, "{source:?} {answer:?}");
+    assert!(
+        fight.surface.dismissed_ghosts.is_empty(),
+        "{source:?} {answer:?}"
+    );
+}
+
+#[test]
+fn debuffs_that_land_never_make_the_monster_a_ghost() {
+    for source in [Source::Learned, Source::Wand, Source::Weapon] {
+        debuffs_and_breaks_keep_the_monster(source, Answer::Lands, 3.0);
+    }
+}
+
+#[test]
+fn too_busy_to_debuff_never_makes_the_monster_a_ghost() {
+    for source in [Source::Learned, Source::Wand, Source::Weapon] {
+        debuffs_and_breaks_keep_the_monster(source, Answer::Refused(TOO_BUSY), 3.0);
+    }
+}
+
+// The use a resist answered runs to its timeout all the same.
+#[test]
+fn a_monster_that_resists_an_items_debuff_is_no_ghost() {
+    for source in [Source::Wand, Source::Weapon] {
+        let mut fight = debuff_fight(source, false);
+        debuff_after_break(&mut fight, source, Answer::Resisted, 0.0, 300.0);
+        assert!(debuffs_sent(&fight, source) > 10, "{source:?}");
+        assert!(fight.surface.dismissed_ghosts.is_empty(), "{source:?}");
+    }
+}
+
+#[test]
+fn a_weapon_debuff_that_never_leaves_the_client_is_no_attack() {
+    let mut fight = debuff_fight(Source::Weapon, false);
+    debuff_after_break(&mut fight, Source::Weapon, Answer::NeverSent, 0.0, 300.0);
+    assert!(debuffs_sent(&fight, Source::Weapon) > 10);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
+fn a_break_in_a_weapon_debuff_is_no_attack() {
+    let mut fight = debuff_fight(Source::Weapon, false);
+    for _ in 0..10 {
+        // The turn is lost with the swing sent and not yet answered.
+        debuff_after_break(&mut fight, Source::Weapon, Answer::Silent, 61.0, 1.0);
+        fight.set_paused(true);
+    }
+    assert!(debuffs_sent(&fight, Source::Weapon) >= 5);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
+fn a_debuff_unanswered_while_the_world_is_held_is_no_attack() {
+    let mut fight = debuff_fight(Source::Learned, false);
+    for _ in 0..5 {
+        debuff_after_break(&mut fight, Source::Learned, Answer::Silent, 0.0, 0.5);
+        assert!(fight.controller.learned_debuff_cast_in_flight());
+        fight.controller.on_world_hold_began(&mut fight.surface);
+        fight
+            .controller
+            .observe_learned_debuff_receipt(&mut fight.surface, 20.0);
+    }
+    fight.set_paused(false);
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
+fn one_long_frame_is_no_long_attack() {
+    let mut fight = stalled_fight("Olthoi Slasher", true, 30.0);
+    fight.tick(0.25);
+    let tracker = fight.controller.cast_tracker();
+    assert!(tracker.borrow().is_busy());
+    tracker.borrow_mut().advance(120.0);
+    fight.tick(120.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/CombatControllerTests.cs :: OnlyAMonsterWithAKnownHealthCeilingCanGoStaleIntoAGhost

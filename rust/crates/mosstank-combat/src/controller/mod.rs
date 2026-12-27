@@ -224,6 +224,8 @@ const POWER_RELEASE_EPSILON: f32 = 0.005;
 const BREAKABLE_TURN_TOLERANCE_DEGREES: f32 = 2.0;
 /// How often the stalled-health check runs, seconds.
 const GHOST_SWEEP_INTERVAL_SECONDS: f64 = 6.271;
+/// How long a debuff may go unanswered, seconds.
+const DEBUFF_TIMEOUT_SECONDS: f64 = 15.0;
 /// The two attack schools, by skill id.
 const WAR_MAGIC_SKILL: u32 = 34;
 const VOID_MAGIC_SKILL: u32 = 43;
@@ -320,6 +322,9 @@ pub struct CombatController {
     /// The attack spell the cast tracker has in flight and the monster it
     /// was cast to hit, for the stalled-health check.
     attack_cast: Option<(u32, u32)>,
+    /// The monster the debuff in flight went at and when, for the same
+    /// check: it counts only when it fails.
+    debuff_attack: Option<(u32, f64)>,
     last_target_id: u32,
     pending_item_debuff: Option<PendingItemDebuff>,
     observed_chat_sequence: u64,
@@ -457,6 +462,7 @@ impl CombatController {
             pass_target_reasons: HashMap::new(),
             pending_attack_target: 0,
             attack_cast: None,
+            debuff_attack: None,
             last_target_id: 0,
             pending_item_debuff: None,
             observed_chat_sequence: 0,
@@ -1055,6 +1061,11 @@ impl CombatController {
             // Losing the turn tears down the attack's own work, not the walk.
             self.disarm_swing_executor(automation);
             self.stop_breakable_turn_movement(automation);
+            // A thrown or struck debuff does not hold the pass: what has the
+            // turn now is no attack.
+            if self.has_pending_item_debuff() && !self.held_item_cast_in_flight() {
+                self.debuff_attack = None;
+            }
         } else if self.enabled {
             self.until_scan = 0.0;
         }
@@ -1080,6 +1091,7 @@ impl CombatController {
         self.clear_pending_item_debuff();
         // Nothing more is sent of a cast in flight: it is no attack now.
         self.attack_cast = None;
+        self.debuff_attack = None;
     }
 
     /// One step of getting equipped for a named monster (the panel's
@@ -1159,7 +1171,7 @@ impl CombatController {
         self.tick_selection_jiggle(cx.automation);
         let completion = self.debuffs.observe(&cast_completion, self.now);
         self.on_learned_debuff_completed(cx.automation, completion);
-        self.debuffs.expire_pending(self.now, 15.0);
+        self.expire_learned_debuff();
 
         let current = cx.automation.combat_snapshot();
         self.observe_item_debuff_receipts(&mut cx.ctx());

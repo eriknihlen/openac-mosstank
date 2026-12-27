@@ -13,7 +13,7 @@ use mosstank_automation::Automation;
 use mosstank_automation::cast_tracker::{
     CastEvent, SpellCastOutcome, SpellCastOutcomeInfo, SpellCastTracker,
 };
-use mosstank_automation::combat_text::{self, log_text_type};
+use mosstank_automation::combat_text::{self, CombatResultTextClass, log_text_type};
 use openac_plugin_compat::number::format_f64;
 
 use super::magic::is_vtank_instant_cast;
@@ -175,9 +175,16 @@ impl CombatController {
             let Some(pending) = self.pending_item_debuff.clone() else {
                 continue;
             };
-            if message.log_text_type != log_text_type::MAGIC
-                || !is_matching_cast_line(&message.text, &pending.source.spell.name)
-            {
+            if message.log_text_type != log_text_type::MAGIC {
+                continue;
+            }
+            if !is_matching_cast_line(&message.text, &pending.source.spell.name) {
+                // A resist is an answer: the monster is there. The use still
+                // runs to its timeout.
+                let result = combat_text::classify(&message.text);
+                if result.class == CombatResultTextClass::Fail && !result.target_name.is_empty() {
+                    self.debuff_attack = None;
+                }
                 continue;
             }
             self.debuffs.record_applied(
@@ -223,6 +230,7 @@ impl CombatController {
             "{item_name} failed (0x{:X})",
             completion.weenie_error
         ));
+        self.record_failed_debuff(completion.weenie_error);
         self.clear_pending_item_debuff();
     }
 

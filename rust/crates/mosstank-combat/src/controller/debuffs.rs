@@ -22,7 +22,10 @@ use super::decision::{Decision, Look, rolled};
 use super::equip::resolve_inventory_offhand_object_id;
 use super::magic::can_cast_hunt_spell;
 use super::swing::projectile_status;
-use super::{CombatController, Ctx, POWER_RELEASE_EPSILON, PendingItemDebuff, is_known_dead};
+use super::{
+    CombatController, Ctx, DEBUFF_TIMEOUT_SECONDS, POWER_RELEASE_EPSILON, PendingItemDebuff,
+    is_known_dead,
+};
 use crate::MacroLogChannel;
 use crate::debuff::{self, CombatDebuffStep, DebuffCompletion, DebuffIdentity};
 use crate::gate::{CombatModeGate, GateTurn, Prepare};
@@ -180,6 +183,7 @@ impl CombatController {
             self.now,
             revision,
         );
+        self.debuff_attack = Some((target.object_id, self.now));
         // A projectile is up only once its result line says it landed.
         if choice.spell.is_projectile {
             self.debuffs.watch_landing(&target.name);
@@ -328,6 +332,7 @@ impl CombatController {
                 attack_completed_at: None,
                 recovery_sent: false,
             });
+            self.debuff_attack = Some((target.object_id, self.now));
             self.announce_cast_attempt(cx.automation, target.object_id, &source.spell);
             self.set_status(format!(
                 "{} via {} \u{2192} {target_name}",
@@ -369,6 +374,7 @@ impl CombatController {
             attack_completed_at: None,
             recovery_sent: false,
         });
+        self.debuff_attack = Some((target.object_id, self.now));
         self.announce_cast_attempt(cx.automation, target.object_id, &source.spell);
         self.set_status(format!("Charging {} for {target_name}", item.name));
         DebuffStartResult::Handled
@@ -408,7 +414,13 @@ impl CombatController {
         let Some(pending) = self.pending_item_debuff.clone() else {
             return;
         };
-        if self.now - pending.dispatched_at >= 15.0 {
+        if self.now - pending.dispatched_at >= DEBUFF_TIMEOUT_SECONDS {
+            // A swing still charging never left the client.
+            if pending.source.kind == CombatDebuffSourceKind::CasterItem
+                || !combat.request_in_progress
+            {
+                self.record_failed_debuff(0);
+            }
             automation.abort_attack();
             self.set_status(format!("{} timed out", pending.source.spell.name));
             self.clear_pending_item_debuff();
@@ -452,6 +464,7 @@ impl CombatController {
                     "{} failed (0x{:X})",
                     pending.item_name, combat.completion_weenie_error
                 ));
+                self.record_failed_debuff(combat.completion_weenie_error);
                 self.clear_pending_item_debuff();
                 return;
             }
@@ -463,6 +476,7 @@ impl CombatController {
         if let Some(completed) = completed
             && self.now - completed >= 1.0
         {
+            self.record_failed_debuff(0);
             self.clear_pending_item_debuff();
             self.set_status(format!("Retrying {}", pending.source.spell.name));
             return;
@@ -775,6 +789,7 @@ impl CombatController {
                 "{} failed (0x{:X})",
                 completion.spell_name, completion.weenie_error
             ));
+            self.record_failed_debuff(completion.weenie_error);
             return;
         }
         // The result line came first: it was counted when it came.
@@ -964,7 +979,31 @@ impl CombatController {
         let completion = automation.last_cast_completion();
         let answered = self.debuffs.observe(&completion, self.now);
         self.on_learned_debuff_completed(automation, answered);
-        self.debuffs.expire_pending(self.now, 15.0);
+        self.expire_learned_debuff();
+    }
+
+    /// Gives up on a learned debuff the server never answered.
+    pub(super) fn expire_learned_debuff(&mut self) {
+        if self
+            .debuffs
+            .expire_pending(self.now, DEBUFF_TIMEOUT_SECONDS)
+        {
+            self.record_failed_debuff(0);
+        }
+    }
+
+    /// The debuff in flight was refused, or never answered (no error): it
+    /// was an attack nothing came of. "Too busy" is about the character, not
+    /// the monster.
+    pub(super) fn record_failed_debuff(&mut self, weenie_error: u32) {
+        let Some((target_id, sent_at)) = self.debuff_attack.take() else {
+            return;
+        };
+        if weenie_error != debuff::cast_refusal::CHARACTER_WAS_BUSY {
+            // The clock may have taken in a break since.
+            let seconds = (self.now - sent_at).min(DEBUFF_TIMEOUT_SECONDS);
+            self.health.record_attack_time(target_id, seconds);
+        }
     }
 
     /// The awaited debuff projectile: what chat said since the last look,
