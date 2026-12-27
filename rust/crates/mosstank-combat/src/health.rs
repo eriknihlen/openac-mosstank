@@ -1,5 +1,5 @@
 //! What the macro believes about the one monster it fights
-//! (`MonsterHealthTracker`): when it was picked, when its health last moved,
+//! (`MonsterHealthTracker`): how long it was attacked with its health unmoved,
 //! how much is left in points (only for a monster the profile's database
 //! gives a ceiling for), and how much the last blow took off.
 
@@ -16,8 +16,7 @@ pub struct MonsterHealthTracker {
     observed_revision: i64,
     target_object_id: u32,
     target_name: String,
-    acquired_at: f64,
-    last_health_change_at: Option<f64>,
+    stalled_attack_seconds: f64,
     last_damage: i32,
 }
 
@@ -28,8 +27,7 @@ impl Default for MonsterHealthTracker {
             observed_revision: 0,
             target_object_id: 0,
             target_name: String::new(),
-            acquired_at: 0.0,
-            last_health_change_at: None,
+            stalled_attack_seconds: 0.0,
             last_damage: 0,
         }
     }
@@ -54,16 +52,11 @@ impl MonsterHealthTracker {
         &self.target_name
     }
 
-    /// When it was picked.
+    /// How long attacks at it were under way since it was picked or its
+    /// health last moved, seconds. Time without an attack does not count.
     #[must_use]
-    pub fn acquired_at(&self) -> f64 {
-        self.acquired_at
-    }
-
-    /// When its health last moved.
-    #[must_use]
-    pub fn last_health_change_at(&self) -> Option<f64> {
-        self.last_health_change_at
+    pub fn stalled_attack_seconds(&self) -> f64 {
+        self.stalled_attack_seconds
     }
 
     /// The last blow, points.
@@ -94,7 +87,7 @@ impl MonsterHealthTracker {
     }
 
     /// Points the tracker at a monster; the one it holds changes nothing.
-    pub fn set_target(&mut self, object_id: u32, name: &str, now: f64) {
+    pub fn set_target(&mut self, object_id: u32, name: &str) {
         if object_id == self.target_object_id {
             return;
         }
@@ -103,14 +96,13 @@ impl MonsterHealthTracker {
         self.estimate = NOTHING_OBSERVED;
         self.observed_revision = 0;
         self.last_damage = 0;
-        self.acquired_at = now;
-        self.last_health_change_at = None;
+        self.stalled_attack_seconds = 0.0;
     }
 
     /// A fresh health report; only one about a monster with a ceiling
     /// counts.
     #[allow(clippy::cast_possible_truncation)]
-    pub fn observe(&mut self, target: &CombatTarget, now: f64, facts: &MonsterFactTable) {
+    pub fn observe(&mut self, target: &CombatTarget, facts: &MonsterFactTable) {
         if self.target_object_id == 0
             || target.object_id != self.target_object_id
             || !target.is_health_known
@@ -129,7 +121,18 @@ impl MonsterHealthTracker {
         } else {
             f64::from(target.health_fraction * ceiling as f32).round_ties_even() as i32
         };
-        self.last_health_change_at = Some(now);
+        self.stalled_attack_seconds = 0.0;
+    }
+
+    /// An attack at a monster was under way this long.
+    pub fn record_attack_time(&mut self, object_id: u32, seconds: f64) {
+        if object_id != 0
+            && object_id == self.target_object_id
+            && seconds.is_finite()
+            && seconds > 0.0
+        {
+            self.stalled_attack_seconds += seconds;
+        }
     }
 
     /// One blow read from combat text, taken off the estimate.
@@ -144,8 +147,8 @@ impl MonsterHealthTracker {
     }
 
     /// No monster.
-    pub fn clear(&mut self, now: f64) {
-        self.set_target(0, "", now);
+    pub fn clear(&mut self) {
+        self.set_target(0, "");
     }
 
     /// Forgets everything.

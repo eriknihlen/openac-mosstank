@@ -153,6 +153,7 @@ pub struct SpellCastTracker {
     observed_chat_sequence: u64,
     launch_elapsed: f64,
     result_elapsed: f64,
+    last_cast_seconds: f64,
     outcome: Option<SpellCastOutcomeInfo>,
     school: u32,
     can_kill: bool,
@@ -278,6 +279,12 @@ impl SpellCastTracker {
     #[must_use]
     pub fn hits_multiple_targets(&self) -> bool {
         self.hits_multiple_targets
+    }
+
+    /// How long the last cast that ended was in flight, seconds.
+    #[must_use]
+    pub fn last_cast_seconds(&self) -> f64 {
+        self.last_cast_seconds
     }
 
     /// The events queued since the last call, oldest first.
@@ -493,6 +500,7 @@ impl SpellCastTracker {
             target_incarnation: self.target_incarnation,
         };
         self.state = SpellCastTrackerState::Idle;
+        self.last_cast_seconds = self.launch_elapsed + self.result_elapsed;
         self.launch_elapsed = 0.0;
         self.result_elapsed = 0.0;
         self.outcome = Some(info.clone());

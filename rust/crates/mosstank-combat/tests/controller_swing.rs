@@ -711,3 +711,107 @@ fn a_retired_target_is_taken_up_again_once_its_window_has_passed() {
     fight.tick(6.0);
     assert!(fight.controller.target_text().contains("Drudge"));
 }
+
+/// What the server makes of a swing at the monster.
+#[derive(Clone, Copy, PartialEq)]
+enum Server {
+    /// It never answers.
+    Silent,
+    /// It ends the swing at once, and no health report comes of it.
+    EndsAtOnce,
+    /// The power bar never fills, so no swing reaches it.
+    NeverAsked,
+}
+
+fn stalled_melee() -> Fight {
+    let mut settings = CombatSettings {
+        scan_interval_seconds: 0.05,
+        ghost_delete_health_tracker_seconds: 10.0,
+        monster_facts: common::fixture_facts(),
+        ..CombatSettings::default()
+    };
+    profile_fixture_weapon(&mut settings);
+    let mut fight = Fight::new(
+        FakeAutomation {
+            combat_snapshot: selected(10),
+            targets: vec![CombatTarget {
+                health_revision: 3,
+                ..target(10, "Olthoi Slasher", 2.0, 0.0)
+            }],
+            equipment_items: vec![wielded_planned_weapon(991)],
+            tracks_attack_requests: true,
+            ..FakeAutomation::default()
+        },
+        settings,
+    );
+    fight.toggle();
+    fight
+}
+
+/// The attack holds the turn for this long, after a break this long: the
+/// swing steps on every frame, the pass every quarter second.
+fn swing_after_break(fight: &mut Fight, server: Server, idle: f64, seconds: f64) {
+    fight.set_paused(false);
+    fight.tick(idle);
+    let mut left = seconds;
+    while left > 0.0 {
+        for _ in 0..5 {
+            if server != Server::NeverAsked && fight.surface.combat_snapshot.request_in_progress {
+                fight.surface.fill_power_bar();
+            }
+            drive_swing_executor(fight, 0.05);
+            if server == Server::EndsAtOnce {
+                fight.surface.combat_snapshot.server_response_pending = false;
+            }
+        }
+        fight.tick(0.25);
+        left -= 0.25;
+    }
+}
+
+#[test]
+fn swings_nothing_comes_of_make_the_monster_a_ghost() {
+    for server in [Server::Silent, Server::EndsAtOnce] {
+        let mut fight = stalled_melee();
+        swing_after_break(&mut fight, server, 0.0, 9.0);
+        assert!(fight.surface.dismissed_ghosts.is_empty());
+        swing_after_break(&mut fight, server, 0.0, 13.0);
+        assert_eq!(fight.surface.dismissed_ghosts, [10]);
+        assert!(said(&fight, "due to HP tracker notification"));
+    }
+}
+
+#[test]
+fn the_charge_of_a_swing_that_went_out_is_part_of_the_attack() {
+    let mut fight = stalled_melee();
+    // Two seconds of charge, and a swing that is over at once.
+    for _ in 0..12 {
+        swing_after_break(&mut fight, Server::NeverAsked, 0.0, 2.0);
+        swing_after_break(&mut fight, Server::EndsAtOnce, 0.0, 0.25);
+    }
+    assert!(fight.surface.release_count > 1);
+    assert!(fight.surface.dismissed_ghosts.contains(&10));
+}
+
+#[test]
+fn a_break_from_swinging_does_not_make_the_monster_a_ghost() {
+    let mut fight = stalled_melee();
+    swing_after_break(&mut fight, Server::Silent, 0.0, 4.0);
+    fight.set_paused(true);
+    // Frames go by without the turn, and the next turn is handed them all.
+    for _ in 0..600 {
+        drive_swing_executor(&mut fight, 0.05);
+    }
+    swing_after_break(&mut fight, Server::Silent, 30.0, 4.0);
+    fight.tick(0.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
+fn a_swing_that_never_leaves_the_client_is_no_attack() {
+    let mut fight = stalled_melee();
+    swing_after_break(&mut fight, Server::NeverAsked, 0.0, 40.0);
+    assert!(fight.surface.begin_count > 1);
+    assert_eq!(fight.surface.release_count, 0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}

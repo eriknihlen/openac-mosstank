@@ -317,6 +317,9 @@ pub struct CombatController {
     pass_candidate_range: f64,
     pass_target_reasons: HashMap<u32, String>,
     pending_attack_target: u32,
+    /// The attack spell the cast tracker has in flight and the monster it
+    /// was cast to hit, for the stalled-health check.
+    attack_cast: Option<(u32, u32)>,
     last_target_id: u32,
     pending_item_debuff: Option<PendingItemDebuff>,
     observed_chat_sequence: u64,
@@ -453,6 +456,7 @@ impl CombatController {
             pass_candidate_range: f64::NAN,
             pass_target_reasons: HashMap::new(),
             pending_attack_target: 0,
+            attack_cast: None,
             last_target_id: 0,
             pending_item_debuff: None,
             observed_chat_sequence: 0,
@@ -1074,6 +1078,8 @@ impl CombatController {
         self.stop_breakable_turn_movement(automation);
         self.stop_monster_approach_for_lost_turn(automation);
         self.clear_pending_item_debuff();
+        // Nothing more is sent of a cast in flight: it is no attack now.
+        self.attack_cast = None;
     }
 
     /// One step of getting equipped for a named monster (the panel's
@@ -1192,8 +1198,7 @@ impl CombatController {
                 .observe_targets(&self.targets, self.now, cx.settings);
             let scanned = self.targets.clone();
             for target in &scanned {
-                self.health
-                    .observe(target, self.now, &cx.settings.monster_facts);
+                self.health.observe(target, &cx.settings.monster_facts);
                 cx.settings
                     .monster_facts
                     .learn(target.species_id, Some(&target.species_name));
@@ -1368,14 +1373,13 @@ impl CombatController {
             self.target_name,
             format_f32(self.target_distance, "0.0").unwrap_or_default()
         );
-        self.health
-            .set_target(self.target_id, &target.name, self.now);
+        self.health.set_target(self.target_id, &target.name);
         // What the host already knows about its health is the first report.
-        self.health.observe(target, self.now, facts);
+        self.health.observe(target, facts);
     }
 
     fn clear_target(&mut self, automation: &mut dyn Automation) {
-        self.health.clear(self.now);
+        self.health.clear();
         self.disarm_physical_result_text();
         // Dropping the target drops its swing (the cancel ends it).
         if self.pending_physical_target != 0 {

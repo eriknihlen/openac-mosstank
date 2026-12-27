@@ -263,6 +263,14 @@ impl CombatController {
                     }
                     CastEvent::Answered(object_id) => self.failures.reset_spell_attempts(object_id),
                     CastEvent::Completed(info) => {
+                        // The tracker's own time of the cast: the fight's
+                        // clock also takes in the breaks between turns.
+                        if let Some((spell_id, target_id)) = self.attack_cast.take()
+                            && spell_id == info.spell_id
+                        {
+                            let seconds = self.cast_tracker.borrow().last_cast_seconds();
+                            self.health.record_attack_time(target_id, seconds);
+                        }
                         self.on_cast_tracker_outcome(cx, &info);
                         self.cast_outcomes.push(info);
                     }
@@ -291,7 +299,7 @@ impl CombatController {
                     return;
                 }
                 if !info.hits_multiple_targets && object_id == self.health.target_object_id() {
-                    self.health.clear(self.now);
+                    self.health.clear();
                 }
                 self.failures.reset_attempts(object_id);
                 // A spell that strikes several cannot say which one died.
@@ -520,7 +528,9 @@ impl CombatController {
         );
     }
 
-    /// A monster engaged a while whose health never moved is a ghost.
+    /// A monster attacked a while whose health never moved is a ghost. Only
+    /// time with an attack at it under way counts: buffing, healing or a
+    /// held macro says nothing about the monster.
     pub(super) fn check_stalled_health_ghost(&mut self, cx: &mut Ctx<'_>) {
         let name = self.health.target_name().to_owned();
         if !self.enabled
@@ -532,14 +542,19 @@ impl CombatController {
             return;
         }
         let stale = cx.settings.ghost_delete_health_tracker_seconds.max(0.0);
-        let since_change = self
-            .health
-            .last_health_change_at()
-            .map_or(f64::INFINITY, |changed| self.now - changed);
-        if self.now - self.health.acquired_at() < stale || since_change < stale {
+        if self.health.stalled_attack_seconds() < stale {
             return;
         }
+        // The last attack's health report may be newer than the last scan.
         let id = self.health.target_object_id();
+        #[allow(clippy::cast_possible_truncation)]
+        let range = self.acquisition_range as f32;
+        for target in cx.automation.hostile_targets(range) {
+            self.health.observe(&target, &cx.settings.monster_facts);
+        }
+        if self.health.stalled_attack_seconds() < stale {
+            return;
+        }
         self.delete_ghost_monster(cx.automation, id, true, "due to HP tracker notification");
     }
 

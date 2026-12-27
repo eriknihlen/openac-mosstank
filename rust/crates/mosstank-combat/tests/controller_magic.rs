@@ -11,7 +11,7 @@ use common::{
     in_mode, inventory_item, learned_debuff, magic_spell, only_rule, single_rule, skill, spell,
     target, target_with_health, wielded_caster,
 };
-use mosstank_automation::cast_tracker::SpellCastTrackerState;
+use mosstank_automation::cast_tracker::{CastRequest, SpellCastTrackerState};
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_formats::gameinfo::VtankGameInfoDatabase;
 use mosstank_settings::model::{CombatSettings, MeleeAttackHeight, UseArcsMode};
@@ -366,12 +366,58 @@ fn casts_no_one_ever_answers_get_the_monster_deleted() {
     assert!(fight.surface.cast_spell_ids.contains(&100));
 }
 
-/// `StalledHealthScenario`.
-fn stalled_health_scenario(
-    name: &str,
-    by_health_tracker: bool,
-    stale_seconds: f64,
-) -> FakeAutomation {
+/// The host's frames for this long: the cast tracker moves on each of them.
+fn frames(fight: &mut Fight, seconds: f64) {
+    let tracker = fight.controller.cast_tracker();
+    let mut left = seconds;
+    while left > 0.0 {
+        tracker.borrow_mut().advance(0.25);
+        fight.with(|controller, cx| controller.drain_cast_events(cx));
+        left -= 0.25;
+    }
+}
+
+/// The attack holds the turn for this long, after a break this long. As the
+/// scheduler has it, a cast in flight holds the pass, and each turn is
+/// handed all the time since the last one, the break included.
+fn attack_after_break(fight: &mut Fight, idle: f64, seconds: f64) {
+    fight.set_paused(false);
+    let mut since_asked = idle;
+    let mut left = seconds;
+    while left > 0.0 {
+        if !fight.controller.cast_tracker().borrow().is_busy() {
+            fight.tick(since_asked);
+            since_asked = 0.0;
+        }
+        frames(fight, 0.25);
+        since_asked += 0.25;
+        left -= 0.25;
+    }
+    // The last cast's end is the end of the attack.
+    while fight.controller.cast_tracker().borrow().is_busy() {
+        frames(fight, 0.25);
+    }
+}
+
+/// Something else has the turn for this long: the character casts on itself.
+fn casts_on_itself(fight: &mut Fight, seconds: f64) {
+    fight.set_paused(true);
+    let tracker = fight.controller.cast_tracker();
+    let mut left = seconds;
+    while left > 0.0 {
+        tracker.borrow_mut().begin(&CastRequest::new(
+            500,
+            "Heal Self VII",
+            1,
+            "yourself",
+            false,
+        ));
+        frames(fight, 5.0);
+        left -= 5.0;
+    }
+}
+
+fn stalled_fight(name: &str, by_health_tracker: bool, stale_seconds: f64) -> Fight {
     let surface = magic(
         vec![CombatTarget {
             health_revision: 3,
@@ -381,6 +427,8 @@ fn stalled_health_scenario(
     );
     let settings = fire_attack_rule(CombatSettings {
         maximum_range: 40.0,
+        // Only the health rule is under test, not the unanswered casts'.
+        delete_ghost_monsters: false,
         delete_ghost_monsters_by_health_tracker: by_health_tracker,
         ghost_delete_health_tracker_seconds: stale_seconds,
         monster_facts: fixture_facts(),
@@ -388,10 +436,144 @@ fn stalled_health_scenario(
     });
     let mut fight = Fight::new(surface, settings);
     fight.toggle();
-    for _ in 0..30 {
-        fight.tick(1.0);
-    }
+    fight
+}
+
+/// `StalledHealthScenario`: half a minute of attacks nothing comes of.
+fn stalled_health_scenario(
+    name: &str,
+    by_health_tracker: bool,
+    stale_seconds: f64,
+) -> FakeAutomation {
+    let mut fight = stalled_fight(name, by_health_tracker, stale_seconds);
+    attack_after_break(&mut fight, 0.0, 30.0);
+    fight.tick(7.0);
     fight.surface
+}
+
+fn wound(fight: &mut Fight, health: f32) {
+    let monster = &mut fight.surface.targets[0];
+    monster.is_health_known = true;
+    monster.health_fraction = health;
+    monster.health_revision += 1;
+}
+
+#[test]
+fn a_break_from_the_attack_does_not_make_a_wounded_monster_a_ghost() {
+    let mut fight = stalled_fight("Olthoi Slasher", true, 30.0);
+    attack_after_break(&mut fight, 0.0, 5.0);
+    wound(&mut fight, 0.24);
+    attack_after_break(&mut fight, 0.0, 5.0);
+
+    // Longer than the stall time, spent on the character itself.
+    casts_on_itself(&mut fight, 45.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+
+    // The turn that comes back is handed the whole break, and sweeps.
+    attack_after_break(&mut fight, 45.0, 10.0);
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+    assert_eq!(fight.controller.target_id(), 10);
+}
+
+#[test]
+fn attack_time_before_and_after_a_break_adds_up() {
+    let mut fight = stalled_fight("Olthoi Slasher", true, 30.0);
+    attack_after_break(&mut fight, 0.0, 15.0);
+    casts_on_itself(&mut fight, 60.0);
+    attack_after_break(&mut fight, 60.0, 10.0);
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty(), "25 s of attacks");
+    // That tick cast once more: ten seconds in all.
+    attack_after_break(&mut fight, 0.0, 10.0);
+    fight.tick(7.0);
+    assert_eq!(fight.surface.dismissed_ghosts, [10], "past 30 s");
+}
+
+#[test]
+fn a_health_report_newer_than_the_last_scan_keeps_the_monster() {
+    let mut fight = stalled_fight("Olthoi Slasher", true, 10.0);
+    fight.settings.scan_interval_seconds = 1000.0;
+    attack_after_break(&mut fight, 0.0, 5.0);
+    // Reported between two scans.
+    wound(&mut fight, 0.5);
+    attack_after_break(&mut fight, 0.0, 10.0);
+    // The scan is not due: the sweep has to ask the client.
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
+fn a_cast_nothing_more_is_sent_of_is_no_attack() {
+    let mut fight = stalled_fight("Olthoi Slasher", true, 10.0);
+    for _ in 0..6 {
+        fight.set_paused(false);
+        fight.tick(7.0);
+        assert!(fight.controller.cast_tracker().borrow().is_busy());
+        fight.controller.on_world_hold_began(&mut fight.surface);
+        frames(&mut fight, 5.0);
+    }
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
+fn a_cast_that_took_the_attacks_place_is_no_attack() {
+    let mut fight = stalled_fight("Olthoi Slasher", true, 10.0);
+    for _ in 0..6 {
+        fight.set_paused(false);
+        fight.tick(7.0);
+        assert!(fight.controller.cast_tracker().borrow().is_busy());
+        casts_on_itself(&mut fight, 5.0);
+    }
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+// The ring goes off for the monsters around the character; the one fought
+// is attacked by it only when it stands among them.
+#[test]
+fn a_ring_is_an_attack_only_at_what_stands_inside_it() {
+    for (distance, forgets) in [(3.0, true), (12.0, false)] {
+        let mut settings = only_rule(
+            CombatSettings {
+                maximum_range: 40.0,
+                ring_distance: 5.0,
+                minimum_ring_targets: 1,
+                delete_ghost_monsters: false,
+                ghost_delete_health_tracker_seconds: 10.0,
+                monster_facts: fixture_facts(),
+                ..CombatSettings::default()
+            },
+            single_rule(MonsterActionFlags::RING, MonsterDamageType::Fire),
+        );
+        let first = common::rule_with(
+            "name#^Olthoi",
+            mosstank_settings::monster::MonsterRuleActions {
+                priority: 4,
+                ..settings.rules[0].actions().clone()
+            },
+        );
+        settings.rules.insert(0, first);
+        let mut fight = Fight::new(
+            magic(
+                vec![
+                    target(20, "Drudge", 3.0, 0.0),
+                    target(10, "Olthoi Slasher", distance, 0.0),
+                ],
+                vec![ring_of_fire(), magic_spell(100, "Flame Bolt VII", 300)],
+            ),
+            settings,
+        );
+        fight.toggle();
+        attack_after_break(&mut fight, 0.0, 30.0);
+        fight.tick(7.0);
+        assert_eq!(fight.controller.target_id(), 10, "{distance}");
+        assert_eq!(fight.surface.last_untargeted_cast, 110, "{distance}");
+        assert_eq!(
+            fight.surface.dismissed_ghosts.contains(&10),
+            forgets,
+            "{distance}"
+        );
+    }
 }
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/CombatControllerTests.cs :: OnlyAMonsterWithAKnownHealthCeilingCanGoStaleIntoAGhost

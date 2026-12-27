@@ -837,7 +837,6 @@ impl CombatController {
         choice: &AttackSpellChoice,
         target: &ac_plugin_abi::combat::CombatTarget,
     ) {
-        let _ = target;
         let shape = if choice.kind == VtankCombatSpellType::Arc {
             ProjectilePathKind::Arc
         } else {
@@ -939,6 +938,10 @@ impl CombatController {
             current_mana: i32::try_from(character.mana.0).unwrap_or(i32::MAX),
             target_incarnation: incarnation,
         });
+        // A ring strikes only what stands inside it.
+        let strikes_target =
+            !choice.cast_without_target || f64::from(target.distance) < cx.settings.ring_distance;
+        self.attack_cast = strikes_target.then_some((choice.spell.spell_id, self.target_id));
         self.log_line(MacroLogChannel::CastInfo, "SpellCaster: Begin");
         if !choice.cast_without_target {
             self.pending_attack_spell = choice.spell.spell_id;
