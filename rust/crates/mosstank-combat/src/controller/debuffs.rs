@@ -374,6 +374,9 @@ impl CombatController {
             attack_completed_at: None,
             recovery_sent: false,
         });
+        // The last swing is over: what the server still owes once the debuff
+        // has landed is the answer to this one.
+        self.physical_swing_sent_at = f64::NEG_INFINITY;
         self.debuff_attack = Some((target.object_id, self.now));
         self.announce_cast_attempt(cx.automation, target.object_id, &source.spell);
         self.set_status(format!("Charging {} for {target_name}", item.name));

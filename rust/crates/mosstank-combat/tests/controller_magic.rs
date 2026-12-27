@@ -855,6 +855,167 @@ fn a_debuff_unanswered_while_the_world_is_held_is_no_attack() {
     assert!(fight.surface.dismissed_ghosts.is_empty());
 }
 
+/// A fight with one weapon that also casts Imperil when it strikes.
+fn weapon_fight() -> Fight {
+    let mut fight = debuff_fight(Source::Weapon, true);
+    fight.surface.equipment_items = vec![common::wielded_planned_weapon(800)];
+    fight.settings.scan_interval_seconds = 0.05;
+    fight
+}
+
+/// The attack holds the turn this long, or until the monster is deleted;
+/// how long that was. The swing steps on every frame, the pass every
+/// quarter second. An ordinary swing is answered in a quarter second with
+/// nothing to show for it, a debuff this long after it went out; one that
+/// lands says so `line_lead` seconds before that.
+fn fight_with_weapon(
+    fight: &mut Fight,
+    debuffs: Option<Answer>,
+    answered_after: f64,
+    line_lead: f64,
+    seconds: f64,
+) -> f64 {
+    const FRAME: f64 = 0.05;
+    let mut flags = MonsterActionFlags::ATTACK;
+    if debuffs.is_some() {
+        flags |= MonsterActionFlags::IMPERIL;
+    }
+    fight.settings.rules = vec![single_rule(flags, MonsterDamageType::Auto)];
+    let mut spent = 0.0;
+    let mut waited = 0.0;
+    let mut is_debuff = false;
+    let mut line_said = false;
+    let mut frame = 0;
+    while spent < seconds && fight.surface.dismissed_ghosts.is_empty() {
+        if fight.surface.combat_snapshot.request_in_progress {
+            fight.surface.fill_power_bar();
+            is_debuff = fight.controller.has_pending_item_debuff();
+            waited = 0.0;
+            line_said = false;
+        }
+        fight
+            .controller
+            .drive_swing_executor(&mut fight.surface, FRAME);
+        if fight.surface.combat_snapshot.server_response_pending {
+            waited += FRAME;
+            let (answer, after) = if is_debuff {
+                (debuffs.unwrap_or(Answer::Silent), answered_after)
+            } else {
+                (Answer::NothingCame, 0.25)
+            };
+            if answer == Answer::Lands && !line_said && waited + 0.01 >= after - line_lead {
+                line_said = true;
+                let sequence = fight.surface.chat_messages.len() as u64 + 1;
+                fight.surface.chat_messages.push(ChatLine {
+                    sequence,
+                    text: "You cast Imperil Other VII on Olthoi Slasher".to_owned(),
+                    log_text_type: 0x07,
+                    ..ChatLine::default()
+                });
+            }
+            if waited + 0.01 >= after {
+                let answer = if answer == Answer::Lands {
+                    Answer::NothingCame
+                } else {
+                    answer
+                };
+                answer_debuff(fight, Source::Weapon, answer);
+            }
+        }
+        frame += 1;
+        if frame % 5 == 0 {
+            fight.tick(5.0 * FRAME);
+        }
+        spent += FRAME;
+    }
+    spent
+}
+
+/// One ordinary swing, sent and answered.
+fn one_swing(fight: &mut Fight) {
+    let released = fight.surface.release_count;
+    fight_with_weapon(fight, None, 0.0, 0.0, 1.0);
+    assert!(fight.surface.release_count > released);
+}
+
+#[test]
+fn a_weapon_debuff_that_lands_after_a_swing_is_no_attack() {
+    // Said as the swing ends, and well before it.
+    for line_lead in [0.0, 3.0] {
+        let mut fight = weapon_fight();
+        for round in 0..12 {
+            fight.set_paused(false);
+            fight.settings.rules = vec![single_rule(
+                MonsterActionFlags::ATTACK,
+                MonsterDamageType::Auto,
+            )];
+            fight.tick(61.0);
+            assert!(
+                fight.surface.dismissed_ghosts.is_empty(),
+                "round {round}, line {line_lead} s early"
+            );
+            one_swing(&mut fight);
+            let sent = fight.surface.chat_messages.len();
+            fight_with_weapon(&mut fight, Some(Answer::Lands), 4.0, line_lead, 5.0);
+            assert_eq!(fight.surface.chat_messages.len(), sent + 1, "{round}");
+            assert!(
+                fight.surface.dismissed_ghosts.is_empty(),
+                "round {round}, line {line_lead} s early"
+            );
+            fight.set_paused(true);
+        }
+    }
+}
+
+#[test]
+fn a_weapon_debuff_unanswered_after_a_swing_counts_once() {
+    let mut fight = weapon_fight();
+    one_swing(&mut fight);
+    let spent = fight_with_weapon(&mut fight, Some(Answer::Silent), 0.0, 0.0, 300.0);
+    assert_eq!(fight.surface.dismissed_ghosts, [10]);
+    // Two of fifteen seconds, and the sweep's turn.
+    assert!((29.0..38.0).contains(&spent), "{spent}");
+}
+
+#[test]
+fn a_weapon_debuff_refused_as_busy_or_resisted_after_a_swing_is_no_attack() {
+    for answer in [Answer::Refused(TOO_BUSY), Answer::Resisted] {
+        let mut fight = weapon_fight();
+        one_swing(&mut fight);
+        // Swings also go out between the debuffs, and their time does
+        // count: this is short enough for those.
+        let sent = fight.surface.peers.attempts.len();
+        fight_with_weapon(&mut fight, Some(answer), 2.0, 0.0, 90.0);
+        assert!(fight.surface.dismissed_ghosts.is_empty(), "{answer:?}");
+        let sent = fight.surface.peers.attempts.len() - sent;
+        assert!(sent >= 8, "{answer:?}: {sent}");
+    }
+}
+
+#[test]
+fn swings_alone_still_make_the_monster_a_ghost_on_time() {
+    for debuffed_first in [false, true] {
+        let mut fight = weapon_fight();
+        one_swing(&mut fight);
+        if debuffed_first {
+            fight_with_weapon(&mut fight, Some(Answer::Lands), 1.0, 0.0, 1.75);
+        }
+        let spent = fight_with_weapon(&mut fight, None, 0.0, 0.0, 300.0);
+        assert_eq!(fight.surface.dismissed_ghosts, [10]);
+        assert!((25.0..45.0).contains(&spent), "{debuffed_first}: {spent}");
+    }
+}
+
+#[test]
+fn one_long_wait_for_a_debuff_is_no_long_attack() {
+    let mut fight = debuff_fight(Source::Learned, false);
+    fight.tick(0.25);
+    assert!(fight.controller.learned_debuff_cast_in_flight());
+    fight.tick(120.0);
+    assert!(!fight.surface.cast_spell_ids.is_empty());
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
 #[test]
 fn one_long_frame_is_no_long_attack() {
     let mut fight = stalled_fight("Olthoi Slasher", true, 30.0);

@@ -380,7 +380,8 @@ impl CombatController {
             return;
         }
         self.advance_clock_from_frame(elapsed_seconds);
-        if self.sent_swing_is_under_way(automation) {
+        // A debuff's own swing is counted by the debuff, once it has failed.
+        if self.pending_item_debuff.is_none() && self.sent_swing_is_under_way(automation) {
             self.health
                 .record_attack_time(self.physical_result_target_id, elapsed_seconds);
         }
