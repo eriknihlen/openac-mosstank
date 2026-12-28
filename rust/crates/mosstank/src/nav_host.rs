@@ -4,7 +4,8 @@
 
 use ac_plugin_abi::magic::{SpellInfo, SpellList};
 use ac_plugin_abi::navigation::{
-    GoToReport, MoveChannel, MoveDirection, MovePace, MoveUnit, NavigationObject, NavigationStatus,
+    GoToReport, MoveChannel, MoveDirection, MovePace, MoveReport, MoveUnit, NavigationObject,
+    NavigationStatus,
 };
 use ac_plugin_abi::world::Position;
 use mosstank_nav::{NavigationAutomation, UbActivity, UbLine, UbLineState};
@@ -92,6 +93,14 @@ impl NavigationAutomation for HostAutomation<'_, '_> {
 
     fn jump(&mut self, power: f32) -> NavigationStatus {
         self.host().jump(power)
+    }
+
+    fn move_report(&mut self) -> MoveReport {
+        self.reader().move_report()
+    }
+
+    fn pass_unix_ms(&mut self) -> i64 {
+        self.service().clock().utc_unix_ms
     }
 
     fn go_to_place(&mut self, position: Position, arrival_meters: f32) -> NavigationStatus {

@@ -12,6 +12,7 @@
 //!
 //! - [`client`]: what the route reads from and asks of the client.
 //! - [`jump_power`]: a jump's charge time as the power it is asked with.
+//! - [`standing_jump`]: when a jump's movement keys are pressed.
 //! - [`controller`]: the route follower (`NavigationController`).
 //! - [`door_rule`]: opening a door as its own turn of the macro.
 //! - [`route_view`]: the route as the panel draws and measures it.
@@ -27,6 +28,7 @@ pub mod controller;
 pub mod door_rule;
 pub mod jump_power;
 pub mod route_view;
+pub mod standing_jump;
 
 pub use client::{NavigationAutomation, UbActivity, UbLine, UbLineState};
 pub use controller::{NavigationController, RouteTurn};

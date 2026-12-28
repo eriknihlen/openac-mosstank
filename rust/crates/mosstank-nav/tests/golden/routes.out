@@ -432,12 +432,12 @@
   = 1 | Aligning jump: 90.0d. | door: no door in reach | idx 0
 > frame 0.05
   clear
-  move Forward Walk 0 MetersOrDegrees
   jump 0.45
   = 1 | Charging jump: 450ms. | door: no door in reach | idx 0
 > query
   = detail=[targ range 0, targ loc 0, 0, 0 ] holds=0 normal=0 nothing=0 block=OnceRoute rev=0 walking=0 action=1 consumed0=0 | Charging jump: 450ms. | door: no door in reach | idx 0
 > frame 0.45
+  move Forward Walk 0 MetersOrDegrees
   = 1 | Jump released. | door: no door in reach | idx 0
 > frame 0.05
   = 1 | Jump released. | door: no door in reach | idx 0
@@ -448,12 +448,13 @@
   = 1 | Jump released. | door: no door in reach | idx 1
 > frame 0.9
   clear
-  move StrafeLeft Run 0 MetersOrDegrees
   jump 1
   = 1 | Charging jump: 2000ms. | door: no door in reach | idx 1
 > frame 0.2
+  move StrafeLeft Run 0 MetersOrDegrees
   = 1 | Jump released. | door: no door in reach | idx 1
 > frame 3.1
+  post [MossTank] The route's jump did not leave the ground after 1 attempt(s); going on.
   stopmove Strafe
   = 1 | Jump released. | door: no door in reach | idx 2
 > frame 0.05
@@ -473,12 +474,12 @@
 ##### jump-held-by-the-armed-mover-and-lost
 > claim
   clear
-  move Forward Run 0 MetersOrDegrees
   jump 0.1
   = 1 | Charging jump: 100ms. | door: no door in reach | idx 0
 > query
   = detail=[targ range 0, targ loc 0, 0, 0 ] holds=1 normal=0 nothing=0 block=OnceRoute rev=0 walking=0 action=1 consumed0=0 | Charging jump: 100ms. | door: no door in reach | idx 0
 > step 0.05
+  move Forward Run 0 MetersOrDegrees
   = - | Charging jump: 100ms. | door: no door in reach | idx 0
 > step 0.1
   = - | Jump released. | door: no door in reach | idx 0

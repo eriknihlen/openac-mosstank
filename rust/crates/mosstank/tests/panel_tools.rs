@@ -47,7 +47,9 @@ fn open(automation: FakeAutomation) -> (World, MossTank) {
     (world, plugin)
 }
 
+/// One tick, in a client pass of its own.
 fn tick(world: &mut World, plugin: &mut MossTank, seconds: f64) {
+    world.fake.clock.utc_unix_ms += 1;
     world.with_tank(plugin, |tank, client| tank.on_tick(client, seconds));
 }
 
@@ -603,8 +605,10 @@ fn moves(world: &World) -> usize {
     world.requests::<calls::NavigationMove>().len()
 }
 
-/// The client reports the jump it made (`MoveReport.JumpSequence = 1`).
+/// The client reports the jump it made (`MoveReport.JumpSequence = 1`), and
+/// the character is in the air.
 fn report_jump(world: &mut World) {
+    world.automation().navigation.is_airborne = true;
     world.set_reply::<calls::NavigationMoveReport>(&MoveReport {
         jump_sequence: 1,
         ..MoveReport::default()

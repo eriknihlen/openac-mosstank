@@ -51,6 +51,8 @@ pub struct Services {
     pub translations: Vec<(String, String, f64, f64, bool)>,
     pub translate_result: Option<Result<(String, i32), String>>,
     pub monotonic: f64,
+    /// How far the wall time has moved past [`NOW_UTC_MS`].
+    pub passed_ms: i64,
     pub offset_minutes: i32,
     /// The rows the panel binds to its inventory settings (the give range,
     /// pause and counts), shared with [`LiveRows`].
@@ -91,7 +93,7 @@ impl UbServices for Services {
     }
 
     fn now_utc_ms(&mut self) -> i64 {
-        NOW_UTC_MS
+        NOW_UTC_MS + self.passed_ms
     }
 
     fn local_offset_minutes(&mut self) -> i32 {
@@ -390,8 +392,10 @@ impl Rig {
         self.with_call(|call, commands| commands.execute(call, line));
     }
 
-    /// One frame of the panel: the locks' clock, then the commands.
+    /// One frame of the panel, in a client pass of its own: the locks'
+    /// clock, then the commands.
     pub fn tick(&mut self, seconds: f64) -> bool {
+        self.services.passed_ms += 1;
         self.locks.borrow_mut().advance(seconds);
         self.with_call(|call, commands| commands.on_tick(call, seconds))
     }

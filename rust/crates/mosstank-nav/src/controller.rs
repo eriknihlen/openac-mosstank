@@ -37,6 +37,7 @@ use openac_plugin_compat::number::{format_f32, format_f64};
 
 use crate::client::{self, NavigationAutomation, UbLine, UbLineState};
 use crate::jump_power;
+use crate::standing_jump;
 
 const CHAT_INITIAL_DELAY_SECONDS: f64 = 0.2;
 
@@ -311,6 +312,13 @@ pub struct NavigationController {
     jump_release_elapsed: f64,
     /// Whether the client has been asked for this waypoint's jump.
     jump_asked: bool,
+    /// How many jumps the client had begun when it was asked.
+    jump_sequence: i64,
+    /// The route jump's direction key while it waits for the charge to
+    /// begin: the client's pass the jump was asked for in, and the key.
+    jump_key_wait: Option<(i64, MoveDirection, MovePace)>,
+    /// How many times this waypoint's jump has been tried.
+    jump_attempt: i32,
     /// The channel a route jump's direction key (or a stuck leg's sidestep)
     /// is held on by the client, from the moment it is asked for until the
     /// route lets it go.
@@ -531,6 +539,9 @@ impl NavigationController {
             jump_charge_elapsed: 0.0,
             jump_release_elapsed: 0.0,
             jump_asked: false,
+            jump_sequence: 0,
+            jump_key_wait: None,
+            jump_attempt: 0,
             jump_move_channel: None,
             checkpoint_elapsed: 0.0,
             checkpoint_nudge_stamp: f64::NEG_INFINITY,
@@ -2897,6 +2908,12 @@ impl NavigationController {
         elapsed_seconds: f64,
         snapshot: &NavigationSnapshot,
     ) -> bool {
+        self.press_waiting_jump_key(automation);
+        let power = jump_power::from_milliseconds(
+            settings.waypoints[index]
+                .jump_charge_milliseconds
+                .clamp(0, JUMP_CHARGE_CEILING_MILLISECONDS),
+        );
         if !self.jump_released {
             let waypoint = &settings.waypoints[index];
             let heading = waypoint.jump_heading_degrees as f32;
@@ -2930,7 +2947,6 @@ impl NavigationController {
                 .clamp(0, JUMP_CHARGE_CEILING_MILLISECONDS);
             // The client charges and lets go by itself, at exactly the power
             // the charge time comes to.
-            let power = jump_power::from_milliseconds(effective_charge_milliseconds);
             if !self.jump_asked {
                 let direction = waypoint.jump_direction;
                 let hold_shift = waypoint.jump_hold_shift;
@@ -2949,21 +2965,71 @@ impl NavigationController {
         }
         self.jump_release_elapsed += elapsed_seconds;
         self.jump_saw_airborne |= snapshot.is_airborne;
+        // Let go of by the client with the character still on the ground:
+        // no jump comes of it, and its key would only walk the character.
+        let came_to_nothing = !self.jump_saw_airborne
+            && self.jump_release_elapsed >= JUMP_LAUNCH_GRACE_SECONDS
+            && standing_jump::was_let_go(&automation.move_report(), self.jump_sequence);
         if snapshot.is_airborne
             || (!self.jump_saw_airborne
+                && !came_to_nothing
                 && self.jump_release_elapsed < JUMP_COMPLETION_TIMEOUT_SECONDS)
             || (self.jump_saw_airborne && self.jump_release_elapsed < JUMP_LAUNCH_GRACE_SECONDS)
         {
             return true;
         }
+        if !self.jump_saw_airborne && standing_jump::lifts(power) {
+            if self.jump_attempt < settings.jump_attempts.max(1) {
+                self.reset_jump(automation);
+                self.voice.status = format!(
+                    "Jump did not leave the ground, trying again ({} of {}).",
+                    self.jump_attempt + 1,
+                    settings.jump_attempts.max(1)
+                );
+                return true;
+            }
+            client::post(
+                automation,
+                &format!(
+                    "{} The route's jump did not leave the ground after {} attempt(s); going on.",
+                    client::CHAT_TAG,
+                    self.jump_attempt
+                ),
+            );
+        }
         self.complete_action(automation, settings);
         true
     }
 
+    /// Presses a route jump's direction key once the body has begun to
+    /// charge, as a client-driven move at the jump's pace.
+    fn press_waiting_jump_key(&mut self, automation: &mut dyn NavigationAutomation) {
+        let Some((asked, direction, pace)) = self.jump_key_wait else {
+            return;
+        };
+        if automation.pass_unix_ms() == asked {
+            return;
+        }
+        self.jump_key_wait = None;
+        self.press_jump_key(automation, direction, pace);
+    }
+
+    fn press_jump_key(
+        &mut self,
+        automation: &mut dyn NavigationAutomation,
+        direction: MoveDirection,
+        pace: MovePace,
+    ) {
+        self.jump_move_channel = Some(MoveReport::channel_of(direction));
+        let _ = automation.move_by(direction, pace, 0.0, MoveUnit::MetersOrDegrees);
+    }
+
     /// Asks the client for a route jump: the walk's held keys are let go,
-    /// the waypoint's direction is held as a client-driven move at its pace,
-    /// and the jump charges to `power` and leaves. The key stays held until
-    /// the route lets go of the jump.
+    /// the jump charges to `power` and leaves, and the waypoint's direction
+    /// is pressed once the charge has begun, so the character stands on its
+    /// spot until it leaves ([`standing_jump`]). The key stays held until
+    /// the route lets go of the jump. A jump the client refuses presses
+    /// nothing.
     fn begin_route_jump(
         &mut self,
         automation: &mut dyn NavigationAutomation,
@@ -2972,6 +3038,7 @@ impl NavigationController {
         power: f32,
     ) {
         self.jump_asked = true;
+        self.jump_attempt += 1;
         let _ = automation.clear_movement_intent();
         self.mover.note_movement_intent(false);
         let direction = match direction {
@@ -2980,25 +3047,40 @@ impl NavigationController {
             RouteJumpDirection::Backward => MoveDirection::Backward,
             RouteJumpDirection::Forward => MoveDirection::Forward,
         };
-        self.jump_move_channel = Some(MoveReport::channel_of(direction));
-        let _ = automation.move_by(
-            direction,
-            if hold_shift {
-                MovePace::Walk
-            } else {
-                MovePace::Run
-            },
-            0.0,
-            MoveUnit::MetersOrDegrees,
-        );
-        let _ = automation.jump(power);
+        let pace = if hold_shift {
+            MovePace::Walk
+        } else {
+            MovePace::Run
+        };
+        self.jump_sequence = automation.move_report().jump_sequence;
+        let charge_first = standing_jump::can_charge_first(power);
+        if !charge_first {
+            self.press_jump_key(automation, direction, pace);
+        }
+        if automation.jump(power) == NavigationStatus::Accepted && charge_first {
+            self.jump_key_wait = Some((automation.pass_unix_ms(), direction, pace));
+        }
     }
 
-    /// Lets go of the key a route jump held, if one is held.
+    /// Lets go of the key a route jump held, if one is held, and forgets
+    /// one that still waits.
     fn stop_route_jump_move(&mut self, automation: &mut dyn NavigationAutomation) {
+        self.jump_key_wait = None;
         if let Some(channel) = self.jump_move_channel.take() {
             let _ = automation.stop_moving_channel(channel);
         }
+    }
+
+    /// Puts the waypoint's jump back to before its turn, its key let go.
+    fn reset_jump(&mut self, automation: &mut dyn NavigationAutomation) {
+        self.stop_route_jump_move(automation);
+        self.jump_asked = false;
+        self.jump_released = false;
+        self.jump_aligned = false;
+        self.jump_saw_airborne = false;
+        self.jump_charge_elapsed = 0.0;
+        self.jump_release_elapsed = 0.0;
+        self.jump_face_heading_stamp = NO_FACE_HEADING_STAMP;
     }
 
     fn complete_action(
@@ -3034,8 +3116,8 @@ impl NavigationController {
     }
 
     fn clear_action(&mut self, automation: &mut dyn NavigationAutomation) {
-        self.stop_route_jump_move(automation);
-        self.jump_asked = false;
+        self.reset_jump(automation);
+        self.jump_attempt = 0;
         self.active_action = None;
         self.action_elapsed = 0.0;
         self.retry_elapsed = 0.0;
@@ -3047,11 +3129,6 @@ impl NavigationController {
         self.ub_wait_began = None;
         self.ub_wait_given_up = false;
         self.saw_portal_space = false;
-        self.jump_released = false;
-        self.jump_aligned = false;
-        self.jump_saw_airborne = false;
-        self.jump_charge_elapsed = 0.0;
-        self.jump_release_elapsed = 0.0;
         self.portal_origin = Position::default();
         self.has_portal_origin = false;
         self.recall_needs_position_capture = true;
@@ -3062,7 +3139,6 @@ impl NavigationController {
         self.recall_retrying = false;
         self.recall_lost_position = false;
         self.recall_teleported = false;
-        self.jump_face_heading_stamp = NO_FACE_HEADING_STAMP;
     }
 
     /// The follow lets go of the target (reached, gone or out of range):

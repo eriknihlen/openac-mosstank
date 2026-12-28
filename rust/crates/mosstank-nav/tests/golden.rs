@@ -178,6 +178,8 @@ struct GoldenMagic {
 #[derive(Debug, Default)]
 struct GoldenAutomation {
     transcript: Vec<String>,
+    /// The client's passes so far; each time it is asked is one.
+    passes: i64,
     world_appraisal_available: bool,
     magic: Option<GoldenMagic>,
     chat_input_active: bool,
@@ -392,6 +394,11 @@ impl NavigationAutomation for GoldenAutomation {
         NavigationStatus::Accepted
     }
 
+    fn pass_unix_ms(&mut self) -> i64 {
+        self.passes += 1;
+        self.passes
+    }
+
     fn go_to_place(&mut self, position: Position, arrival_meters: f32) -> NavigationStatus {
         let answer = self.go_to_answer.unwrap_or(NavigationStatus::Accepted);
         self.transcript.push(format!(
@@ -447,6 +454,8 @@ impl Scenario {
             automation: GoldenAutomation::default(),
             settings: NavigationSettings {
                 enabled: true,
+                // The C# controller asks for a route's jump once.
+                jump_attempts: 1,
                 ..NavigationSettings::default()
             },
             controller: NavigationController::new(),

@@ -41,7 +41,9 @@ fn jumper(heading: f32) -> (World, MossTank) {
     (world, plugin)
 }
 
+/// One tick, in a client pass of its own.
 fn tick(world: &mut World, plugin: &mut MossTank, seconds: f64) {
+    world.fake.clock.utc_unix_ms += 1;
     world.with_tank(plugin, |tank, client| tank.on_tick(client, seconds));
 }
 
@@ -81,6 +83,9 @@ fn the_jump_turns_to_its_heading_before_charging_and_releasing() {
         clears + 1
     );
     assert_eq!(jumps(&world), [0.1]);
+    assert!(moves(&world).is_empty());
+    // The keys follow in the client's next pass, once the charge has begun.
+    tick(&mut world, p, 0.01);
     assert_eq!(moves(&world), [held(MoveDirection::Forward, MovePace::Run)]);
     let intents = world.requests::<calls::NavigationSetIntent>().len();
     tick(&mut world, p, 0.1);
@@ -98,6 +103,7 @@ fn a_jump_can_go_backwards_and_a_route_jump_remembers_it() {
     let p = &mut plugin;
     world.vt(p, "jump 180 false 100 backward");
     tick(&mut world, p, 0.05);
+    tick(&mut world, p, 0.01);
     assert_eq!(
         moves(&world),
         [held(MoveDirection::Backward, MovePace::Run)]
@@ -118,6 +124,7 @@ fn shift_walks(word: &str, command: &str, pace: MovePace) {
     let p = &mut plugin;
     world.command(p, word, command);
     tick(&mut world, p, 0.05);
+    tick(&mut world, p, 0.01);
     assert_eq!(
         moves(&world),
         [held(MoveDirection::Forward, pace)],

@@ -14,8 +14,8 @@ use ac_plugin_abi::items::{EquipmentItem, EquipmentPlacement, EquipmentResult, E
 use ac_plugin_abi::items::{InventoryItem, ItemResult, ItemStatus, ItemUseCompletion};
 use ac_plugin_abi::magic::{CastCompletion, CastGate, CastResult, SpellInfo};
 use ac_plugin_abi::navigation::{
-    GoToReport, GoToState, MoveChannel, MoveDirection, MovePace, MoveUnit, MovementIntent,
-    NavigationObject, NavigationSnapshot, NavigationStatus,
+    GoToReport, GoToState, MoveChannel, MoveDirection, MovePace, MoveReport, MoveUnit,
+    MovementIntent, NavigationObject, NavigationSnapshot, NavigationStatus,
 };
 use ac_plugin_abi::types::ChatLine;
 use ac_plugin_abi::world::{ItemProperties, Position};
@@ -93,6 +93,12 @@ pub struct FakeAutomation {
     pub moves: Vec<(MoveDirection, MovePace, f32, MoveUnit)>,
     /// The jumps it was asked for, by power.
     pub jumps: Vec<f32>,
+    /// What it answers a jump.
+    pub jump_status: NavigationStatus,
+    /// The move report.
+    pub move_report: MoveReport,
+    /// The wall time of its pass; every [`Rig`] call is a pass of its own.
+    pub pass_ms: i64,
     /// The channels it was asked to stop.
     pub stopped_moves: Vec<Option<MoveChannel>>,
     /// What the plugin's UB tools are doing.
@@ -134,6 +140,9 @@ impl Default for FakeAutomation {
             faced_headings: Vec::new(),
             moves: Vec::new(),
             jumps: Vec::new(),
+            jump_status: NavigationStatus::Accepted,
+            move_report: MoveReport::default(),
+            pass_ms: 0,
             stopped_moves: Vec::new(),
             ub_activity: UbActivity::default(),
             ub_lines_run: Vec::new(),
@@ -390,7 +399,15 @@ impl NavigationAutomation for FakeAutomation {
 
     fn jump(&mut self, power: f32) -> NavigationStatus {
         self.jumps.push(power);
-        NavigationStatus::Accepted
+        self.jump_status
+    }
+
+    fn move_report(&mut self) -> MoveReport {
+        self.move_report.clone()
+    }
+
+    fn pass_unix_ms(&mut self) -> i64 {
+        self.pass_ms
     }
 
     fn go_to_place(&mut self, position: Position, arrival_meters: f32) -> NavigationStatus {
@@ -517,6 +534,7 @@ impl Rig {
     }
 
     pub fn tick(&mut self, seconds: f64, can_act: bool) -> bool {
+        self.automation.pass_ms += 1;
         let (controller, mut turn) = self.parts();
         controller.tick(&mut turn, seconds, can_act)
     }
@@ -534,6 +552,7 @@ impl Rig {
     }
 
     pub fn step(&mut self, seconds: f64, navigation_slots_are_clear: bool) {
+        self.automation.pass_ms += 1;
         let (controller, mut turn) = self.parts();
         controller.step_armed_mover(&mut turn, seconds, navigation_slots_are_clear);
     }

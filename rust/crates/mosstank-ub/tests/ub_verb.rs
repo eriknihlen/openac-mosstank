@@ -34,6 +34,7 @@ fn ub_jumpsw_jumps() {
     let mut rig = Rig::new().at_heading(180.0);
     rig.ub("jumpsw 180 500");
     rig.tick(0.1);
+    rig.tick(0.01);
     assert_eq!(
         vec![(
             MoveDirection::Forward,

@@ -43,7 +43,9 @@ fn standing(heading: f32) -> (World, MossTank) {
     (world, plugin)
 }
 
+/// One tick, in a client pass of its own.
 fn tick(world: &mut World, plugin: &mut MossTank, seconds: f64) {
+    world.fake.clock.utc_unix_ms += 1;
     world.with_tank(plugin, |tank, client| tank.on_tick(client, seconds));
 }
 
@@ -75,6 +77,7 @@ fn the_older_jump_grammar_still_strafes() {
 
     world.vt(&mut plugin, "jump 90 true 800 strafeleft");
     tick(&mut world, &mut plugin, 0.1);
+    tick(&mut world, &mut plugin, 0.01);
 
     assert_eq!(
         world.requests::<calls::NavigationMove>(),
