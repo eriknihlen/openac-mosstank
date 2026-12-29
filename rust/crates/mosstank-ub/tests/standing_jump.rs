@@ -169,13 +169,18 @@ fn a_jump_after_a_turn_waits_for_the_turn_to_land() {
 
 #[test]
 fn a_vt_jump_stands_through_its_charge_too() {
-    let mut client = BodyClient::new();
-    let mut rig = Rig::new();
-    rig.host.meta.navigation = client.snapshot();
-    rig.with_call(|call, commands| commands.jump_mut().start(call, &JumpRequest::new(0.0, 450)));
-    run(&mut rig, &mut client, 0.016, 5.0);
-    assert!(client.ground_covered() < 0.01);
-    assert!(client.flight().y > 5.0);
+    for pass in [0.004, 0.016, 0.1] {
+        let mut client = BodyClient::new();
+        let mut rig = Rig::new();
+        rig.host.meta.navigation = client.snapshot();
+        rig.with_call(|call, commands| {
+            commands.jump_mut().start(call, &JumpRequest::new(0.0, 450));
+        });
+        run(&mut rig, &mut client, pass, 5.0);
+        assert!(client.ground_covered() < 0.01, "at {pass}: walked");
+        assert!(client.flight().y > 5.0, "at {pass}");
+        assert_eq!(client.jumps_begun(), 1, "at {pass}");
+    }
 }
 
 #[test]
@@ -210,24 +215,86 @@ fn a_moving_character_jumps_on_the_run() {
     }
 }
 
+/// Refused as it is let go: the character stood through the charge, so the
+/// jump can be tried again from the spot.
 #[test]
 fn a_jump_the_body_refuses_is_tried_again_and_then_reported() {
     let mut client = BodyClient::new();
-    client.overburden();
     let mut rig = Rig::new();
     rig.ub("opt set Jumper.ThinkComplete true");
     rig.clear_messages();
     rig.host.meta.navigation = client.snapshot();
     rig.ub("jumpsw 300");
-    run(&mut rig, &mut client, 0.016, 5.0);
+    for _ in 0..300 {
+        client.pass(0.016, |client, seconds| {
+            tick(&mut rig, client, seconds);
+            client.overburden(client.body_charges());
+        });
+    }
 
     assert!(client.took_off.is_none());
     assert_eq!(client.jumps_begun(), 3);
+    assert!(client.distance() < 0.5, "walked {}", client.distance());
     assert_eq!(
         rig.messages(),
         ["[UB] You have failed to jump too many times."]
     );
     assert!(!thought_it_jumped(&rig));
+}
+
+/// Refused from the start, the charge does not hold the character: it has
+/// walked off, and the jump is not made from there.
+#[test]
+fn a_jump_that_walked_off_is_reported_and_not_tried_from_there() {
+    let mut client = BodyClient::new();
+    client.overburden(true);
+    let mut rig = Rig::new();
+    rig.ub("opt set Jumper.ThinkComplete true");
+    rig.clear_messages();
+    rig.host.meta.navigation = client.snapshot();
+    rig.ub("jumpw 300");
+    run(&mut rig, &mut client, 0.016, 5.0);
+
+    assert!(client.took_off.is_none());
+    assert!(client.distance() > 0.5);
+    assert_eq!(client.jumps_begun(), 1);
+    assert_eq!(
+        rig.messages(),
+        ["[UB] You have failed to jump too many times."]
+    );
+    assert!(!thought_it_jumped(&rig));
+}
+
+/// One long pass of the client carries the character up and down again
+/// between two looks: it has jumped, and does not leap on from there.
+#[test]
+fn a_jump_hidden_in_a_long_pass_is_not_made_again() {
+    let mut hidden = 0;
+    for hitch in [0.6f32, 0.7, 0.8, 1.0] {
+        for before in 1..14 {
+            let what = format!("a pass of {hitch} s after {before}");
+            let mut client = BodyClient::new();
+            let mut rig = Rig::new();
+            rig.ub("opt set Jumper.ThinkComplete true");
+            rig.clear_messages();
+            rig.host.meta.navigation = client.snapshot();
+            rig.ub("jumpw 100");
+            let mut seen = false;
+            for pass in 0..200 {
+                let seconds = if pass == before { hitch } else { 0.016 };
+                client.pass(seconds, |client, seconds| {
+                    seen |= client.is_airborne();
+                    tick(&mut rig, client, seconds);
+                });
+            }
+            hidden += i32::from(!seen);
+            assert_eq!(client.jumps_begun(), 1, "{what}");
+            assert!(client.distance() > 2.0, "{what}: leapt");
+            assert!(thought_it_jumped(&rig), "{what}");
+            assert!(rig.messages().is_empty(), "{what}: {:?}", rig.messages());
+        }
+    }
+    assert!(hidden > 0, "no pass hid a jump");
 }
 
 /// The client's own clock for a charge stands still once the character has

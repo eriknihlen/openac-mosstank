@@ -161,9 +161,26 @@ impl BodyClient {
         self.mark();
     }
 
-    /// Loads the character past what it can jump with.
-    pub fn overburden(&mut self) {
-        self.body.set_character_burden(3.0);
+    /// Loads the character past what it can jump with, or unloads it.
+    pub fn overburden(&mut self, loaded: bool) {
+        self.body
+            .set_character_burden(if loaded { 3.0 } else { 0.0 });
+    }
+
+    /// Whether the body itself charges, which it begins a pass after the
+    /// client was asked.
+    pub fn body_charges(&self) -> bool {
+        self.body.jump_charge().is_charging
+    }
+
+    /// Ends the move over the ground.
+    pub fn let_go(&mut self) {
+        self.motor.stop_channel(motor::MoveChannel::Travel);
+    }
+
+    /// How far the character is from where the measuring began.
+    pub fn distance(&self) -> f32 {
+        (self.body.position() - self.start).truncate().length()
     }
 
     /// Measures from where the body stands now.
@@ -308,8 +325,14 @@ impl BodyClient {
         self.wall_ms += (f64::from(seconds) * 1000.0).round() as i64;
         self.step(seconds);
         self.held += f64::from(seconds);
-        let due = ((self.held / TICK_SECONDS) as u32).min(MOST_TICKS);
-        self.held -= f64::from(due) * TICK_SECONDS;
+        let whole = (self.held / TICK_SECONDS) as u32;
+        let due = whole.min(MOST_TICKS);
+        // The client drops what a long pass owes beyond the most.
+        self.held = if whole > MOST_TICKS {
+            0.0
+        } else {
+            self.held - f64::from(due) * TICK_SECONDS
+        };
         for _ in 0..due {
             tick(self, TICK_SECONDS);
         }

@@ -11,7 +11,7 @@
 use mosstank_automation::heading::{normalize_heading, signed_heading_delta};
 use mosstank_automation::locks::ActionLockKind;
 use mosstank_formats::route::RouteJumpDirection;
-use mosstank_nav::standing_jump;
+use mosstank_nav::standing_jump::{self, JumpWatch, Outcome};
 use openac_plugin_compat::number;
 
 use super::call::UbCall;
@@ -107,9 +107,8 @@ pub struct CommandJump {
     released: bool,
     charging: bool,
     face_only: bool,
-    saw_airborne: bool,
     attempt: i32,
-    sequence: i64,
+    watch: JumpWatch,
     elapsed: f64,
     turn_elapsed: f64,
     charge_seconds: f64,
@@ -124,6 +123,8 @@ pub struct CommandJump {
     /// The keys went down before the charge: they move the character until
     /// the jump leaves.
     keys_walk: bool,
+    /// The keys have been let go of already.
+    keys_stopped: bool,
 }
 
 /// `{heading:0.#}`.
@@ -207,9 +208,7 @@ impl CommandJump {
         self.released = false;
         self.charging = false;
         self.face_only = request.face_only;
-        self.saw_airborne = false;
         self.attempt = 0;
-        self.sequence = 0;
         self.turn = request.turn;
         self.turning = request.turn == JumpTurn::Client;
         // The first look comes on the very next tick.
@@ -383,9 +382,11 @@ impl CommandJump {
                 }
             }
 
-            // The client counts the jumps it has begun; this charge has to
-            // move that count on.
-            self.sequence = call.host.move_report().jump_sequence;
+            self.watch = JumpWatch::new(
+                snapshot.position.clone(),
+                &call.host.move_report(),
+                call.services.now_utc_ms(),
+            );
             self.charging = if self.exact {
                 self.begin_exact(call)
             } else {
@@ -398,7 +399,6 @@ impl CommandJump {
             }
             self.elapsed = 0.0;
             self.released = false;
-            self.saw_airborne = false;
             self.attempt += 1;
             if self.turn == JumpTurn::HeldKeys {
                 let heading = heading_text(self.heading);
@@ -436,15 +436,26 @@ impl CommandJump {
                 });
             }
         }
-        self.saw_airborne |= self.released && snapshot.is_airborne;
+        self.watch.look(
+            &snapshot,
+            &call.host.move_report(),
+            call.services.now_utc_ms(),
+            self.released,
+        );
+        // Let go of and on the ground, down again or never up: the keys
+        // would only walk the character on.
+        if self.moving && self.watch.was_let_go() && !snapshot.is_airborne {
+            self.stop_keys(call);
+        }
         if self.elapsed < self.charge_seconds + SETTLE_SECONDS {
             return true;
         }
 
         // The jump came off when the character left the ground. One too weak
         // to lift it is over once the client has let it go.
-        let let_go = standing_jump::was_let_go(&call.host.move_report(), self.sequence);
-        if self.saw_airborne || (let_go && self.exact && !standing_jump::lifts(self.power)) {
+        let outcome = self.watch.outcome(&snapshot.position);
+        let tapped = self.exact && !standing_jump::lifts(self.power);
+        if outcome == Outcome::Jumped || (tapped && outcome != Outcome::Charging) {
             self.release_keys(call);
             self.active = false;
             self.charging = false;
@@ -454,19 +465,22 @@ impl CommandJump {
             }
             return false;
         }
-        // Let go of with the character still on the ground, the attempt is
-        // over at once: its keys would only walk the character off. While
-        // the client still charges, keys that move it are let go of.
-        if !let_go && self.elapsed < self.charge_seconds + GRACE_SECONDS {
-            if std::mem::take(&mut self.keys_walk) {
+        // Let go of with nothing come of it, the attempt is over at once.
+        // While the client still charges, keys that move the character are
+        // let go of.
+        if outcome == Outcome::Charging && self.elapsed < self.charge_seconds + GRACE_SECONDS {
+            if self.keys_walk {
                 self.stop_keys(call);
             }
             return true;
         }
 
         // No jump came of it: charge again from the alignment, up to the
-        // attempt ceiling, and then let the character go.
-        if self.attempt >= call.services.jump_attempts().max(1) {
+        // attempt ceiling, and then let the character go. One that has left
+        // the spot is let go at once: its jump would come down elsewhere.
+        if self.attempt >= call.services.jump_attempts().max(1)
+            || !self.watch.is_on_the_spot(&snapshot.position)
+        {
             self.release_keys(call);
             self.charging = false;
             // The reference's commands give up in the reference's words.
@@ -507,6 +521,7 @@ impl CommandJump {
             || call.host.navigation().is_moving
             || !standing_jump::can_charge_first(self.power);
         self.keys_wait_since = None;
+        self.keys_stopped = false;
         if self.keys_walk && !self.press_keys(call) {
             return false;
         }
@@ -556,8 +571,11 @@ impl CommandJump {
         self.stop_keys(call);
     }
 
-    /// Ends the moves an exact jump's keys are.
+    /// Ends the moves an exact jump's keys are, once.
     fn stop_keys(&mut self, call: &mut UbCall<'_>) {
+        if std::mem::replace(&mut self.keys_stopped, true) {
+            return;
+        }
         if self.intent.forward || self.intent.backward {
             call.host.stop_moving_channel(MoveChannel::Travel);
         }

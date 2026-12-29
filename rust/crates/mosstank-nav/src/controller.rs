@@ -37,7 +37,7 @@ use openac_plugin_compat::number::{format_f32, format_f64};
 
 use crate::client::{self, NavigationAutomation, UbLine, UbLineState};
 use crate::jump_power;
-use crate::standing_jump;
+use crate::standing_jump::{self, JumpWatch, Outcome};
 
 const CHAT_INITIAL_DELAY_SECONDS: f64 = 0.2;
 
@@ -76,6 +76,10 @@ const PORTAL_TRANSITION_KIND_PORTAL: u8 = 2;
 const RECALL_UNANSWERED_TIMEOUT_SECONDS: f64 = 5.0 + RECALL_RESULT_TIMEOUT_SECONDS;
 const JUMP_LAUNCH_GRACE_SECONDS: f64 = 0.25;
 const JUMP_COMPLETION_TIMEOUT_SECONDS: f64 = 3.0;
+/// How long a jump point at most waits for the character to stand still
+/// first: it bounces and slides on after the landing of the jump before, and
+/// a charge begun in the air does not hold it on its spot.
+const JUMP_SETTLE_LIMIT_SECONDS: f64 = 1.0;
 const JUMP_CHARGE_CEILING_MILLISECONDS: i32 = 2000;
 
 /// A jump is aimed near-exactly, not to the walking band: the alignment
@@ -307,13 +311,11 @@ pub struct NavigationController {
     saw_portal_space: bool,
     jump_released: bool,
     jump_aligned: bool,
-    jump_saw_airborne: bool,
+    jump_watch: JumpWatch,
     jump_charge_elapsed: f64,
     jump_release_elapsed: f64,
     /// Whether the client has been asked for this waypoint's jump.
     jump_asked: bool,
-    /// How many jumps the client had begun when it was asked.
-    jump_sequence: i64,
     /// The route jump's direction key while it waits for the charge to
     /// begin: the client's pass the jump was asked for in, and the key.
     jump_key_wait: Option<(i64, MoveDirection, MovePace)>,
@@ -358,6 +360,9 @@ pub struct NavigationController {
     /// A leg of the route is being walked by the client's own pathing.
     client_walking: bool,
     client_walk_sequence: i64,
+    /// The client's pass its walk was stopped in: the walk's move goes on
+    /// until the pass is over.
+    client_walk_stopped: Option<i64>,
     leg_walks: LegWalks,
     client_stall_posted: bool,
     client_leg_paused: bool,
@@ -535,11 +540,10 @@ impl NavigationController {
             saw_portal_space: false,
             jump_released: false,
             jump_aligned: false,
-            jump_saw_airborne: false,
+            jump_watch: JumpWatch::default(),
             jump_charge_elapsed: 0.0,
             jump_release_elapsed: 0.0,
             jump_asked: false,
-            jump_sequence: 0,
             jump_key_wait: None,
             jump_attempt: 0,
             jump_move_channel: None,
@@ -564,6 +568,7 @@ impl NavigationController {
             mover: NavigationMover::new(),
             client_walking: false,
             client_walk_sequence: 0,
+            client_walk_stopped: None,
             leg_walks: LegWalks::default(),
             client_stall_posted: false,
             client_leg_paused: false,
@@ -1024,6 +1029,14 @@ impl NavigationController {
                 self.stop_for_lost_turn(turn);
             }
             return;
+        }
+        // A jump's charge and flight can be shorter than the mover's own
+        // interval, so its key and its look at the air are the frame's.
+        if self.jump_asked && turn.settings.enabled {
+            let snapshot = turn.automation.navigation_snapshot();
+            if snapshot.is_available && !snapshot.is_portal_space {
+                self.follow_jump(turn.automation, &snapshot);
+            }
         }
         if let Some(due) = self.mover.try_take_mover_frame(elapsed_seconds) {
             let _ = self.tick(turn, due, true);
@@ -2173,6 +2186,7 @@ impl NavigationController {
             )
         {
             let _ = automation.stop_go_to();
+            self.client_walk_stopped = Some(automation.pass_unix_ms());
         }
     }
 
@@ -2908,7 +2922,7 @@ impl NavigationController {
         elapsed_seconds: f64,
         snapshot: &NavigationSnapshot,
     ) -> bool {
-        self.press_waiting_jump_key(automation);
+        self.follow_jump(automation, snapshot);
         let power = jump_power::from_milliseconds(
             settings.waypoints[index]
                 .jump_charge_milliseconds
@@ -2948,9 +2962,19 @@ impl NavigationController {
             // The client charges and lets go by itself, at exactly the power
             // the charge time comes to.
             if !self.jump_asked {
+                // The route's own walk, stopped in this pass, still moves the
+                // character: it is not a run for the jump to take along.
+                let walk_goes_on = self.client_walk_stopped == Some(automation.pass_unix_ms());
+                let settles = (snapshot.is_airborne || snapshot.is_moving)
+                    && self.action_elapsed < JUMP_SETTLE_LIMIT_SECONDS
+                    && !standing_jump::is_under_way(&automation.move_report());
+                if walk_goes_on || settles {
+                    "Standing still for the jump.".clone_into(&mut self.voice.status);
+                    return true;
+                }
                 let direction = waypoint.jump_direction;
                 let hold_shift = waypoint.jump_hold_shift;
-                self.begin_route_jump(automation, direction, hold_shift, power);
+                self.begin_route_jump(automation, snapshot, direction, hold_shift, power);
             }
             self.jump_charge_elapsed += elapsed_seconds;
             if self.jump_charge_elapsed < jump_power::charge_seconds(effective_charge_milliseconds)
@@ -2964,22 +2988,21 @@ impl NavigationController {
             return true;
         }
         self.jump_release_elapsed += elapsed_seconds;
-        self.jump_saw_airborne |= snapshot.is_airborne;
-        // Let go of by the client with the character still on the ground:
-        // no jump comes of it, and its key would only walk the character.
-        let came_to_nothing = !self.jump_saw_airborne
-            && self.jump_release_elapsed >= JUMP_LAUNCH_GRACE_SECONDS
-            && standing_jump::was_let_go(&automation.move_report(), self.jump_sequence);
-        if snapshot.is_airborne
-            || (!self.jump_saw_airborne
-                && !came_to_nothing
-                && self.jump_release_elapsed < JUMP_COMPLETION_TIMEOUT_SECONDS)
-            || (self.jump_saw_airborne && self.jump_release_elapsed < JUMP_LAUNCH_GRACE_SECONDS)
-        {
+        let outcome = self.jump_watch.outcome(&snapshot.position);
+        let wait = if outcome == Outcome::Charging {
+            JUMP_COMPLETION_TIMEOUT_SECONDS
+        } else {
+            JUMP_LAUNCH_GRACE_SECONDS
+        };
+        if snapshot.is_airborne || self.jump_release_elapsed < wait {
             return true;
         }
-        if !self.jump_saw_airborne && standing_jump::lifts(power) {
-            if self.jump_attempt < settings.jump_attempts.max(1) {
+        if outcome != Outcome::Jumped && standing_jump::lifts(power) {
+            // Only from its own spot: anywhere else the same jump comes down
+            // somewhere else.
+            if self.jump_attempt < settings.jump_attempts.max(1)
+                && self.jump_watch.is_on_the_spot(&snapshot.position)
+            {
                 self.reset_jump(automation);
                 self.voice.status = format!(
                     "Jump did not leave the ground, trying again ({} of {}).",
@@ -2999,6 +3022,30 @@ impl NavigationController {
         }
         self.complete_action(automation, settings);
         true
+    }
+
+    /// One frame of a jump that has been asked for: its key is pressed once
+    /// the body charges, the air is looked for, and the key is let go of as
+    /// soon as the client has let go of the jump with the character on the
+    /// ground, where it would only walk it on.
+    fn follow_jump(
+        &mut self,
+        automation: &mut dyn NavigationAutomation,
+        snapshot: &NavigationSnapshot,
+    ) {
+        if !self.jump_asked {
+            return;
+        }
+        self.press_waiting_jump_key(automation);
+        self.jump_watch.look(
+            snapshot,
+            &automation.move_report(),
+            automation.pass_unix_ms(),
+            self.jump_released,
+        );
+        if self.jump_watch.was_let_go() && !snapshot.is_airborne {
+            self.stop_route_jump_move(automation);
+        }
     }
 
     /// Presses a route jump's direction key once the body has begun to
@@ -3027,12 +3074,15 @@ impl NavigationController {
     /// Asks the client for a route jump: the walk's held keys are let go,
     /// the jump charges to `power` and leaves, and the waypoint's direction
     /// is pressed once the charge has begun, so the character stands on its
-    /// spot until it leaves ([`standing_jump`]). The key stays held until
-    /// the route lets go of the jump. A jump the client refuses presses
-    /// nothing.
+    /// spot until it leaves ([`standing_jump`]). The route has let go of its
+    /// own walk before, so its jump is a standing one; a character something
+    /// else still moves takes that along, its key pressed first. The key
+    /// stays held until the character is down again or the route lets go of
+    /// the jump. A standing jump the client refuses presses nothing.
     fn begin_route_jump(
         &mut self,
         automation: &mut dyn NavigationAutomation,
+        snapshot: &NavigationSnapshot,
         direction: RouteJumpDirection,
         hold_shift: bool,
         power: f32,
@@ -3052,13 +3102,18 @@ impl NavigationController {
         } else {
             MovePace::Run
         };
-        self.jump_sequence = automation.move_report().jump_sequence;
-        let charge_first = standing_jump::can_charge_first(power);
+        let report = automation.move_report();
+        let pass = automation.pass_unix_ms();
+        self.jump_watch = JumpWatch::new(snapshot.position.clone(), &report, pass);
+        // The snapshot's own word of moving is not asked: with the route's
+        // keys let go of it only tells of the slide after a landing.
+        let charge_first =
+            standing_jump::can_charge_first(power) && !standing_jump::is_under_way(&report);
         if !charge_first {
             self.press_jump_key(automation, direction, pace);
         }
         if automation.jump(power) == NavigationStatus::Accepted && charge_first {
-            self.jump_key_wait = Some((automation.pass_unix_ms(), direction, pace));
+            self.jump_key_wait = Some((pass, direction, pace));
         }
     }
 
@@ -3077,7 +3132,6 @@ impl NavigationController {
         self.jump_asked = false;
         self.jump_released = false;
         self.jump_aligned = false;
-        self.jump_saw_airborne = false;
         self.jump_charge_elapsed = 0.0;
         self.jump_release_elapsed = 0.0;
         self.jump_face_heading_stamp = NO_FACE_HEADING_STAMP;

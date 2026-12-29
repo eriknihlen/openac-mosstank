@@ -12,7 +12,8 @@
 //! body has moved since the jump was asked for.
 
 use ac_plugin_abi::TICK_SECONDS;
-use ac_plugin_abi::navigation::{MoveReport, MoveState};
+use ac_plugin_abi::navigation::{MoveReport, MoveState, NavigationSnapshot};
+use ac_plugin_abi::world::Position;
 
 /// The least power that lifts the character off the ground; the client
 /// gives a weaker jump no speed upward at all.
@@ -45,10 +46,107 @@ pub fn is_under_way(report: &MoveReport) -> bool {
     report.travel.state == MoveState::Moving || report.strafe.state == MoveState::Moving
 }
 
-/// Whether the client has let go of the jump asked for when `before` jumps
-/// had been begun. It counts a jump when it is asked for, so the count alone
-/// says nothing of the ground being left.
-#[must_use]
-pub fn was_let_go(report: &MoveReport, before: i64) -> bool {
-    report.jump_sequence != before && !report.jump_charging
+/// How far from where it was asked for a jump may end and still count as on
+/// the spot, metres: a jump of the shortest standing charge goes further in
+/// every direction.
+const SPOT_METERS: f64 = 0.5;
+/// A stretch without a look this long may hide a whole jump, milliseconds:
+/// the lowest one the client makes stays up for longer.
+const UNSEEN_JUMP_MS: i64 = 300;
+
+/// What became of a jump.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The client still charges it, or has not begun to.
+    Charging,
+    /// The character has been in the air, or came down somewhere else while
+    /// nobody looked.
+    Jumped,
+    /// Nothing came of it and the character is where it was: it can be asked
+    /// for again.
+    OnTheSpot,
+    /// Nothing came of it and the character has walked off: a jump from here
+    /// would come down somewhere else.
+    WalkedOff,
+}
+
+/// Watches one jump from the moment it is asked for.
+///
+/// The client counts a jump when it is asked for, so its count alone says
+/// nothing of the ground being left. The air is looked for instead; but the
+/// looks can have a gap that a whole jump fits in (one long pass of the
+/// client, or a route that lost its turn), and a jump missed so must not be
+/// made again from where it came down.
+#[derive(Debug, Clone, Default)]
+pub struct JumpWatch {
+    asked_at: Position,
+    sequence: i64,
+    looked_ms: i64,
+    let_go: bool,
+    airborne: bool,
+    gap: bool,
+}
+
+impl JumpWatch {
+    /// A jump about to be asked for from `asked_at` in the pass `pass_ms`.
+    #[must_use]
+    pub fn new(asked_at: Position, report: &MoveReport, pass_ms: i64) -> Self {
+        Self {
+            asked_at,
+            sequence: report.jump_sequence,
+            looked_ms: pass_ms,
+            ..Self::default()
+        }
+    }
+
+    /// One look. `released` is whether the charge is over by the plugin's
+    /// own count; before it, only the client's word makes the air the
+    /// jump's.
+    pub fn look(
+        &mut self,
+        snapshot: &NavigationSnapshot,
+        report: &MoveReport,
+        pass_ms: i64,
+        released: bool,
+    ) {
+        self.let_go = report.jump_sequence != self.sequence && !report.jump_charging;
+        self.airborne |= snapshot.is_airborne && (released || self.let_go);
+        self.gap |= self.let_go && pass_ms - self.looked_ms >= UNSEEN_JUMP_MS;
+        self.looked_ms = pass_ms;
+    }
+
+    /// The character has been seen in the air.
+    #[must_use]
+    pub fn was_airborne(&self) -> bool {
+        self.airborne
+    }
+
+    /// The client has let go of the jump.
+    #[must_use]
+    pub fn was_let_go(&self) -> bool {
+        self.let_go
+    }
+
+    /// What became of the jump, by the looks so far, with the character
+    /// standing at `now`.
+    #[must_use]
+    pub fn outcome(&self, now: &Position) -> Outcome {
+        if self.airborne {
+            Outcome::Jumped
+        } else if !self.let_go {
+            Outcome::Charging
+        } else if self.is_on_the_spot(now) {
+            Outcome::OnTheSpot
+        } else if self.gap {
+            Outcome::Jumped
+        } else {
+            Outcome::WalkedOff
+        }
+    }
+
+    /// Whether the character is still where the jump was asked for.
+    #[must_use]
+    pub fn is_on_the_spot(&self, now: &Position) -> bool {
+        now.horizontal_distance_metres(&self.asked_at) <= SPOT_METERS
+    }
 }
