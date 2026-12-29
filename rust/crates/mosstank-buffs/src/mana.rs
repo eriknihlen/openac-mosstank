@@ -220,6 +220,25 @@ struct UsedChargeSnapshot {
     ask_at: f64,
 }
 
+impl UsedChargeSnapshot {
+    /// Whether a charge that shows as charged has proved it holds one since
+    /// it was spent, by a new appraisal: one that follows the charge being
+    /// seen empty, or one asked for after the use whose mana moved (any
+    /// mana, when the use was not confirmed).
+    fn is_settled(&self, automation: &mut dyn Automation, object_id: u32) -> bool {
+        let version = mosstank_automation::surface::assessment_version(automation, object_id);
+        if version == 0 || version == self.assessment_version {
+            return false;
+        }
+        try_capture_properties(automation, object_id)
+            .and_then(|properties| int_property(&properties, ITEM_CURRENT_MANA))
+            .is_some_and(|current_mana| {
+                self.observed_empty
+                    || self.asked_since && (self.unconfirmed || current_mana != self.current_mana)
+            })
+    }
+}
+
 /// What one call works with: the client and the live settings.
 #[allow(missing_debug_implementations)]
 pub struct ManaTurn<'a> {
@@ -247,6 +266,8 @@ pub struct ItemManaRechargeController {
     /// The questions about spent charges; none goes out while one about
     /// worn gear is out, nor the other way round.
     charge_appraisals: AppraisalRequests,
+    /// Whether the last question the client took was about a spent charge.
+    charge_asked_last: bool,
     worn_appraisal_spread: DotNetRandom,
     posted_warnings: HashSet<String>,
     reported_low_items: HashMap<u32, String>,
@@ -280,6 +301,7 @@ impl ItemManaRechargeController {
             wield_order: Vec::new(),
             used_charges: HashMap::new(),
             charge_appraisals: AppraisalRequests::new(),
+            charge_asked_last: false,
             worn_appraisal_spread: DotNetRandom::new(seed),
             posted_warnings: HashSet::new(),
             reported_low_items: HashMap::new(),
@@ -406,7 +428,7 @@ impl ItemManaRechargeController {
         let (planned, source_missing) = {
             let mut hooks = Hooks {
                 automation: turn.automation,
-                used_charges: &mut self.used_charges,
+                used_charges: &self.used_charges,
                 worn_appraised_until: &self.worn_appraised_until,
                 reported_low_items: &mut self.reported_low_items,
             };
@@ -422,8 +444,9 @@ impl ItemManaRechargeController {
             // Only now, with nothing to spend this pass: the client answers
             // one description at a time.
             // Gear that wants mana waits on a spent charge's answer, so
-            // that is asked for first; otherwise the gear is.
-            if source_missing {
+            // that is asked for first, in turn with the gear (charges that
+            // never answer do not keep it waiting); otherwise the gear is.
+            if source_missing && !self.charge_asked_last {
                 self.request_used_charge_appraisal(turn.automation, &owned);
             }
             self.request_worn_appraisals(turn.automation, &owned);
@@ -445,6 +468,22 @@ impl ItemManaRechargeController {
             status.clone_into(&mut self.status);
             return false;
         };
+        // A refilled stone goes before a one-use charge: one question's
+        // time is given to finding out whether it can be spent.
+        let one_use = turn
+            .profiles
+            .consumable_categories
+            .get(next.charge_name.as_str())
+            == Some(&ConsumableCategory::ManaSource);
+        if one_use {
+            if !self.charge_asked_last {
+                self.request_used_charge_appraisal(turn.automation, &owned);
+            }
+            if self.charge_appraisals.is_waiting() {
+                "Waiting for item assessment".clone_into(&mut self.status);
+                return false;
+            }
+        }
         let recipient = turn.automation.character().id;
         if recipient == 0 {
             "Waiting for player identity".clone_into(&mut self.status);
@@ -617,14 +656,22 @@ impl ItemManaRechargeController {
         self.worn_appraisal_asked
             .push((next, version, self.worn_clock));
         self.last_worn_appraisal_asked = next;
+        self.charge_asked_last = false;
     }
 
     /// Takes in the answer about a spent charge, and forgets the charges
-    /// that are gone (used up, or destroyed by the use).
+    /// that are gone (used up, or destroyed by the use) and those whose
+    /// answer shows they hold a charge: they are ready again, and there is
+    /// nothing left to ask about them.
     fn observe_used_charges(&mut self, automation: &mut dyn Automation, owned: &[InventoryItem]) {
         self.charge_appraisals.observe(automation, self.worn_clock);
-        self.used_charges.retain(|&used, _| {
-            owned.iter().any(|item| item.object_id == used) || automation.object(used).is_some()
+        self.used_charges.retain(|&id, used| {
+            match owned.iter().find(|item| item.object_id == id) {
+                Some(item) => {
+                    item.effects & CHARGED_MANA_EFFECT == 0 || !used.is_settled(automation, id)
+                }
+                None => automation.object(id).is_some(),
+            }
         });
     }
 
@@ -667,12 +714,13 @@ impl ItemManaRechargeController {
         let result = self
             .charge_appraisals
             .request(automation, object_id, self.worn_clock)?;
-        if result.accepted()
-            && let Some(used) = self.used_charges.get_mut(&object_id)
-        {
-            used.assessment_version = version;
-            used.asked_since = true;
-            used.ask_at = self.worn_clock + USED_CHARGE_ASK_SECONDS;
+        if result.accepted() {
+            self.charge_asked_last = true;
+            if let Some(used) = self.used_charges.get_mut(&object_id) {
+                used.assessment_version = version;
+                used.asked_since = true;
+                used.ask_at = self.worn_clock + USED_CHARGE_ASK_SECONDS;
+            }
         }
         Some(result.status)
     }
@@ -704,6 +752,7 @@ impl ItemManaRechargeController {
         self.wield_order.clear();
         self.used_charges.clear();
         self.charge_appraisals.reset();
+        self.charge_asked_last = false;
         self.worn_appraised_until.clear();
         self.worn_appraisal_asked.clear();
         self.worn_appraisal_overtaken.clear();
@@ -809,35 +858,16 @@ fn int_property(properties: &ac_plugin_abi::world::ItemProperties, key: u32) -> 
 /// The controller's answers to the planner.
 struct Hooks<'a> {
     automation: &'a mut dyn Automation,
-    used_charges: &'a mut HashMap<u32, UsedChargeSnapshot>,
+    used_charges: &'a HashMap<u32, UsedChargeSnapshot>,
     worn_appraised_until: &'a HashMap<u32, f64>,
     reported_low_items: &'a mut HashMap<u32, String>,
 }
 
 impl ManaPlanHooks for Hooks<'_> {
-    /// A charge this owner never spent is ready as it stands; one it just
-    /// spent has to prove it holds a charge, by a new appraisal: one that
-    /// follows the charge being seen empty, or one asked for after the use
-    /// whose mana moved (any mana, when the use was not confirmed).
+    /// A charge this owner never spent is ready as it stands; one it spent
+    /// is on its list until an appraisal settles it.
     fn is_charge_ready(&mut self, object_id: u32) -> bool {
-        let Some(&used) = self.used_charges.get(&object_id) else {
-            return true;
-        };
-        let Some(current_mana) = try_capture_properties(self.automation, object_id)
-            .and_then(|properties| int_property(&properties, ITEM_CURRENT_MANA))
-        else {
-            return false;
-        };
-        let version = mosstank_automation::surface::assessment_version(self.automation, object_id);
-        if version == 0
-            || version == used.assessment_version
-            || !(used.observed_empty
-                || used.asked_since && (used.unconfirmed || current_mana != used.current_mana))
-        {
-            return false;
-        }
-        self.used_charges.remove(&object_id);
-        true
+        !self.used_charges.contains_key(&object_id)
     }
 
     /// Only an appraisal this owner asked for and saw answered dates the
