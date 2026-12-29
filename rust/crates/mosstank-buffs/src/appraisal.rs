@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 
+use ac_plugin_abi::items::ItemResult;
 use mosstank_automation::Automation;
 
 /// How long an appraisal request is waited for before it is let go,
@@ -93,14 +94,26 @@ impl AppraisalRequests {
     /// Asks the client to appraise `object_id` when [`Self::can_ask`];
     /// whether the request was sent.
     pub fn ask(&mut self, automation: &mut dyn Automation, object_id: u32, now: f64) -> bool {
+        self.request(automation, object_id, now)
+            .is_some_and(|result| result.accepted())
+    }
+
+    /// [`Self::ask`], with what the client said; none when it was not asked.
+    pub fn request(
+        &mut self,
+        automation: &mut dyn Automation,
+        object_id: u32,
+        now: f64,
+    ) -> Option<ItemResult> {
         if object_id == 0 || !self.can_ask(object_id, now) {
-            return false;
+            return None;
         }
         let version = mosstank_automation::surface::assessment_version(automation, object_id);
-        if !automation.identify(object_id).accepted() {
+        let result = automation.identify(object_id);
+        if !result.accepted() {
             self.held_until
                 .insert(object_id, now + NOT_TAKEN_HOLD_SECONDS);
-            return false;
+            return Some(result);
         }
         self.held_until.remove(&object_id);
         self.asked = Some(Asked {
@@ -108,7 +121,7 @@ impl AppraisalRequests {
             version,
             at: now,
         });
-        true
+        Some(result)
     }
 
     /// Forgets everything.

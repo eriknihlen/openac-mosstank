@@ -27,6 +27,9 @@ struct Surface {
     last_item_completion: ItemUseCompletion,
     apply_calls: Vec<(u32, u32)>,
     identify_requests: Vec<u32>,
+    /// What the client answers a request for an item's appraisal, when it
+    /// does not take it.
+    identify_refusals: HashMap<u32, ItemStatus>,
     property_captures: Vec<u32>,
     spells: StaticSpellCatalog,
     infos: Vec<String>,
@@ -163,7 +166,11 @@ impl Automation for Surface {
     fn identify(&mut self, object_id: u32) -> ItemResult {
         self.identify_requests.push(object_id);
         ItemResult {
-            status: ItemStatus::Started,
+            status: self
+                .identify_refusals
+                .get(&object_id)
+                .copied()
+                .unwrap_or(ItemStatus::Started),
             notice: None,
         }
     }
@@ -260,6 +267,10 @@ struct Rig {
     settings: InventorySettings,
     profiles: CombatSettings,
     controller: ItemManaRechargeController,
+    /// Questions [`Rig::run`] saw go out while another was unanswered.
+    overlapping_questions: usize,
+    /// The question [`Rig::run`] has not answered yet, and its age.
+    question_out: Option<(u32, f64)>,
 }
 
 impl Rig {
@@ -269,6 +280,8 @@ impl Rig {
             settings,
             profiles,
             controller: ItemManaRechargeController::new(0),
+            overlapping_questions: 0,
+            question_out: None,
         }
     }
 
@@ -863,4 +876,416 @@ fn an_unanswered_refill_stops_claiming_the_pass_when_its_window_runs_out() {
     assert!(!locks.borrow_mut().is_locked(ActionLockKind::ItemUse));
     assert!(!rig.tick(1.0));
     assert_eq!(rig.surface.apply_calls, [(10, 1)]);
+}
+
+/// A charged stone (12) and one low worn wand (20), both appraised, and the
+/// stone just applied to the character: the use is still unanswered.
+fn a_stone_in_use() -> Rig {
+    let stone = InventoryItem {
+        item_current_mana: 1000,
+        ..charged_stone()
+    };
+    let wand = worn(20, "Low Wand", 0x0000_0002, 10, 100);
+    let mut surface = Surface::of(vec![stone.clone(), wand.clone()]);
+    surface.assess(&stone, 100, &[(107, 1000)]);
+    surface.assess(&wand, 100, &[(107, 10), (108, 100)]);
+    let mut rig = Rig::new(
+        surface,
+        refill_settings(33),
+        profiled(&STONE_AND_CHARGE, false),
+    );
+    assert!(!rig.tick(0.0));
+    rig.surface.replace_assessment_version(20, 101);
+    assert!(rig.tick(0.0));
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+    rig.surface.identify_requests.clear();
+    rig
+}
+
+impl Rig {
+    /// The server's word on whether the stone holds a charge.
+    fn show_stone_charged(&mut self, charged: bool) {
+        self.surface.inventory[0].effects = u32::from(charged);
+    }
+
+    /// Runs passes of a third of a second, the server answering each
+    /// appraisal the client took one pass later (but for `silent` items).
+    fn run(&mut self, seconds: f64, silent: &[u32]) {
+        let mut waited = 0.0;
+        while waited < seconds {
+            if let Some((asked, age)) = self.question_out {
+                self.question_out = Some((asked, age + 0.3)).filter(|_| age + 0.3 < 10.0);
+                if !silent.contains(&asked) && self.surface.objects.contains_key(&asked) {
+                    let version = self.surface.objects[&asked].last_id_time;
+                    self.surface.replace_assessment_version(asked, version + 1);
+                    self.question_out = None;
+                }
+            }
+            let seen = self.surface.identify_requests.len();
+            self.tick(0.3);
+            waited += 0.3;
+            for index in seen..self.surface.identify_requests.len() {
+                let asked = self.surface.identify_requests[index];
+                self.overlapping_questions += usize::from(self.question_out.is_some());
+                if !self.surface.identify_refusals.contains_key(&asked) {
+                    self.question_out = Some((asked, 0.0));
+                }
+            }
+        }
+    }
+
+    fn stone_questions(&self) -> usize {
+        self.surface
+            .identify_requests
+            .iter()
+            .filter(|&&id| id == 12)
+            .count()
+    }
+}
+
+/// The stone spent, emptied and filled again to the very same mana, the
+/// client giving `refusal` (or taking the question) after the use.
+fn a_stone_filled_again_after(refusal: Option<ItemStatus>) -> Rig {
+    let mut rig = a_stone_in_use();
+    if let Some(status) = refusal {
+        rig.surface.identify_refusals.insert(12, status);
+    }
+    rig.surface.last_item_completion = receipt(1, 12, 1, 0);
+    rig.run(0.3, &[]);
+    rig.show_stone_charged(false);
+    rig.run(30.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1)], "an empty stone");
+    rig.surface.identify_refusals.clear();
+    rig.show_stone_charged(true);
+    rig
+}
+
+#[test]
+fn a_stone_filled_again_is_used_again_when_the_client_was_busy_after_its_use() {
+    let mut rig = a_stone_filled_again_after(Some(ItemStatus::Busy));
+    rig.run(30.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+#[test]
+fn a_stone_filled_again_is_used_again_when_the_client_did_not_know_it_after_its_use() {
+    let mut rig = a_stone_filled_again_after(Some(ItemStatus::InvalidItem));
+    rig.run(30.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+#[test]
+fn a_stone_filled_again_is_used_again_when_its_appraisal_was_answered_while_empty() {
+    let mut rig = a_stone_filled_again_after(None);
+    rig.run(30.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+#[test]
+fn a_question_about_a_spent_stone_never_overlaps_one_about_worn_gear() {
+    let mut rig = a_stone_filled_again_after(None);
+    rig.run(60.0, &[]);
+    assert_eq!(rig.overlapping_questions, 0);
+
+    // Nor when nobody answers for the stone, or for the gear.
+    for silent in [12, 20] {
+        let mut rig = a_stone_in_use();
+        rig.surface.last_item_completion = receipt(1, 12, 1, 0);
+        rig.run(0.3, &[silent]);
+        rig.show_stone_charged(false);
+        rig.run(5.0, &[silent]);
+        rig.show_stone_charged(true);
+        rig.run(200.0, &[silent]);
+        assert_eq!(rig.overlapping_questions, 0, "silent {silent}");
+    }
+}
+
+#[test]
+fn a_spent_stone_is_asked_about_until_the_client_takes_the_question() {
+    let mut rig = a_stone_filled_again_after(None);
+    rig.surface.identify_refusals.insert(12, ItemStatus::Busy);
+    rig.surface.identify_requests.clear();
+    rig.run(30.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+    // Again and again, but not on every pass.
+    let asked = rig.stone_questions();
+    assert!((3..=7).contains(&asked), "asked {asked} times");
+
+    rig.surface.identify_refusals.clear();
+    rig.run(10.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+#[test]
+fn a_spent_stone_that_still_looks_charged_is_not_spent_twice() {
+    // The use worked, but neither the effect nor the mana ever changes.
+    let mut rig = a_stone_in_use();
+    rig.surface.last_item_completion = receipt(1, 12, 1, 0);
+    rig.run(600.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+    // Asked about now and then, not on every pass.
+    let asked = rig.stone_questions();
+    assert!((2..=11).contains(&asked), "asked {asked} times");
+}
+
+#[test]
+fn an_answer_to_a_question_from_before_the_use_does_not_free_the_stone() {
+    let mut rig = a_stone_in_use();
+    rig.surface.identify_refusals.insert(12, ItemStatus::Busy);
+    rig.surface.last_item_completion = receipt(1, 12, 1, 0);
+    rig.run(0.3, &[]);
+    // Another rule's question, asked before the use: other mana than was
+    // known when the stone was spent, while the stone still looks charged.
+    rig.surface.replace_assessment_version(12, 150);
+    rig.surface.properties.insert(
+        12,
+        ItemProperties {
+            ints: vec![(107, 900)],
+            ..ItemProperties::default()
+        },
+    );
+    rig.run(30.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+}
+
+#[test]
+fn a_stone_whose_use_failed_is_tried_again_after_a_new_appraisal() {
+    let mut rig = a_stone_in_use();
+    rig.surface.last_item_completion = receipt(1, 12, 1, 0x1D);
+    // Not at once: a use that keeps failing is not repeated every pass.
+    rig.run(50.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+    rig.run(20.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+#[test]
+fn a_stone_whose_use_was_never_answered_is_tried_again_after_a_new_appraisal() {
+    let mut rig = a_stone_in_use();
+    rig.run(60.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+    rig.run(25.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+#[test]
+fn a_stone_whose_unconfirmed_use_did_empty_it_is_not_tried_again() {
+    let mut rig = a_stone_in_use();
+    rig.surface.last_item_completion = receipt(1, 12, 1, 0x1D);
+    rig.run(1.0, &[]);
+    rig.show_stone_charged(false);
+    rig.run(200.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+}
+
+#[test]
+fn a_stone_the_use_destroyed_is_forgotten() {
+    let mut rig = a_stone_in_use();
+    let stone = rig.surface.inventory.remove(0);
+    rig.surface.objects.remove(&12);
+    rig.surface
+        .identify_refusals
+        .insert(12, ItemStatus::InvalidItem);
+    rig.surface.last_item_completion = receipt(1, 12, 1, 0);
+    rig.run(120.0, &[]);
+    assert!(
+        rig.stone_questions() <= 1,
+        "asked about a stone that is gone"
+    );
+
+    // The server gives the id to another charged stone, never spent.
+    rig.surface.inventory.insert(0, stone.clone());
+    rig.surface.assess(&stone, 100, &[(107, 1000)]);
+    rig.run(3.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+impl Rig {
+    fn item_mut(&mut self, object_id: u32) -> &mut InventoryItem {
+        self.surface
+            .inventory
+            .iter_mut()
+            .find(|item| item.object_id == object_id)
+            .expect("an owned item")
+    }
+
+    /// What the wand (20) holds now, of 100.
+    fn set_wand_mana(&mut self, mana: i32) {
+        self.item_mut(20).item_current_mana = mana;
+    }
+
+    fn questions_about(&self, object_id: u32) -> usize {
+        let asked = &self.surface.identify_requests;
+        asked.iter().filter(|&&id| id == object_id).count()
+    }
+
+    /// The server confirms the use of `stone`, which is then empty.
+    fn confirm_use(&mut self, revision: i64, stone: u32) {
+        self.surface.last_item_completion = receipt(revision, stone, 1, 0);
+        self.run(0.3, &[]);
+        self.item_mut(stone).effects = 0;
+    }
+}
+
+/// `count` stones (30 and up), each spent on the wand (20) in turn, which
+/// is low all the same; the stones are empty and nothing is asked.
+fn spent_stones(count: u32) -> Rig {
+    let wand = worn(20, "Low Wand", 0x0000_0002, 10, 100);
+    let mut surface = Surface::of(vec![wand.clone()]);
+    surface.assess(&wand, 100, &[(107, 10), (108, 100)]);
+    for index in 0..count {
+        let stone = InventoryItem {
+            object_id: 30 + index,
+            item_current_mana: 1000,
+            ..charged_stone()
+        };
+        surface.assess(&stone, 100, &[(107, 1000)]);
+        surface.inventory.push(stone);
+    }
+    let mut rig = Rig::new(
+        surface,
+        refill_settings(33),
+        profiled(&STONE_AND_CHARGE, false),
+    );
+    for index in 0..count {
+        rig.run(5.0, &[]);
+        let spent = rig.surface.apply_calls.last().copied();
+        assert_eq!(spent, Some((30 + index, 1)));
+        rig.confirm_use(i64::from(index) + 1, 30 + index);
+    }
+    rig.run(5.0, &[]);
+    assert_eq!(rig.surface.apply_calls.len(), count as usize);
+    assert!(rig.question_out.is_none());
+    rig.surface.identify_requests.clear();
+    rig.surface.apply_calls.clear();
+    rig
+}
+
+/// Full gear, the stone filled again and its appraisal answered.
+fn a_ready_stone_and_full_gear() -> Rig {
+    let mut rig = a_stone_filled_again_after(None);
+    rig.set_wand_mana(90);
+    rig.surface.identify_requests.clear();
+    rig.run(30.0, &[]);
+    assert_eq!(rig.questions_about(12), 1);
+    rig
+}
+
+#[test]
+fn a_stone_known_to_be_ready_is_not_asked_about_again() {
+    let mut rig = a_ready_stone_and_full_gear();
+    rig.run(600.0, &[]);
+    assert_eq!(rig.questions_about(12), 1);
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+
+    rig.set_wand_mana(10);
+    rig.run(0.3, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+#[test]
+fn a_ready_stone_is_used_at_once_when_the_server_has_gone_quiet_about_it() {
+    let mut rig = a_ready_stone_and_full_gear();
+    // Nobody answers for the stone from here on.
+    rig.run(65.0, &[12]);
+    rig.set_wand_mana(10);
+    rig.run(0.3, &[12]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+}
+
+#[test]
+fn several_stones_filled_again_are_each_asked_about_once_and_all_used() {
+    let mut rig = spent_stones(3);
+    rig.set_wand_mana(90);
+    for stone in 30..33 {
+        rig.item_mut(stone).effects = 1;
+    }
+    rig.run(300.0, &[]);
+    for stone in 30..33 {
+        assert_eq!(rig.questions_about(stone), 1, "stone {stone}");
+    }
+    assert!(rig.surface.apply_calls.is_empty());
+
+    rig.set_wand_mana(10);
+    for (revision, stone) in (10..).zip(30..33) {
+        rig.run(5.0, &[]);
+        assert_eq!(rig.surface.apply_calls.last(), Some(&(stone, 1)));
+        rig.confirm_use(revision, stone);
+    }
+    // Each once, and never again while empty.
+    rig.run(30.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(30, 1), (31, 1), (32, 1)]);
+    assert_eq!(rig.overlapping_questions, 0);
+}
+
+/// Puts on a helm (21) the client was never asked about.
+fn put_on_a_helm(rig: &mut Rig) {
+    let helm = worn(21, "Helm", 0x0000_0004, 90, 100);
+    rig.surface.assess(&helm, 100, &[(107, 90), (108, 100)]);
+    rig.surface.inventory.insert(0, helm);
+}
+
+#[test]
+fn a_refilled_stone_is_asked_about_before_the_gear_while_gear_is_low() {
+    let mut rig = spent_stones(1);
+    put_on_a_helm(&mut rig);
+    rig.item_mut(30).effects = 1;
+    rig.run(0.3, &[]);
+    assert_eq!(rig.surface.identify_requests, [30]);
+    rig.run(0.6, &[]);
+    assert_eq!(rig.surface.apply_calls, [(30, 1)]);
+}
+
+#[test]
+fn stones_that_never_answer_do_not_keep_the_gear_from_being_appraised() {
+    let mut rig = spent_stones(7);
+    put_on_a_helm(&mut rig);
+    let stones: Vec<u32> = (30..37).collect();
+    for &stone in &stones {
+        rig.item_mut(stone).effects = 1;
+    }
+    rig.run(300.0, &stones);
+    assert!(
+        rig.questions_about(21) >= 1,
+        "the helm was never asked about"
+    );
+    for &stone in &stones {
+        assert!(rig.questions_about(stone) >= 1, "stone {stone}");
+    }
+    assert_eq!(rig.overlapping_questions, 0);
+}
+
+/// The stone (12) filled again before the wand's next reading is in, with
+/// a one-use charge (11) in the pack as well.
+fn a_refilled_stone_and_a_one_use_charge() -> Rig {
+    let mut rig = a_stone_in_use();
+    rig.surface.inventory.push(gem_charge());
+    rig.confirm_use(1, 12);
+    rig.run(0.3, &[]);
+    rig.item_mut(12).effects = 1;
+    assert_eq!(rig.surface.apply_calls, [(12, 1)]);
+    rig
+}
+
+#[test]
+fn a_refilled_stone_is_asked_about_before_a_one_use_charge_is_spent() {
+    let mut rig = a_refilled_stone_and_a_one_use_charge();
+    rig.run(3.0, &[]);
+    assert_eq!(rig.surface.apply_calls, [(12, 1), (12, 1)]);
+    assert_eq!(rig.overlapping_questions, 0);
+}
+
+#[test]
+fn a_one_use_charge_waits_for_no_more_than_one_unanswered_stone() {
+    let mut rig = spent_stones(3);
+    rig.surface.inventory.push(gem_charge());
+    rig.set_wand_mana(10);
+    let stones = [30, 31, 32];
+    for stone in stones {
+        rig.item_mut(stone).effects = 1;
+    }
+    // One question's wait is about ten seconds; a second stone's would make
+    // it twenty.
+    rig.run(15.0, &stones);
+    assert_eq!(rig.surface.apply_calls, [(11, 1)]);
 }
