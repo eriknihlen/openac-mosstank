@@ -22,5 +22,11 @@ mosstank-stores.workspace = true
 mosstank-vendor.workspace = true
 openac-plugin-compat.workspace = true
 
+[dev-dependencies]
+ac-motion.workspace = true
+ac-nav.workspace = true
+ac-physics.workspace = true
+glam.workspace = true
+
 [lints]
 workspace = true

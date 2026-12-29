@@ -19,8 +19,8 @@ use ac_plugin_abi::combat::{CombatMode, CombatResult, CombatStatus};
 use ac_plugin_abi::items::{InventoryItem, ItemResult, ItemStatus, ItemUseCompletion};
 use ac_plugin_abi::magic::{CastCompletion, CastGate, CastResult, SpellInfo};
 use ac_plugin_abi::navigation::{
-    GoToReport, GoToState, MoveChannel, MoveDirection, MovePace, MoveUnit, MovementIntent,
-    NavigationObject, NavigationSnapshot, NavigationStatus,
+    GoToReport, GoToState, MoveChannel, MoveDirection, MovePace, MoveReport, MoveUnit,
+    MovementIntent, NavigationObject, NavigationSnapshot, NavigationStatus,
 };
 use ac_plugin_abi::types::ChatLine;
 use ac_plugin_abi::world::{ItemProperties, Position};
@@ -178,6 +178,13 @@ struct GoldenMagic {
 #[derive(Debug, Default)]
 struct GoldenAutomation {
     transcript: Vec<String>,
+    /// The client's passes so far; each time it is asked is one.
+    passes: i64,
+    /// The jumps asked for, and whether the last still charges.
+    jumps: MoveReport,
+    /// How long the client may still charge it, seconds: longer than the
+    /// charge, so that a scenario's own frames put the character in the air.
+    charge_left: f64,
     world_appraisal_available: bool,
     magic: Option<GoldenMagic>,
     chat_input_active: bool,
@@ -389,7 +396,21 @@ impl NavigationAutomation for GoldenAutomation {
     fn jump(&mut self, power: f32) -> NavigationStatus {
         self.transcript
             .push(format!("jump {}", to_string_f32(power)));
+        self.jumps.jump_sequence += 1;
+        self.jumps.jump_charging = true;
+        self.charge_left = f64::from(power) + 1.0;
         NavigationStatus::Accepted
+    }
+
+    /// The client lets go of a jump into the air, or with nothing come of it.
+    fn move_report(&mut self) -> MoveReport {
+        self.jumps.jump_charging &= !self.snapshot.is_airborne && self.charge_left > 0.0;
+        self.jumps.clone()
+    }
+
+    fn pass_unix_ms(&mut self) -> i64 {
+        self.passes += 1;
+        self.passes
     }
 
     fn go_to_place(&mut self, position: Position, arrival_meters: f32) -> NavigationStatus {
@@ -447,6 +468,8 @@ impl Scenario {
             automation: GoldenAutomation::default(),
             settings: NavigationSettings {
                 enabled: true,
+                // The C# controller asks for a route's jump once.
+                jump_attempts: 1,
                 ..NavigationSettings::default()
             },
             controller: NavigationController::new(),
@@ -627,6 +650,7 @@ impl Scenario {
             }
             "frame" => {
                 let seconds = number(&words[1]);
+                self.automation.charge_left -= seconds;
                 let (controller, mut turn) = self.turn();
                 controller.advance_clock(seconds);
                 result = b(controller.tick(&mut turn, seconds, true)).to_owned();

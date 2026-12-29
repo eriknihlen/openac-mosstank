@@ -228,9 +228,14 @@ fn ub_jump_with_a_heading_turns_through_the_client_before_charging() {
     rig.tick(0.02);
     assert!(rig.host.jumps.is_empty());
 
+    // Within a degree and still turning: one more look lets the turn land.
     rig.host.meta.navigation = navigation_at(8.5);
     rig.tick(0.1);
+    assert!(rig.host.jumps.is_empty());
+    rig.tick(0.1);
     assert_eq!(vec![0.1f32], rig.host.jumps);
+    assert!(rig.host.moves.is_empty());
+    rig.tick(0.01);
     assert_eq!(
         vec![held_key(MoveDirection::Forward, MovePace::Run)],
         rig.host.moves
@@ -291,6 +296,9 @@ fn a_walking_forward_jump_leaves_with_exactly_the_power_asked() {
     rig.tick(0.02);
 
     assert_eq!(vec![0.3f32], rig.host.jumps);
+    assert!(rig.host.moves.is_empty());
+    // The keys follow in the client's next pass, once the charge has begun.
+    rig.tick(0.02);
     assert_eq!(
         vec![held_key(MoveDirection::Forward, MovePace::Walk)],
         rig.host.moves
@@ -303,6 +311,7 @@ fn a_walking_forward_jump_leaves_with_exactly_the_power_asked() {
 fn a_diagonal_jump_holds_forward_and_strafe_left_through_the_charge() {
     let mut rig = Rig::new().at_heading(0.0);
     rig.ub("jumpwz 100");
+    rig.tick(0.02);
     rig.tick(0.02);
 
     assert_eq!(vec![0.1f32], rig.host.jumps);
@@ -336,6 +345,7 @@ fn a_jump_lets_go_of_its_keys_once_it_is_over() {
 
     rig.host.move_report.jump_sequence = 1;
     rig.tick(0.1);
+    rig.host.meta.navigation.is_airborne = true;
     rig.tick(0.25);
 
     assert_eq!(
@@ -374,6 +384,7 @@ fn a_shift_forward_jump_walks_forward() {
     let mut rig = Rig::new().at_heading(180.0);
     rig.ub("jumpsw 180 500");
     rig.tick(0.1);
+    rig.tick(0.01);
 
     assert_eq!(
         vec![held_key(MoveDirection::Forward, MovePace::Walk)],
@@ -388,6 +399,7 @@ fn a_backward_jump_presses_backward_and_not_forward() {
     let mut rig = Rig::new().at_heading(0.0);
     rig.ub("jumpsx 300");
     rig.tick(0.1);
+    rig.tick(0.01);
     assert_eq!(
         vec![held_key(MoveDirection::Backward, MovePace::Walk)],
         rig.host.moves
@@ -400,9 +412,11 @@ fn the_strafe_flags_press_their_own_keys() {
     let mut left = Rig::new().at_heading(0.0);
     left.ub("jumpz 100");
     left.tick(0.1);
+    left.tick(0.01);
     let mut right = Rig::new().at_heading(0.0);
     right.ub("jumpc 100");
     right.tick(0.1);
+    right.tick(0.01);
 
     assert_eq!(
         vec![held_key(MoveDirection::StrafeLeft, MovePace::Run)],
@@ -424,6 +438,7 @@ fn two_direction_letters_hold_two_keys() {
     ] {
         let mut rig = Rig::new().at_heading(0.0);
         rig.ub(&format!("{verb} 100"));
+        rig.tick(0.01);
         rig.tick(0.01);
 
         assert_eq!(vec![0.1f32], rig.host.jumps, "{verb}");

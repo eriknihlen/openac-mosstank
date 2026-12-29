@@ -3,6 +3,66 @@
 version = 4
 
 [[package]]
+name = "ac-bits"
+version = "0.2.30"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
+dependencies = [
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ac-core"
+version = "0.2.30"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
+dependencies = [
+ "ac-bits",
+ "glam",
+ "openac-plugin-compat",
+]
+
+[[package]]
+name = "ac-dat"
+version = "0.2.30"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
+dependencies = [
+ "ac-bits",
+ "memmap2",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "ac-motion"
+version = "0.2.30"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
+dependencies = [
+ "ac-dat",
+ "glam",
+]
+
+[[package]]
+name = "ac-nav"
+version = "0.2.30"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
+dependencies = [
+ "ac-core",
+ "ac-dat",
+ "ac-physics",
+ "glam",
+]
+
+[[package]]
+name = "ac-physics"
+version = "0.2.30"
+source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
+dependencies = [
+ "ac-core",
+ "ac-dat",
+ "ac-motion",
+ "glam",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ac-plugin-abi"
 version = "0.2.30"
 source = "git+https://github.com/eriknihlen/OpenAC?rev=959b69778760ca629acf1c6e222fd08035b8765a#959b69778760ca629acf1c6e222fd08035b8765a"
@@ -1587,6 +1647,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b93da4f759d49f7398a60c73c09a2a417115ca8056950037a3a7a8fa236ae73c"
+
+[[package]]
 name = "glifo"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2240,7 +2306,11 @@ dependencies = [
 name = "mosstank-nav"
 version = "0.8.19"
 dependencies = [
+ "ac-motion",
+ "ac-nav",
+ "ac-physics",
  "ac-plugin-abi",
+ "glam",
  "mosstank-automation",
  "mosstank-combat",
  "mosstank-dotnet",
@@ -2291,7 +2361,11 @@ dependencies = [
 name = "mosstank-ub"
 version = "0.8.19"
 dependencies = [
+ "ac-motion",
+ "ac-nav",
+ "ac-physics",
  "ac-plugin-abi",
+ "glam",
  "mosstank-automation",
  "mosstank-data",
  "mosstank-dotnet",

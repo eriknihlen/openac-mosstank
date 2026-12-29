@@ -1,7 +1,9 @@
 //! The command jump and turn (`StartCommandJump`, `TickCommandJump`): turn
 //! to a heading, then ask the client for a jump of exactly the power the
-//! charge time comes to, a full charge per second, while it holds whichever
-//! movement keys the jump leans on. `/ub jump`, `/ub simplejump` and
+//! charge time comes to, a full charge per second, and holds whichever
+//! movement keys the jump leans on. A standing character charges first and
+//! gets its keys once the charge has begun, so it stands until it leaves
+//! ([`mosstank_nav::standing_jump`]). `/ub jump`, `/ub simplejump` and
 //! `/ub face` use it with the client's own turn; the macro's `/vt jump`
 //! with held turn keys ([`JumpTurn::HeldKeys`]), whose lines are the
 //! macro's own.
@@ -9,12 +11,13 @@
 use mosstank_automation::heading::{normalize_heading, signed_heading_delta};
 use mosstank_automation::locks::ActionLockKind;
 use mosstank_formats::route::RouteJumpDirection;
+use mosstank_nav::standing_jump::{self, JumpWait, JumpWatch, Outcome, Ready};
 use openac_plugin_compat::number;
 
 use super::call::UbCall;
 use crate::chat::{self, tools};
 use crate::host::{MoveChannel, MoveDirection, MovePace, MoveUnit, NavigationStatus};
-use ac_plugin_abi::navigation::MovementIntent;
+use ac_plugin_abi::navigation::{MovementIntent, NavigationSnapshot};
 
 /// How long after the charge is let go the character is given to settle
 /// before the client is asked whether a jump happened at all.
@@ -33,6 +36,10 @@ pub const CLIENT_TURN_CHECK_SECONDS: f64 = 0.1;
 pub const CLIENT_TURN_TOLERANCE_DEGREES: f32 = 1.0;
 /// How long a client turn is given before it counts as failed.
 pub const CLIENT_TURN_GIVE_UP_SECONDS: f64 = 5.0;
+
+/// How close a client turn is to its heading once it has landed on it,
+/// degrees. One still under way keeps a jump from charging on the spot.
+const CLIENT_TURN_LANDED_DEGREES: f32 = 0.05;
 
 /// How a command jump or turn gets the character pointing the right way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -94,13 +101,14 @@ pub struct CommandJump {
     turn: JumpTurn,
     turning: bool,
     turn_since_check: f64,
+    /// The last look found the turn close to its heading, still turning.
+    turn_landing: bool,
     held_navigation: bool,
     released: bool,
     charging: bool,
     face_only: bool,
-    saw_airborne: bool,
     attempt: i32,
-    sequence: i64,
+    watch: JumpWatch,
     elapsed: f64,
     turn_elapsed: f64,
     charge_seconds: f64,
@@ -109,6 +117,18 @@ pub struct CommandJump {
     exact: bool,
     power: f32,
     moving: bool,
+    /// The client's pass an exact jump was asked for in, while its movement
+    /// keys wait for the charge to begin.
+    keys_wait_since: Option<i64>,
+    /// The character runs on movement keys the plugin held.
+    on_held_keys: bool,
+    /// The wait before the jump is asked for.
+    wait: JumpWait,
+    /// The keys went down before the charge: they move the character until
+    /// the jump leaves.
+    keys_walk: bool,
+    /// The keys have been let go of already.
+    keys_stopped: bool,
 }
 
 /// `{heading:0.#}`.
@@ -147,6 +167,10 @@ impl CommandJump {
             }
             return;
         }
+        // A jump or turn still under way is put aside, its keys with it.
+        if self.active {
+            self.release_keys(call);
+        }
         let resolved = request.direction.unwrap_or(RouteJumpDirection::Forward);
         self.heading = normalize_heading(request.heading);
         // A caller that names its keys outright holds exactly those;
@@ -179,6 +203,11 @@ impl CommandJump {
         self.exact = !travel_pair && !strafe_pair;
         self.power = mosstank_nav::jump_power::from_milliseconds(request.milliseconds);
         self.moving = false;
+        self.keys_wait_since = None;
+        self.keys_walk = false;
+        self.on_held_keys = false;
+        self.wait = JumpWait::default();
+        self.turn_landing = false;
         self.charge_seconds = if self.exact {
             mosstank_nav::jump_power::charge_seconds(request.milliseconds)
         } else {
@@ -189,9 +218,7 @@ impl CommandJump {
         self.released = false;
         self.charging = false;
         self.face_only = request.face_only;
-        self.saw_airborne = false;
         self.attempt = 0;
-        self.sequence = 0;
         self.turn = request.turn;
         self.turning = request.turn == JumpTurn::Client;
         // The first look comes on the very next tick.
@@ -223,7 +250,8 @@ impl CommandJump {
 
     /// One tick of a client turn: every tenth of a second it looks at the
     /// heading; within a degree ends the turn, anything else asks the client
-    /// to turn again. Five seconds without getting there fails the command.
+    /// to turn again. A jump gives a turn that is not quite there one more
+    /// look to land. Five seconds without getting there fails the command.
     fn tick_client_turn(&mut self, call: &mut UbCall<'_>, heading: f32, elapsed_seconds: f64) {
         let elapsed = elapsed_seconds.max(0.0);
         self.turn_elapsed += elapsed;
@@ -232,7 +260,10 @@ impl CommandJump {
             self.turn_since_check = 0.0;
             let delta = signed_heading_delta(heading, self.heading);
             if delta.abs() < CLIENT_TURN_TOLERANCE_DEGREES {
-                self.turning = false;
+                self.turning = !self.face_only
+                    && !self.turn_landing
+                    && delta.abs() > CLIENT_TURN_LANDED_DEGREES;
+                self.turn_landing = self.turning;
             } else {
                 call.host.face_heading(self.heading);
             }
@@ -361,9 +392,27 @@ impl CommandJump {
                 }
             }
 
-            // The client counts the jumps it has begun; this charge has to
-            // move that count on.
-            self.sequence = call.host.move_report().jump_sequence;
+            match self.ready(call, &snapshot, elapsed_seconds) {
+                Ready::Ask => {}
+                Ready::Wait => {
+                    // Its own turn is over; the turn key would go on.
+                    if self.turn == JumpTurn::HeldKeys {
+                        call.host.clear_movement_intent();
+                    }
+                    return true;
+                }
+                Ready::Never => {
+                    self.release_keys(call);
+                    self.fail(call, "Jump command was refused by the host.");
+                    return false;
+                }
+            }
+            let (asked_at, pass) = (snapshot.position.clone(), call.services.now_utc_ms());
+            self.watch = if self.exact {
+                JumpWatch::new(asked_at, &call.host.move_report(), pass, !self.leans())
+            } else {
+                JumpWatch::on_held_key(asked_at, pass)
+            };
             self.charging = if self.exact {
                 self.begin_exact(call)
             } else {
@@ -374,9 +423,9 @@ impl CommandJump {
                 self.fail(call, "Jump command was refused by the host.");
                 return false;
             }
+            self.wait = JumpWait::default();
             self.elapsed = 0.0;
             self.released = false;
-            self.saw_airborne = false;
             self.attempt += 1;
             if self.turn == JumpTurn::HeldKeys {
                 let heading = heading_text(self.heading);
@@ -391,6 +440,18 @@ impl CommandJump {
             }
         }
 
+        if let Some(asked) = self.keys_wait_since
+            && call.services.now_utc_ms() != asked
+        {
+            self.keys_wait_since = None;
+            if !self.press_keys(call) {
+                self.release_keys(call);
+                self.charging = false;
+                self.fail(call, "Jump command was refused by the host.");
+                return false;
+            }
+        }
+
         self.elapsed += elapsed_seconds.max(0.0);
         if !self.released && self.elapsed >= self.charge_seconds {
             self.released = true;
@@ -402,14 +463,26 @@ impl CommandJump {
                 });
             }
         }
+        self.watch.look(
+            &snapshot,
+            &call.host.move_report(),
+            call.services.now_utc_ms(),
+            self.released,
+        );
+        // Let go of and on the ground, down again or never up: the keys
+        // would only walk the character on.
+        if self.moving && self.watch.was_let_go() && !snapshot.is_airborne {
+            self.stop_keys(call);
+        }
         if self.elapsed < self.charge_seconds + SETTLE_SECONDS {
             return true;
         }
 
-        // Either the character left the ground or the count of jumps begun
-        // moved on: the attempt is over.
-        self.saw_airborne |= snapshot.is_airborne;
-        if self.saw_airborne || call.host.move_report().jump_sequence != self.sequence {
+        // The jump came off when the character left the ground. One too weak
+        // to lift it is over once the client has let it go.
+        let outcome = self.watch.outcome(&snapshot.position);
+        let tapped = self.exact && !standing_jump::lifts(self.power);
+        if outcome == Outcome::Jumped || (tapped && outcome != Outcome::Charging) {
             self.release_keys(call);
             self.active = false;
             self.charging = false;
@@ -419,13 +492,22 @@ impl CommandJump {
             }
             return false;
         }
-        if self.elapsed < self.charge_seconds + GRACE_SECONDS {
+        // Let go of with nothing come of it, the attempt is over at once.
+        // While the client still charges, keys that move the character are
+        // let go of.
+        if outcome == Outcome::Charging && self.elapsed < self.charge_seconds + GRACE_SECONDS {
+            if self.keys_walk {
+                self.stop_keys(call);
+            }
             return true;
         }
 
-        // No jump reported: charge again from the alignment, up to the
-        // attempt ceiling, and then let the character go.
-        if self.attempt >= call.services.jump_attempts().max(1) {
+        // No jump came of it: charge again from the alignment, up to the
+        // attempt ceiling, and then let the character go. One that has left
+        // the spot is let go at once: its jump would come down elsewhere.
+        if self.attempt >= call.services.jump_attempts().max(1)
+            || !self.watch.is_on_the_spot(&snapshot.position)
+        {
             self.release_keys(call);
             self.charging = false;
             // The reference's commands give up in the reference's words.
@@ -452,19 +534,82 @@ impl CommandJump {
         true
     }
 
-    /// Asks the client for the jump at its exact power, holding the jump's
-    /// movement keys as client-driven moves at the jump's pace for the
-    /// charge. False when the client refuses any part of it.
+    /// Whether a movement key goes with the jump.
+    fn leans(&self) -> bool {
+        self.intent.forward
+            || self.intent.backward
+            || self.intent.strafe_left
+            || self.intent.strafe_right
+    }
+
+    /// Whether the jump can be asked for now: no other jump is charging or in
+    /// the air, and a character that is to stand has stopped sliding after a
+    /// landing. One on keys the plugin held does not stand, and its keys are
+    /// let go of for the jump's own.
+    fn ready(
+        &mut self,
+        call: &mut UbCall<'_>,
+        snapshot: &NavigationSnapshot,
+        elapsed: f64,
+    ) -> Ready {
+        let report = call.host.move_report();
+        self.on_held_keys = false;
+        let mut slides = false;
+        if snapshot.is_moving
+            && !snapshot.is_airborne
+            && !report.jump_charging
+            && self.exact
+            && self.leans()
+            && standing_jump::can_charge_first(self.power)
+            && !standing_jump::is_under_way(&report)
+        {
+            // The client says moving for held keys and for a body with a
+            // speed of its own: without the keys only the slide is left.
+            call.host.clear_movement_intent();
+            slides = call.host.navigation().is_moving;
+            self.on_held_keys = !slides && self.turn != JumpTurn::HeldKeys;
+        }
+        self.wait
+            .look(&report, snapshot.is_airborne, slides, elapsed)
+    }
+
+    /// Asks the client for the jump at its exact power. A standing
+    /// character's movement keys wait until the charge has begun; one the
+    /// client carries out a move for, one on keys the plugin held, or a jump
+    /// too short to wait in, has them pressed first. A character on autorun
+    /// counts as standing: nothing the client tells a plugin sets it apart
+    /// from one still coming to a stop. False when the client refuses any
+    /// part of it.
     fn begin_exact(&mut self, call: &mut UbCall<'_>) -> bool {
         if self.turn == JumpTurn::HeldKeys {
             call.host.clear_movement_intent();
         }
+        self.moving = true;
+        self.keys_walk = standing_jump::is_under_way(&call.host.move_report())
+            || self.on_held_keys
+            || !standing_jump::can_charge_first(self.power);
+        self.keys_wait_since = None;
+        self.keys_stopped = false;
+        if self.keys_walk && !self.press_keys(call) {
+            return false;
+        }
+        if call.host.jump(self.power) != NavigationStatus::Accepted {
+            return false;
+        }
+        if !self.keys_walk {
+            self.keys_wait_since = Some(call.services.now_utc_ms());
+        }
+        true
+    }
+
+    /// Holds the jump's movement keys as client-driven moves at its pace.
+    /// False when the client refuses one.
+    fn press_keys(&mut self, call: &mut UbCall<'_>) -> bool {
         let pace = if self.intent.run {
             MovePace::Run
         } else {
             MovePace::Walk
         };
-        self.moving = true;
         let mut accepted = true;
         for (held, direction) in [
             (self.intent.forward, MoveDirection::Forward),
@@ -479,7 +624,7 @@ impl CommandJump {
                     == NavigationStatus::Accepted;
             }
         }
-        accepted && call.host.jump(self.power) == NavigationStatus::Accepted
+        accepted
     }
 
     /// Lets go of the keys a jump holds: the channels an exact jump's moves
@@ -490,6 +635,15 @@ impl CommandJump {
             return;
         }
         self.moving = false;
+        self.keys_wait_since = None;
+        self.stop_keys(call);
+    }
+
+    /// Ends the moves an exact jump's keys are, once.
+    fn stop_keys(&mut self, call: &mut UbCall<'_>) {
+        if std::mem::replace(&mut self.keys_stopped, true) {
+            return;
+        }
         if self.intent.forward || self.intent.backward {
             call.host.stop_moving_channel(MoveChannel::Travel);
         }

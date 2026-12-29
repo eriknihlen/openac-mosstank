@@ -457,6 +457,8 @@ fn a_route_jumps_shift_flag_walks_and_its_absence_runs() {
         rig.settings.waypoints[0].jump_hold_shift = hold_shift;
 
         assert!(rig.tick(0.05, true));
+        assert!(rig.automation.moves.is_empty());
+        assert!(rig.tick(0.05, true));
 
         assert_eq!(
             rig.automation.moves,
@@ -472,6 +474,7 @@ fn jump_charges_backward_when_the_waypoint_asks_for_it() {
     rig.settings.waypoints[0].jump_direction = RouteJumpDirection::Backward;
 
     assert!(rig.tick(0.05, true));
+    assert!(rig.tick(0.01, true));
 
     assert_eq!(rig.automation.jumps, [0.1]);
     assert_eq!(
@@ -491,6 +494,7 @@ fn a_route_jump_leaves_with_exactly_the_power_its_charge_time_asks() {
     let mut rig = jump_route(90.0, 90.0, 450);
     rig.settings.waypoints[0].jump_hold_shift = true;
 
+    assert!(rig.tick(0.05, true));
     assert!(rig.tick(0.05, true));
     assert_eq!(rig.automation.jumps, [0.45]);
     assert_eq!(

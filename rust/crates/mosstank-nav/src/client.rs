@@ -8,7 +8,8 @@
 
 use ac_plugin_abi::magic::{SpellInfo, SpellList};
 use ac_plugin_abi::navigation::{
-    GoToReport, MoveChannel, MoveDirection, MovePace, MoveUnit, NavigationObject, NavigationStatus,
+    GoToReport, MoveChannel, MoveDirection, MovePace, MoveReport, MoveUnit, NavigationObject,
+    NavigationStatus,
 };
 use ac_plugin_abi::world::Position;
 use mosstank_automation::Automation;
@@ -85,6 +86,17 @@ pub trait NavigationAutomation: Automation {
     fn jump(&mut self, power: f32) -> NavigationStatus {
         let _ = power;
         NavigationStatus::Unavailable
+    }
+
+    /// The latest move on each channel and the count of jumps begun.
+    fn move_report(&mut self) -> MoveReport {
+        MoveReport::default()
+    }
+
+    /// The wall time of the client's pass, UTC milliseconds: every call in
+    /// one pass answers the same.
+    fn pass_unix_ms(&mut self) -> i64 {
+        0
     }
 
     /// Walks to a place along a route the client plans

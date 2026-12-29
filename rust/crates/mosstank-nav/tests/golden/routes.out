@@ -432,34 +432,35 @@
   = 1 | Aligning jump: 90.0d. | door: no door in reach | idx 0
 > frame 0.05
   clear
-  move Forward Walk 0 MetersOrDegrees
   jump 0.45
   = 1 | Charging jump: 450ms. | door: no door in reach | idx 0
 > query
   = detail=[targ range 0, targ loc 0, 0, 0 ] holds=0 normal=0 nothing=0 block=OnceRoute rev=0 walking=0 action=1 consumed0=0 | Charging jump: 450ms. | door: no door in reach | idx 0
 > frame 0.45
+  move Forward Walk 0 MetersOrDegrees
   = 1 | Jump released. | door: no door in reach | idx 0
 > frame 0.05
   = 1 | Jump released. | door: no door in reach | idx 0
 > frame 0.1
+  stopmove Travel
   = 1 | Jump released. | door: no door in reach | idx 0
 > frame 0.2
-  stopmove Travel
   = 1 | Jump released. | door: no door in reach | idx 1
 > frame 0.9
   clear
-  move StrafeLeft Run 0 MetersOrDegrees
   jump 1
   = 1 | Charging jump: 2000ms. | door: no door in reach | idx 1
 > frame 0.2
+  move StrafeLeft Run 0 MetersOrDegrees
   = 1 | Jump released. | door: no door in reach | idx 1
 > frame 3.1
   stopmove Strafe
+  post [MossTank] The route's jump did not leave the ground after 1 attempt(s); going on.
   = 1 | Jump released. | door: no door in reach | idx 2
 > frame 0.05
   clear
-  move Backward Run 0 MetersOrDegrees
   jump 1E-45
+  move Backward Run 0 MetersOrDegrees
   = 1 | Jump released. | door: no door in reach | idx 2
 > frame 0.05
   = 1 | Jump released. | door: no door in reach | idx 2
@@ -473,12 +474,12 @@
 ##### jump-held-by-the-armed-mover-and-lost
 > claim
   clear
-  move Forward Run 0 MetersOrDegrees
   jump 0.1
   = 1 | Charging jump: 100ms. | door: no door in reach | idx 0
 > query
   = detail=[targ range 0, targ loc 0, 0, 0 ] holds=1 normal=0 nothing=0 block=OnceRoute rev=0 walking=0 action=1 consumed0=0 | Charging jump: 100ms. | door: no door in reach | idx 0
 > step 0.05
+  move Forward Run 0 MetersOrDegrees
   = - | Charging jump: 100ms. | door: no door in reach | idx 0
 > step 0.1
   = - | Jump released. | door: no door in reach | idx 0
@@ -488,13 +489,13 @@
 > query
   = detail=[targ range 0, targ loc 0, 0, 0 ] holds=0 normal=0 nothing=0 block=OnceRoute rev=0 walking=0 action=1 consumed0=0 | Jump released. | door: no door in reach | idx 0
 > claim
-  = 1 | Jump released. | door: no door in reach | idx 0
+  = 1 | Waiting for an earlier jump. | door: no door in reach | idx 0
 > step 0.05
-  = - | Jump released. | door: no door in reach | idx 0
+  = - | Waiting for an earlier jump. | door: no door in reach | idx 0
 > lostturn
-  = - | Jump released. | door: no door in reach | idx 0
+  = - | Waiting for an earlier jump. | door: no door in reach | idx 0
 > query
-  = detail=[targ range 0, targ loc 0, 0, 0 ] holds=0 normal=0 nothing=0 block=OnceRoute rev=0 walking=0 action=1 consumed0=0 | Jump released. | door: no door in reach | idx 0
+  = detail=[targ range 0, targ loc 0, 0, 0 ] holds=0 normal=0 nothing=0 block=OnceRoute rev=0 walking=0 action=1 consumed0=0 | Waiting for an earlier jump. | door: no door in reach | idx 0
 ##### mover-paces-and-blocked-slots
 > step 0.1
   = - | Navigation disabled. | door: no door in reach | idx 0
