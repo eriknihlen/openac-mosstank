@@ -17,6 +17,9 @@ pub struct MonsterHealthTracker {
     target_object_id: u32,
     target_name: String,
     stalled_attack_seconds: f64,
+    /// When it was picked or its last health report came (the fight's
+    /// clock): no attack time from before counts.
+    counted_from: f64,
     last_damage: i32,
 }
 
@@ -28,6 +31,7 @@ impl Default for MonsterHealthTracker {
             target_object_id: 0,
             target_name: String::new(),
             stalled_attack_seconds: 0.0,
+            counted_from: 0.0,
             last_damage: 0,
         }
     }
@@ -87,7 +91,7 @@ impl MonsterHealthTracker {
     }
 
     /// Points the tracker at a monster; the one it holds changes nothing.
-    pub fn set_target(&mut self, object_id: u32, name: &str) {
+    pub fn set_target(&mut self, object_id: u32, name: &str, now: f64) {
         if object_id == self.target_object_id {
             return;
         }
@@ -97,23 +101,24 @@ impl MonsterHealthTracker {
         self.observed_revision = 0;
         self.last_damage = 0;
         self.stalled_attack_seconds = 0.0;
+        self.counted_from = now;
     }
 
     /// A fresh health report; only one about a monster with a ceiling
-    /// counts.
+    /// counts. Whether this one did.
     #[allow(clippy::cast_possible_truncation)]
-    pub fn observe(&mut self, target: &CombatTarget, facts: &MonsterFactTable) {
+    pub fn observe(&mut self, target: &CombatTarget, now: f64, facts: &MonsterFactTable) -> bool {
         if self.target_object_id == 0
             || target.object_id != self.target_object_id
             || !target.is_health_known
             || target.health_revision == 0
             || target.health_revision == self.observed_revision
         {
-            return;
+            return false;
         }
         self.observed_revision = target.health_revision;
         if !facts.is_listed(&self.target_name) {
-            return;
+            return false;
         }
         let ceiling = facts.maximum_health(&self.target_name);
         self.estimate = if ceiling < 0 {
@@ -122,6 +127,18 @@ impl MonsterHealthTracker {
             f64::from(target.health_fraction * ceiling as f32).round_ties_even() as i32
         };
         self.stalled_attack_seconds = 0.0;
+        self.counted_from = now;
+        true
+    }
+
+    /// An attack at a monster that began at `started_at` (never: minus
+    /// infinity) is over. What of it came after the last health report
+    /// counts, `at_most` seconds.
+    pub fn record_attack_since(&mut self, object_id: u32, started_at: f64, now: f64, at_most: f64) {
+        if started_at.is_finite() {
+            let seconds = (now - started_at.max(self.counted_from)).min(at_most);
+            self.record_attack_time(object_id, seconds);
+        }
     }
 
     /// An attack at a monster was under way this long.
@@ -148,7 +165,7 @@ impl MonsterHealthTracker {
 
     /// No monster.
     pub fn clear(&mut self) {
-        self.set_target(0, "");
+        self.set_target(0, "", 0.0);
     }
 
     /// Forgets everything.

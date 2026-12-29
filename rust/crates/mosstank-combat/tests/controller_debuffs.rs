@@ -1485,6 +1485,29 @@ fn curses_that_never_land_make_the_monster_a_ghost() {
 }
 
 #[test]
+fn a_curses_flight_counts_only_from_the_last_health_report() {
+    let mut fight = void_fight(
+        MonsterActionFlags::CORRUPTION,
+        &["Corruption VII"],
+        vec![target(10, "Olthoi Slasher", 5.0, 0.0)],
+        CombatSettings::default(),
+    );
+    fight.settings.monster_facts = common::fixture_facts();
+    fight.settings.ghost_delete_health_tracker_seconds = 3.0;
+    fight.toggle();
+    fight.tick(0.25);
+    fight.surface.last_cast_completion = completion(1, CORRUPTION, 10, 0);
+    ticks(&mut fight, 12);
+    assert!(fight.status().contains("land"), "{}", fight.status());
+    fight.surface.targets[0].health_fraction = 0.5;
+    fight.surface.targets[0].health_revision += 1;
+    ticks(&mut fight, 4);
+    assert!(logged(&fight, "never landed on Olthoi Slasher"));
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
 fn a_monster_dead_while_the_curse_flies_is_no_miss_and_the_next_is_cursed() {
     let mut fight = void_fight(
         MonsterActionFlags::CORROSION,

@@ -568,7 +568,7 @@ impl CombatController {
         #[allow(clippy::cast_possible_truncation)]
         let range = self.acquisition_range as f32;
         for target in cx.automation.hostile_targets(range) {
-            self.health.observe(&target, &cx.settings.monster_facts);
+            self.observe_health(&target, &cx.settings.monster_facts);
         }
         if self.health.stalled_attack_seconds() < stale {
             return;

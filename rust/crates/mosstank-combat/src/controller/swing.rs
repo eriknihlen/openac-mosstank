@@ -418,9 +418,11 @@ impl CombatController {
             return;
         }
         // It did go out, so its charge was part of the attack.
-        self.health.record_attack_time(
+        self.health.record_attack_since(
             self.physical_result_target_id,
-            self.now - self.physical_swing_armed_at,
+            self.physical_swing_armed_at,
+            self.now,
+            f64::INFINITY,
         );
         self.physical_swing_sent_at = self.now;
         self.physical_swing_armed_at = f64::NEG_INFINITY;

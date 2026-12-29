@@ -1005,8 +1005,8 @@ impl CombatController {
         };
         if weenie_error != debuff::cast_refusal::CHARACTER_WAS_BUSY {
             // The clock may have taken in a break since.
-            let seconds = (self.now - sent_at).min(DEBUFF_TIMEOUT_SECONDS);
-            self.health.record_attack_time(target_id, seconds);
+            self.health
+                .record_attack_since(target_id, sent_at, self.now, DEBUFF_TIMEOUT_SECONDS);
         }
     }
 

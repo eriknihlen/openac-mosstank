@@ -794,6 +794,27 @@ fn the_charge_of_a_swing_that_went_out_is_part_of_the_attack() {
 }
 
 #[test]
+fn a_charge_counts_only_from_the_last_health_report() {
+    let mut fight = stalled_melee();
+    fight.settings.ghost_delete_health_tracker_seconds = 1.5;
+    fight.tick(0.25);
+    assert!(fight.surface.combat_snapshot.request_in_progress);
+    // A long charge, and the monster is hurt near its end.
+    for _ in 0..10 {
+        fight.tick(0.25);
+    }
+    fight.surface.targets[0].health_fraction = 0.5;
+    fight.surface.targets[0].health_revision += 1;
+    fight.tick(0.25);
+    fight.surface.fill_power_bar();
+    drive_swing_executor(&mut fight, 0.05);
+    assert_eq!(fight.surface.release_count, 1);
+    end_swing(&mut fight);
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
 fn a_break_from_swinging_does_not_make_the_monster_a_ghost() {
     let mut fight = stalled_melee();
     swing_after_break(&mut fight, Server::Silent, 0.0, 4.0);
@@ -870,12 +891,14 @@ fn swings_the_server_ends_make_the_monster_a_ghost_however_long_they_take() {
         (0.1, 0.1),
         (0.0, 1.0),
         (0.5, 0.1),
+        (0.5, 0.12),
         (1.0, 0.1),
         (0.5, 1.5),
         (1.0, 2.0),
     ] {
-        // A pass on every frame, and one every quarter second.
-        for frames_a_pass in [1, 15] {
+        // A pass on every frame, one every quarter second, and one as often
+        // as the macro really takes it (0.293 s, a whole number of frames).
+        for frames_a_pass in [1, 15, 18] {
             let mut fight = stalled_melee();
             fight.settings.ghost_delete_health_tracker_seconds = 30.0;
             let mut client = ClientSwing::new(charge, answer);

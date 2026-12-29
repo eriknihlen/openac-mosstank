@@ -1210,7 +1210,7 @@ impl CombatController {
                 .observe_targets(&self.targets, self.now, cx.settings);
             let scanned = self.targets.clone();
             for target in &scanned {
-                self.health.observe(target, &cx.settings.monster_facts);
+                self.observe_health(target, &cx.settings.monster_facts);
                 cx.settings
                     .monster_facts
                     .learn(target.species_id, Some(&target.species_name));
@@ -1385,9 +1385,23 @@ impl CombatController {
             self.target_name,
             format_f32(self.target_distance, "0.0").unwrap_or_default()
         );
-        self.health.set_target(self.target_id, &target.name);
+        self.health
+            .set_target(self.target_id, &target.name, self.now);
         // What the host already knows about its health is the first report.
-        self.health.observe(target, facts);
+        self.observe_health(target, facts);
+    }
+
+    /// Hands a monster's health to the tracker.
+    fn observe_health(
+        &mut self,
+        target: &CombatTarget,
+        facts: &mosstank_settings::monster::MonsterFactTable,
+    ) {
+        if self.health.observe(target, self.now, facts) {
+            // A cast in flight is timed on its own clock, which cannot say
+            // how much of it came after the report: none of it counts.
+            self.attack_cast = None;
+        }
     }
 
     fn clear_target(&mut self, automation: &mut dyn Automation) {

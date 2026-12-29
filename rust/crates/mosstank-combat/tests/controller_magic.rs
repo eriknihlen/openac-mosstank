@@ -13,7 +13,8 @@ use common::{
     in_mode, inventory_item, learned_debuff, magic_spell, only_rule, single_rule, skill, spell,
     target, target_with_health, wielded_caster,
 };
-use mosstank_automation::cast_tracker::{CastRequest, SpellCastTrackerState};
+use mosstank_automation::cast_tracker::{CastRequest, SpellCastTracker, SpellCastTrackerState};
+use mosstank_automation::locks::item_use_lock;
 use mosstank_data::damage::MonsterDamageType;
 use mosstank_formats::gameinfo::VtankGameInfoDatabase;
 use mosstank_settings::model::{CombatSettings, MeleeAttackHeight, UseArcsMode};
@@ -1059,6 +1060,80 @@ fn swings_alone_still_make_the_monster_a_ghost_on_time() {
         assert_eq!(fight.surface.dismissed_ghosts, [10]);
         assert!((25.0..45.0).contains(&spent), "{debuffed_first}: {spent}");
     }
+}
+
+// A fellow hits the monster late in a debuff nobody answers. The time from
+// before that says nothing: the stall time runs from the report.
+#[test]
+fn a_failed_debuff_counts_only_from_the_last_health_report() {
+    const FRAME: f64 = 0.25;
+    let mut wrong = Vec::new();
+    for source in [
+        Source::Learned,
+        Source::Wand,
+        Source::Weapon,
+        Source::Thrown,
+    ] {
+        // How long the debuff keeps the attack's turn away.
+        let held_for = match source {
+            Source::Learned => SpellCastTracker::WORST_CASE_BUSY_SECONDS,
+            Source::Wand => item_use_lock::HELD_ITEM_CAST_SECONDS,
+            _ => 0.0,
+        };
+        for hurt_at in [12.0, 13.0, 14.0] {
+            let mut fight = debuff_fight(source, false);
+            let (mut spent, mut since_turn, mut age) = (0.0, 0.0, 0.0);
+            while spent < 120.0 && fight.surface.dismissed_ghosts.is_empty() {
+                spent += FRAME;
+                since_turn += FRAME;
+                if fight.controller.learned_debuff_cast_in_flight()
+                    || fight.controller.has_pending_item_debuff()
+                {
+                    age += FRAME;
+                } else {
+                    age = 0.0;
+                }
+                if (spent - hurt_at).abs() < 0.01 {
+                    wound(&mut fight, 0.5);
+                }
+                if fight.surface.combat_snapshot.request_in_progress {
+                    fight.surface.fill_power_bar();
+                }
+                fight
+                    .controller
+                    .observe_learned_debuff_receipt(&mut fight.surface, FRAME);
+                if age == 0.0 || age > held_for {
+                    fight.tick(since_turn);
+                    since_turn = 0.0;
+                }
+                fight.with(|controller, cx| controller.observe_held_item_cast(cx, FRAME));
+            }
+            let after = spent - hurt_at;
+            if !(29.5..48.0).contains(&after) {
+                wrong.push(format!(
+                    "{source:?}, hurt at {hurt_at} s: deleted {after} s later"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[test]
+fn a_cast_counts_only_from_the_last_health_report() {
+    let mut fight = stalled_fight("Olthoi Slasher", true, 3.0);
+    fight.tick(0.25);
+    assert!(fight.controller.cast_tracker().borrow().is_busy());
+    frames(&mut fight, 4.0);
+    wound(&mut fight, 0.5);
+    // A pass that leaves the cast in flight alone.
+    fight.surface.cast_gates.insert(100, CastGate::Busy);
+    fight.tick(0.25);
+    // It ends unanswered a second later.
+    frames(&mut fight, 1.0);
+    assert!(!fight.controller.cast_tracker().borrow().is_busy());
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
 }
 
 // The swing's frame driver keeps running through a held wand's cast.
