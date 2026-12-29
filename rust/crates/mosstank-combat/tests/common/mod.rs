@@ -583,6 +583,11 @@ impl Automation for FakeAutomation {
             return CombatResult::of(CombatStatus::Busy);
         }
         self.begin_targets.push(target_id);
+        if self.tracks_attack_requests
+            && !matches!(snapshot.mode, CombatMode::Melee | CombatMode::Missile)
+        {
+            return CombatResult::of(CombatStatus::WrongMode);
+        }
         if self.unattackable_targets.contains(&target_id) {
             return CombatResult {
                 status: CombatStatus::Refused,

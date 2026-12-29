@@ -923,6 +923,7 @@ impl CombatController {
         let Some((missed, spell)) = self.debuffs.expire_in_flight(self.now) else {
             return;
         };
+        self.record_failed_debuff(0);
         self.log_line(
             MacroLogChannel::CastInfo,
             &format!(

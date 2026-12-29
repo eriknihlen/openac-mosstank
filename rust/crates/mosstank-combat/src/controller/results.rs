@@ -491,12 +491,7 @@ impl CombatController {
         combat: &CombatSnapshot,
         cast: &CastCompletion,
     ) {
-        if combat.completion_revision > self.observed_physical_completion {
-            self.observed_physical_completion = combat.completion_revision;
-            // Result text is read for two seconds past this point.
-            self.physical_completed_at = self.now;
-            self.pending_physical_target = 0;
-        }
+        self.observe_swing_receipt(combat);
         if cast.revision <= self.observed_attack_cast_completion {
             return;
         }
@@ -504,6 +499,21 @@ impl CombatController {
         if self.pending_attack_spell == cast.spell_id {
             self.pending_attack_spell = 0;
             self.pending_attack_target = 0;
+        }
+    }
+
+    /// The server's end of a swing.
+    pub(super) fn observe_swing_receipt(&mut self, combat: &CombatSnapshot) {
+        if combat.completion_revision <= self.observed_physical_completion {
+            return;
+        }
+        self.observed_physical_completion = combat.completion_revision;
+        // Result text is read for two seconds past this point.
+        self.physical_completed_at = self.now;
+        // A swing still charging has not gone out: this is the late end of
+        // one given up on before it.
+        if self.physical_swing_armed_at == f64::NEG_INFINITY {
+            self.pending_physical_target = 0;
         }
     }
 
@@ -727,7 +737,10 @@ impl CombatController {
         {
             return;
         }
-        self.advance_clock_from_frame(elapsed_seconds);
+        // A swing still armed has moved the clock on this same frame.
+        if !self.swing_driver_runs(cx.automation) {
+            self.advance_clock_from_frame(elapsed_seconds);
+        }
         self.observe_item_transaction(cx);
         let combat = cx.automation.combat_snapshot();
         self.tick_pending_item_debuff(cx.automation, cx.settings, &combat);

@@ -271,6 +271,10 @@ impl CombatController {
             ));
             return SwingExecutorOutcome::None;
         }
+        // The last swing can have ended on this very frame, before a pass saw
+        // it: its end is heard now, so that it cannot end this one's wait.
+        let combat = automation.combat_snapshot();
+        self.observe_swing_receipt(&combat);
         let begin =
             automation.begin_attack(self.swing_target_id, self.swing_height, self.swing_power);
         let status = match begin.status {
