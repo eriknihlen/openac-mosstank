@@ -37,7 +37,7 @@ use openac_plugin_compat::number::{format_f32, format_f64};
 
 use crate::client::{self, NavigationAutomation, UbLine, UbLineState};
 use crate::jump_power;
-use crate::standing_jump::{self, JumpWait, JumpWatch, KeylessJump, Outcome, Ready};
+use crate::standing_jump::{self, JumpWait, JumpWatch, Outcome, Ready};
 
 const CHAT_INITIAL_DELAY_SECONDS: f64 = 0.2;
 
@@ -274,15 +274,6 @@ struct LegWalks {
     no_way_on_posted: bool,
 }
 
-/// A route jump the route let go of in the air: the jump, and the visit of
-/// the waypoint it belongs to.
-#[derive(Debug)]
-struct LeftInTheAir {
-    jump: KeylessJump,
-    index: i32,
-    progress: i64,
-}
-
 /// The route follower.
 pub struct NavigationController {
     index: i32,
@@ -318,7 +309,6 @@ pub struct NavigationController {
     jump_aligned: bool,
     jump_watch: JumpWatch,
     jump_wait: JumpWait,
-    left_in_the_air: Option<LeftInTheAir>,
     jump_charge_elapsed: f64,
     jump_release_elapsed: f64,
     /// Whether the client has been asked for this waypoint's jump.
@@ -549,7 +539,6 @@ impl NavigationController {
             jump_aligned: false,
             jump_watch: JumpWatch::default(),
             jump_wait: JumpWait::default(),
-            left_in_the_air: None,
             jump_charge_elapsed: 0.0,
             jump_release_elapsed: 0.0,
             jump_asked: false,
@@ -687,7 +676,6 @@ impl NavigationController {
     pub fn route_edited(&mut self, turn: &mut RouteTurn<'_>, index: i32) {
         self.stop_for_macro_stop(turn);
         self.clear_action(turn.automation);
-        self.left_in_the_air = None;
         self.kept_chat = None;
         let count = count_of(turn.settings);
         let last = (count - 1).max(0);
@@ -866,7 +854,6 @@ impl NavigationController {
     pub fn reset(&mut self, turn: &mut RouteTurn<'_>) {
         self.stop_for_macro_stop(turn);
         self.clear_action(turn.automation);
-        self.left_in_the_air = None;
         self.kept_chat = None;
         self.progress = 0;
         self.index = 0;
@@ -953,16 +940,12 @@ impl NavigationController {
     pub fn stop_for_macro_stop(&mut self, turn: &mut RouteTurn<'_>) {
         let automation = &mut *turn.automation;
         self.stop_for_lost_turn_with(automation);
-        let once = turn.settings.mode == RouteMode::Once;
-        let landed = once
+        let jumped = turn.settings.mode == RouteMode::Once
             && self.jump_asked
             && self
                 .jump_watch
                 .outcome(&automation.navigation_snapshot().position)
                 == Outcome::Jumped;
-        if !once {
-            self.left_in_the_air = None;
-        }
         self.mover.clear_face_heading_stamp();
         self.client_leg_paused = false;
         self.follow_next_ask = 0.0;
@@ -974,7 +957,7 @@ impl NavigationController {
         self.follow_path.clear();
         self.clear_door();
         self.clear_action_keeping_sent_chat(automation);
-        if landed {
+        if jumped {
             self.advance_waypoint(automation, turn.settings);
         }
         self.voice.status = if turn.settings.enabled {
@@ -1049,7 +1032,6 @@ impl NavigationController {
         elapsed_seconds: f64,
         navigation_slots_are_clear: bool,
     ) {
-        self.settle_jump_left_in_the_air(turn);
         if !navigation_slots_are_clear {
             self.mover.advance_clock(elapsed_seconds);
             if self.mover.is_armed() {
@@ -3178,9 +3160,8 @@ impl NavigationController {
 
     /// Lets go of a jump the route has no turn for any more. One the client
     /// still charges goes straight up without its key: it is no longer the
-    /// route's, which asks for its own when it has the turn again. What one
-    /// in the air comes to is seen by where it takes the character
-    /// ([`Self::settle_jump_left_in_the_air`]).
+    /// route's, which asks for its own when it has the turn again. One seen in
+    /// the air has done its jump point, wherever it comes down.
     fn let_go_of_jump(&mut self, automation: &mut dyn NavigationAutomation) {
         self.stop_route_jump_move(automation);
         if !self.jump_asked {
@@ -3196,41 +3177,8 @@ impl NavigationController {
         if !snapshot.is_available || snapshot.is_portal_space {
             return;
         }
-        let pass = automation.pass_unix_ms();
-        self.jump_watch.look(&snapshot, &report, pass, true);
-        if snapshot.is_airborne && self.jump_watch.was_airborne() {
-            self.left_in_the_air = Some(LeftInTheAir {
-                jump: KeylessJump::new(self.jump_watch.clone(), &snapshot.position, pass),
-                index: self.index,
-                progress: self.progress,
-            });
-            self.reset_jump(automation);
-        }
-    }
-
-    /// A jump the route let go of in the air has done its jump point once it
-    /// is seen to leap, whoever has the turn. One that only goes up and down
-    /// has not, and the route makes the jump again.
-    fn settle_jump_left_in_the_air(&mut self, turn: &mut RouteTurn<'_>) {
-        let Some(left) = &mut self.left_in_the_air else {
-            return;
-        };
-        if (left.index, left.progress) != (self.index, self.progress) {
-            self.left_in_the_air = None;
-            return;
-        }
-        let snapshot = turn.automation.navigation_snapshot();
-        if !snapshot.is_available || snapshot.is_portal_space {
-            return;
-        }
-        let pass = turn.automation.pass_unix_ms();
-        let Some(leapt) = left.jump.leapt(&snapshot, pass) else {
-            return;
-        };
-        self.left_in_the_air = None;
-        if leapt {
-            self.advance_waypoint(turn.automation, turn.settings);
-        }
+        self.jump_watch
+            .look(&snapshot, &report, automation.pass_unix_ms(), true);
     }
 
     /// Lets go of the key a route jump held, if one is held, and forgets

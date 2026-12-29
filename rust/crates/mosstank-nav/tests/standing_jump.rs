@@ -18,7 +18,7 @@ use common::{FakeAutomation, Rig, position, rig, waypoint};
 use mosstank_formats::route::{
     ClientPathing, RouteJumpDirection, RouteMode, RouteWaypoint, RouteWaypointType,
 };
-use mosstank_nav::standing_jump::{JumpWatch, KeylessJump, Outcome};
+use mosstank_nav::standing_jump::{JumpWatch, Outcome};
 
 const PASSES: [f32; 7] = [0.004, 0.010, 0.016, 0.033, 0.05, 0.1, 0.18];
 const RULE_PASS_SECONDS: f64 = 0.293;
@@ -336,7 +336,7 @@ fn a_turn_lost_in_the_air_does_not_jump_again() {
                     walk.blocked = false;
                     walk.lose_turn(false);
                     walk.run(pass, 5.0);
-                    assert_one_leap(&walk, hold, pass, after < 0.04, &what);
+                    assert_eq!(not_one_leap(&walk, hold, pass, after), None, "{what}");
                     assert!(walk.is_done(), "{what}");
                 }
             }
@@ -344,23 +344,25 @@ fn a_turn_lost_in_the_air_does_not_jump_again() {
     }
 }
 
-/// The character has made the route's leap, and made it once. Its key let go
-/// of right after take-off (`early`), before the body's own first step in the
-/// air, up to 33 ms later, takes the leap with it: that one comes down on the
-/// spot, and the leap is a second jump.
-fn assert_one_leap(walk: &Walk, hold: i32, pass: f32, early: bool, what: &str) {
-    let power = hold as f32 / 1000.0;
-    let own = own_jump(power, motor::MovePace::Run, pass).flight().y;
+/// What is wrong with a route that jumped once and was let go of in the air
+/// `after` take-off, if anything: it jumps no second time, and has leapt
+/// unless its key was gone before the body's own first step in the air, up to
+/// 33 ms later, which leaves a hop on the spot.
+fn not_one_leap(walk: &Walk, hold: i32, pass: f32, after: f32) -> Option<String> {
+    let own = own_jump(hold as f32 / 1000.0, motor::MovePace::Run, pass)
+        .flight()
+        .y;
     let went = walk.client.distance();
+    let jumps = walk.client.jumps_begun();
     // The slide after the landing comes on top; a second leap would too.
-    assert!(
-        went > own * 0.75 && went < own * 1.7,
-        "{what}: went {went:.2} m for {own:.2}, {} jumps",
-        walk.client.jumps_begun()
-    );
-    let most = if early { 2 } else { 1 };
-    assert!(walk.client.jumps_begun() <= most, "{what}");
-    assert!(walk.said().is_empty(), "{what}: {:?}", walk.said());
+    let leapt = went > own * 0.75 || after < 0.04;
+    if jumps == 1 && leapt && went < own * 1.7 && walk.said().is_empty() {
+        return None;
+    }
+    Some(format!(
+        "went {went:.2} m for {own:.2}, {jumps} jumps, {:?}",
+        walk.said()
+    ))
 }
 
 /// The macro stopped once the jump has left, and started again: the jump
@@ -401,23 +403,10 @@ fn a_macro_stopped_in_the_leap_does_not_leap_again() {
                     walk.run(pass, gap);
                     walk.stop_macro(false);
                     walk.run(pass, 10.0);
-                    let own = own_jump(hold as f32 / 1000.0, motor::MovePace::Run, pass)
-                        .flight()
-                        .y;
-                    let went = walk.client.distance();
-                    let most = if stop < 0.04 { 2 } else { 1 };
-                    if went < own * 0.75
-                        || went > own * 1.7
-                        || walk.client.jumps_begun() > most
-                        || walk.rig.index() != 1
-                        || !walk.said().is_empty()
-                    {
-                        wrong.push(format!(
-                            "{what}: went {went:.2} m for {own:.2}, {} jumps, at waypoint {}, {:?}",
-                            walk.client.jumps_begun(),
-                            walk.rig.index(),
-                            walk.said()
-                        ));
+                    if let Some(why) = not_one_leap(&walk, hold, pass, stop) {
+                        wrong.push(format!("{what}: {why}"));
+                    } else if walk.rig.index() != 1 {
+                        wrong.push(format!("{what}: at waypoint {}", walk.rig.index()));
                     }
                 }
             }
@@ -426,6 +415,40 @@ fn a_macro_stopped_in_the_leap_does_not_leap_again() {
     assert!(
         wrong.is_empty(),
         "{} of 420:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A slow leap, and the client frozen in the middle of it with the macro
+/// stopped: started again, the route does not leap from where it came down.
+#[test]
+fn a_slow_leap_the_client_freezes_in_is_not_made_again() {
+    let mut wrong = Vec::new();
+    for pass in [0.004f32, 0.010, 0.016, 0.033, 0.1] {
+        for stop in [0.06f32, 0.1, 0.16, 0.25] {
+            for freeze in [0.3f32, 0.4, 0.5, 0.6] {
+                let mut walk = Walk::jump(40, true);
+                walk.rig.settings.waypoints[0].jump_direction = RouteJumpDirection::Backward;
+                walk.until(pass, "take-off", |walk| walk.client.is_airborne());
+                walk.run(pass, stop);
+                walk.stop_macro(true);
+                walk.pass(freeze);
+                walk.stop_macro(false);
+                walk.run(pass, 5.0);
+                if walk.client.jumps_begun() != 1 || !walk.is_done() || !walk.said().is_empty() {
+                    wrong.push(format!(
+                        "{pass} s a pass, stopped {stop} s after take-off, frozen {freeze} s: {} jumps, went {:.2} m",
+                        walk.client.jumps_begun(),
+                        walk.client.distance()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 80:\n{}",
         wrong.len(),
         wrong.join("\n")
     );
@@ -713,30 +736,5 @@ fn the_flight_of_another_jump_is_not_the_jumps_own() {
         let mut watch = watch.clone();
         watch.look(&air, &flight, 10, true);
         assert_eq!(watch.outcome(&here), outcome, "{flight:?}");
-    }
-}
-
-/// A leap well on its way when its key is let go of, and stopped by a wall
-/// then, has leapt all the same; only one that never got going has not.
-#[test]
-fn a_leap_that_hits_a_wall_is_not_taken_for_a_hop() {
-    let before = MoveReport::default();
-    let after = MoveReport {
-        jump_sequence: 1,
-        ..MoveReport::default()
-    };
-    for (meters, leapt) in [(3.0, true), (0.3, false)] {
-        let mut watch = JumpWatch::new(position(0.0, 0.0), &before, 0, false);
-        let mut there = common::snapshot(position(0.0, meters / 240.0));
-        there.is_airborne = true;
-        watch.look(&there, &after, 10, true);
-        let mut jump = KeylessJump::new(watch, &there.position, 10);
-        // The wall: it goes no further, and drops down.
-        let mut seen = None;
-        for pass in 1..60 {
-            there.is_airborne = pass < 50;
-            seen = seen.or(jump.leapt(&there, 10 + pass * 16));
-        }
-        assert_eq!(seen, Some(leapt), "{meters} m");
     }
 }
