@@ -1277,7 +1277,15 @@ fn a_refilled_stone_is_asked_about_before_a_one_use_charge_is_spent() {
 
 #[test]
 fn a_one_use_charge_waits_for_no_more_than_one_unanswered_stone() {
-    let mut rig = a_refilled_stone_and_a_one_use_charge();
-    rig.run(15.0, &[12]);
-    assert_eq!(rig.surface.apply_calls, [(12, 1), (11, 1)]);
+    let mut rig = spent_stones(3);
+    rig.surface.inventory.push(gem_charge());
+    rig.set_wand_mana(10);
+    let stones = [30, 31, 32];
+    for stone in stones {
+        rig.item_mut(stone).effects = 1;
+    }
+    // One question's wait is about ten seconds; a second stone's would make
+    // it twenty.
+    rig.run(15.0, &stones);
+    assert_eq!(rig.surface.apply_calls, [(11, 1)]);
 }
