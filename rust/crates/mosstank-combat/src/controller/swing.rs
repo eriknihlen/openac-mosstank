@@ -271,6 +271,10 @@ impl CombatController {
             ));
             return SwingExecutorOutcome::None;
         }
+        // The last swing can have ended on this very frame, before a pass saw
+        // it: its end is heard now, so that it cannot end this one's wait.
+        let combat = automation.combat_snapshot();
+        self.observe_swing_receipt(&combat);
         let begin =
             automation.begin_attack(self.swing_target_id, self.swing_height, self.swing_power);
         let status = match begin.status {
@@ -380,6 +384,11 @@ impl CombatController {
             return;
         }
         self.advance_clock_from_frame(elapsed_seconds);
+        // A debuff's own swing is counted by the debuff, once it has failed.
+        if self.pending_item_debuff.is_none() && self.sent_swing_is_under_way(automation) {
+            self.health
+                .record_attack_time(self.physical_result_target_id, elapsed_seconds);
+        }
         let _ = self.pump_swing_executor(automation);
     }
 
@@ -389,10 +398,32 @@ impl CombatController {
         self.swing_timer_running && self.enabled && !self.paused && automation.is_available()
     }
 
+    /// Whether the last swing asked for was sent and is still being waited
+    /// on: by the server's answer, or by the interval between shots.
+    fn sent_swing_is_under_way(&self, automation: &mut dyn Automation) -> bool {
+        if self.physical_swing_sent_at == f64::NEG_INFINITY {
+            return false;
+        }
+        let combat = automation.combat_snapshot();
+        combat.server_response_pending
+            || combat.repeat_attack_in_progress
+            || self
+                .action_locks
+                .borrow_mut()
+                .is_locked(ActionLockKind::MeleeAttackShot)
+    }
+
     fn stamp_swing_sent(&mut self) {
         if self.pending_physical_target == 0 || self.physical_swing_sent_at != f64::NEG_INFINITY {
             return;
         }
+        // It did go out, so its charge was part of the attack.
+        self.health.record_attack_since(
+            self.physical_result_target_id,
+            self.physical_swing_armed_at,
+            self.now,
+            f64::INFINITY,
+        );
         self.physical_swing_sent_at = self.now;
         self.physical_swing_armed_at = f64::NEG_INFINITY;
         self.physical_swing_closest_distance = f32::INFINITY;

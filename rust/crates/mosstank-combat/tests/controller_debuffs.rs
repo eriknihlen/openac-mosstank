@@ -1445,6 +1445,68 @@ fn five_corrosions_that_never_land_give_the_monster_up() {
     assert_eq!(fight.surface.cast_spell_ids.len(), 5);
 }
 
+// The server lets the curse go, and not a word of it comes back.
+#[test]
+fn curses_that_never_land_make_the_monster_a_ghost() {
+    for (flag, spell_name, spell_id) in [
+        (MonsterActionFlags::CORROSION, "Corrosion VII", CORROSION),
+        (MonsterActionFlags::CORRUPTION, "Corruption VII", CORRUPTION),
+    ] {
+        let mut fight = void_fight(
+            flag,
+            &[spell_name],
+            vec![target(10, "Olthoi Slasher", 5.0, 0.0)],
+            CombatSettings {
+                blacklist_monster_attempt_count: 1000,
+                ..CombatSettings::default()
+            },
+        );
+        fight.settings.monster_facts = common::fixture_facts();
+        fight.toggle();
+        let mut spent = 0.0;
+        let mut answered = 0;
+        while spent < 120.0 && fight.surface.dismissed_ghosts.is_empty() {
+            fight.tick(0.25);
+            spent += 0.25;
+            let cast = fight.surface.cast_spell_ids.len();
+            if cast > answered {
+                answered = cast;
+                fight.surface.last_cast_completion =
+                    completion(i64::try_from(cast).unwrap(), spell_id, 10, 0);
+            }
+        }
+        assert_eq!(
+            fight.surface.dismissed_ghosts,
+            [10],
+            "{spell_name}: {answered} casts in {spent} s"
+        );
+        assert!((30.0..42.0).contains(&spent), "{spell_name}: {spent} s");
+    }
+}
+
+#[test]
+fn a_curses_flight_counts_only_from_the_last_health_report() {
+    let mut fight = void_fight(
+        MonsterActionFlags::CORRUPTION,
+        &["Corruption VII"],
+        vec![target(10, "Olthoi Slasher", 5.0, 0.0)],
+        CombatSettings::default(),
+    );
+    fight.settings.monster_facts = common::fixture_facts();
+    fight.settings.ghost_delete_health_tracker_seconds = 3.0;
+    fight.toggle();
+    fight.tick(0.25);
+    fight.surface.last_cast_completion = completion(1, CORRUPTION, 10, 0);
+    ticks(&mut fight, 12);
+    assert!(fight.status().contains("land"), "{}", fight.status());
+    fight.surface.targets[0].health_fraction = 0.5;
+    fight.surface.targets[0].health_revision += 1;
+    ticks(&mut fight, 4);
+    assert!(logged(&fight, "never landed on Olthoi Slasher"));
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
 #[test]
 fn a_monster_dead_while_the_curse_flies_is_no_miss_and_the_next_is_cursed() {
     let mut fight = void_fight(

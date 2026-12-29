@@ -711,3 +711,332 @@ fn a_retired_target_is_taken_up_again_once_its_window_has_passed() {
     fight.tick(6.0);
     assert!(fight.controller.target_text().contains("Drudge"));
 }
+
+/// What the server makes of a swing at the monster.
+#[derive(Clone, Copy, PartialEq)]
+enum Server {
+    /// It never answers.
+    Silent,
+    /// It ends the swing at once, and no health report comes of it.
+    EndsAtOnce,
+    /// The power bar never fills, so no swing reaches it.
+    NeverAsked,
+}
+
+fn stalled_melee() -> Fight {
+    let mut settings = CombatSettings {
+        scan_interval_seconds: 0.05,
+        ghost_delete_health_tracker_seconds: 10.0,
+        monster_facts: common::fixture_facts(),
+        ..CombatSettings::default()
+    };
+    profile_fixture_weapon(&mut settings);
+    let mut fight = Fight::new(
+        FakeAutomation {
+            combat_snapshot: selected(10),
+            targets: vec![CombatTarget {
+                health_revision: 3,
+                ..target(10, "Olthoi Slasher", 2.0, 0.0)
+            }],
+            equipment_items: vec![wielded_planned_weapon(991)],
+            tracks_attack_requests: true,
+            ..FakeAutomation::default()
+        },
+        settings,
+    );
+    fight.toggle();
+    fight
+}
+
+/// The attack holds the turn for this long, after a break this long: the
+/// swing steps on every frame, the pass every quarter second.
+fn swing_after_break(fight: &mut Fight, server: Server, idle: f64, seconds: f64) {
+    fight.set_paused(false);
+    fight.tick(idle);
+    let mut left = seconds;
+    while left > 0.0 {
+        for _ in 0..5 {
+            if server != Server::NeverAsked && fight.surface.combat_snapshot.request_in_progress {
+                fight.surface.fill_power_bar();
+            }
+            drive_swing_executor(fight, 0.05);
+            if server == Server::EndsAtOnce {
+                fight.surface.combat_snapshot.server_response_pending = false;
+            }
+        }
+        fight.tick(0.25);
+        left -= 0.25;
+    }
+}
+
+#[test]
+fn swings_nothing_comes_of_make_the_monster_a_ghost() {
+    for server in [Server::Silent, Server::EndsAtOnce] {
+        let mut fight = stalled_melee();
+        swing_after_break(&mut fight, server, 0.0, 9.0);
+        assert!(fight.surface.dismissed_ghosts.is_empty());
+        swing_after_break(&mut fight, server, 0.0, 13.0);
+        assert_eq!(fight.surface.dismissed_ghosts, [10]);
+        assert!(said(&fight, "due to HP tracker notification"));
+    }
+}
+
+#[test]
+fn the_charge_of_a_swing_that_went_out_is_part_of_the_attack() {
+    let mut fight = stalled_melee();
+    // Two seconds of charge, and a swing that is over at once.
+    for _ in 0..12 {
+        swing_after_break(&mut fight, Server::NeverAsked, 0.0, 2.0);
+        swing_after_break(&mut fight, Server::EndsAtOnce, 0.0, 0.25);
+    }
+    assert!(fight.surface.release_count > 1);
+    assert!(fight.surface.dismissed_ghosts.contains(&10));
+}
+
+#[test]
+fn a_charge_counts_only_from_the_last_health_report() {
+    let mut fight = stalled_melee();
+    fight.settings.ghost_delete_health_tracker_seconds = 1.5;
+    fight.tick(0.25);
+    assert!(fight.surface.combat_snapshot.request_in_progress);
+    // A long charge, and the monster is hurt near its end.
+    for _ in 0..10 {
+        fight.tick(0.25);
+    }
+    fight.surface.targets[0].health_fraction = 0.5;
+    fight.surface.targets[0].health_revision += 1;
+    fight.tick(0.25);
+    fight.surface.fill_power_bar();
+    drive_swing_executor(&mut fight, 0.05);
+    assert_eq!(fight.surface.release_count, 1);
+    end_swing(&mut fight);
+    fight.tick(7.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
+fn a_break_from_swinging_does_not_make_the_monster_a_ghost() {
+    let mut fight = stalled_melee();
+    swing_after_break(&mut fight, Server::Silent, 0.0, 4.0);
+    fight.set_paused(true);
+    // Frames go by without the turn, and the next turn is handed them all.
+    for _ in 0..600 {
+        drive_swing_executor(&mut fight, 0.05);
+    }
+    swing_after_break(&mut fight, Server::Silent, 30.0, 4.0);
+    fight.tick(0.0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+#[test]
+fn a_swing_that_never_leaves_the_client_is_no_attack() {
+    let mut fight = stalled_melee();
+    swing_after_break(&mut fight, Server::NeverAsked, 0.0, 40.0);
+    assert!(fight.surface.begin_count > 1);
+    assert_eq!(fight.surface.release_count, 0);
+    assert!(fight.surface.dismissed_ghosts.is_empty());
+}
+
+/// The client's swing: the bar fills for `charge` seconds, and `answer`
+/// seconds after the swing went out the server ends it, which raises the
+/// completion revision.
+struct ClientSwing {
+    charge: f64,
+    answer: f64,
+    charged: f64,
+    waited: f64,
+}
+
+impl ClientSwing {
+    fn new(charge: f64, answer: f64) -> Self {
+        Self {
+            charge,
+            answer,
+            charged: 0.0,
+            waited: 0.0,
+        }
+    }
+
+    /// What the client has done by the time a frame of the plugin runs.
+    fn frame(&mut self, fight: &mut Fight, seconds: f64) {
+        let combat = &mut fight.surface.combat_snapshot;
+        if combat.request_in_progress {
+            self.charged += seconds;
+            self.waited = 0.0;
+            if self.charged + 1e-6 >= self.charge {
+                fight.surface.fill_power_bar();
+            }
+        } else if combat.server_response_pending {
+            self.waited += seconds;
+            self.charged = 0.0;
+            if self.waited + 1e-6 >= self.answer {
+                end_swing(fight);
+            }
+        }
+    }
+}
+
+/// The server's end of a swing.
+fn end_swing(fight: &mut Fight) {
+    let combat = &mut fight.surface.combat_snapshot;
+    combat.server_response_pending = false;
+    combat.completion_revision += 1;
+}
+
+#[test]
+fn swings_the_server_ends_make_the_monster_a_ghost_however_long_they_take() {
+    const FRAME: f64 = 1.0 / 60.0;
+    let mut wrong = Vec::new();
+    for (charge, answer) in [
+        (0.1, 0.1),
+        (0.0, 1.0),
+        (0.5, 0.1),
+        (0.5, 0.12),
+        (1.0, 0.1),
+        (0.5, 1.5),
+        (1.0, 2.0),
+    ] {
+        // A pass on every frame, one every quarter second, and one as often
+        // as the macro really takes it (0.293 s, a whole number of frames).
+        for frames_a_pass in [1, 15, 18] {
+            let mut fight = stalled_melee();
+            fight.settings.ghost_delete_health_tracker_seconds = 30.0;
+            let mut client = ClientSwing::new(charge, answer);
+            let mut frames = 0;
+            while f64::from(frames) * FRAME < 120.0 && fight.surface.dismissed_ghosts.is_empty() {
+                frames += 1;
+                client.frame(&mut fight, FRAME);
+                // The host's order: the swing's frame, then the pass.
+                drive_swing_executor(&mut fight, FRAME);
+                if frames % frames_a_pass == 0 {
+                    fight.tick(FRAME * f64::from(frames_a_pass));
+                }
+            }
+            let spent = f64::from(frames) * FRAME;
+            if fight.surface.dismissed_ghosts != [10] || !(30.0..42.0).contains(&spent) {
+                wrong.push(format!(
+                    "{charge}/{answer} s, a pass every {frames_a_pass} frames: {:?} after {spent:.1} s and {} swings",
+                    fight.surface.dismissed_ghosts, fight.surface.release_count
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// A swing given up on leaves no receipt behind it, but its answer can still
+// come, while the next one charges.
+#[test]
+fn a_late_answer_to_a_swing_given_up_on_does_not_end_the_wait_for_the_next() {
+    let (mut fight, _) = melee_kill_rig(None, true);
+    fight.surface.fill_power_bar();
+    fight.tick(0.25);
+    assert_eq!(fight.surface.release_count, 1);
+    fight.tick(4.75);
+    fight.tick(0.25);
+    assert_eq!(fight.surface.begin_count, 2);
+    assert!(fight.surface.combat_snapshot.request_in_progress);
+
+    fight.surface.combat_snapshot.completion_revision += 1;
+    fight.tick(0.25);
+
+    // The next one goes out and is never answered: it is given up on too.
+    fight.surface.fill_power_bar();
+    drive_swing_executor(&mut fight, 0.05);
+    assert_eq!(fight.surface.release_count, 2);
+    let aborts = fight.surface.abort_count;
+    fight.tick(0.25);
+    fight.tick(4.75);
+    assert_eq!(fight.surface.abort_count, aborts + 1);
+}
+
+// Asked for and sent on the frames between two passes: the next pass is the
+// first to come after the end of the swing before.
+#[test]
+fn the_end_of_the_last_swing_does_not_end_the_wait_for_one_already_sent() {
+    let (mut fight, _) = melee_kill_rig(None, true);
+    fight.surface.fill_power_bar();
+    drive_swing_executor(&mut fight, 0.05);
+    for _ in 0..16 {
+        drive_swing_executor(&mut fight, 0.05);
+    }
+    end_swing(&mut fight);
+    drive_swing_executor(&mut fight, 0.05);
+    assert_eq!(fight.surface.begin_count, 2);
+    fight.surface.fill_power_bar();
+    drive_swing_executor(&mut fight, 0.05);
+    assert_eq!(fight.surface.release_count, 2);
+
+    // Never answered: given up on once its wait runs out.
+    let aborts = fight.surface.abort_count;
+    fight.tick(0.25);
+    fight.tick(4.75);
+    assert_eq!(fight.surface.abort_count, aborts + 1);
+}
+
+/// Two shots into the scenery: enough to give the monster up.
+fn two_misses(fight: &mut Fight) {
+    let first = fight.surface.chat_messages.len() as u64 + 1;
+    for sequence in [first, first + 1] {
+        fight
+            .surface
+            .chat_messages
+            .push(line(sequence, "Your missile attack hit the environment."));
+    }
+}
+
+#[test]
+fn a_swings_results_are_read_after_the_next_is_asked_for() {
+    let (mut fight, _) = melee_kill_rig(blacklisting(300.0), true);
+    fight.surface.fill_power_bar();
+    drive_swing_executor(&mut fight, 0.05);
+    for _ in 0..16 {
+        drive_swing_executor(&mut fight, 0.05);
+    }
+    // Its end and its lines come on one frame, and that frame asks again.
+    end_swing(&mut fight);
+    two_misses(&mut fight);
+    drive_swing_executor(&mut fight, 0.05);
+    assert_eq!(fight.surface.begin_count, 2);
+    assert!(!said(&fight, "Cannot hit"));
+
+    fight.tick(0.05);
+    assert!(said(&fight, "Cannot hit Drudge"));
+}
+
+// The result lines of a swing called off are read for two seconds past the
+// server's end of it, also when that end is met by asking for the next.
+#[test]
+fn a_swings_end_keeps_its_results_readable_for_two_seconds() {
+    for (wait, read) in [(1.8, true), (2.3, false)] {
+        let (mut fight, _) = melee_kill_rig(blacklisting(300.0), true);
+        fight.surface.fill_power_bar();
+        drive_swing_executor(&mut fight, 0.05);
+        assert_eq!(fight.surface.release_count, 1);
+        // The turn is lost and won back: the swing is called off.
+        fight.set_paused(true);
+        fight.set_paused(false);
+        fight.tick(0.05);
+        assert_eq!(fight.surface.begin_count, 1);
+        for _ in 0..16 {
+            drive_swing_executor(&mut fight, 0.05);
+        }
+        assert_eq!(fight.surface.begin_count, 1);
+
+        // Its end comes on the frame the next one is refused.
+        fight.surface.unattackable_targets.insert(10);
+        end_swing(&mut fight);
+        let asked = fight.surface.begin_targets.len();
+        for _ in 0..8 {
+            drive_swing_executor(&mut fight, 0.05);
+            if fight.surface.begin_targets.len() > asked {
+                break;
+            }
+        }
+        assert!(fight.surface.begin_targets.len() > asked);
+        fight.tick(0.0);
+        two_misses(&mut fight);
+        fight.tick(wait);
+        assert_eq!(said(&fight, "Cannot hit Drudge"), read, "{wait} s");
+    }
+}

@@ -13,7 +13,7 @@ use mosstank_automation::Automation;
 use mosstank_automation::cast_tracker::{
     CastEvent, SpellCastOutcome, SpellCastOutcomeInfo, SpellCastTracker,
 };
-use mosstank_automation::combat_text::{self, log_text_type};
+use mosstank_automation::combat_text::{self, CombatResultTextClass, log_text_type};
 use openac_plugin_compat::number::format_f64;
 
 use super::magic::is_vtank_instant_cast;
@@ -175,9 +175,16 @@ impl CombatController {
             let Some(pending) = self.pending_item_debuff.clone() else {
                 continue;
             };
-            if message.log_text_type != log_text_type::MAGIC
-                || !is_matching_cast_line(&message.text, &pending.source.spell.name)
-            {
+            if message.log_text_type != log_text_type::MAGIC {
+                continue;
+            }
+            if !is_matching_cast_line(&message.text, &pending.source.spell.name) {
+                // A resist is an answer: the monster is there. The use still
+                // runs to its timeout.
+                let result = combat_text::classify(&message.text);
+                if result.class == CombatResultTextClass::Fail && !result.target_name.is_empty() {
+                    self.debuff_attack = None;
+                }
                 continue;
             }
             self.debuffs.record_applied(
@@ -223,6 +230,7 @@ impl CombatController {
             "{item_name} failed (0x{:X})",
             completion.weenie_error
         ));
+        self.record_failed_debuff(completion.weenie_error);
         self.clear_pending_item_debuff();
     }
 
@@ -263,6 +271,14 @@ impl CombatController {
                     }
                     CastEvent::Answered(object_id) => self.failures.reset_spell_attempts(object_id),
                     CastEvent::Completed(info) => {
+                        // The tracker's own time of the cast: the fight's
+                        // clock also takes in the breaks between turns.
+                        if let Some((spell_id, target_id)) = self.attack_cast.take()
+                            && spell_id == info.spell_id
+                        {
+                            let seconds = self.cast_tracker.borrow().last_cast_seconds();
+                            self.health.record_attack_time(target_id, seconds);
+                        }
                         self.on_cast_tracker_outcome(cx, &info);
                         self.cast_outcomes.push(info);
                     }
@@ -291,7 +307,7 @@ impl CombatController {
                     return;
                 }
                 if !info.hits_multiple_targets && object_id == self.health.target_object_id() {
-                    self.health.clear(self.now);
+                    self.health.clear();
                 }
                 self.failures.reset_attempts(object_id);
                 // A spell that strikes several cannot say which one died.
@@ -475,12 +491,7 @@ impl CombatController {
         combat: &CombatSnapshot,
         cast: &CastCompletion,
     ) {
-        if combat.completion_revision > self.observed_physical_completion {
-            self.observed_physical_completion = combat.completion_revision;
-            // Result text is read for two seconds past this point.
-            self.physical_completed_at = self.now;
-            self.pending_physical_target = 0;
-        }
+        self.observe_swing_receipt(combat);
         if cast.revision <= self.observed_attack_cast_completion {
             return;
         }
@@ -488,6 +499,21 @@ impl CombatController {
         if self.pending_attack_spell == cast.spell_id {
             self.pending_attack_spell = 0;
             self.pending_attack_target = 0;
+        }
+    }
+
+    /// The server's end of a swing.
+    pub(super) fn observe_swing_receipt(&mut self, combat: &CombatSnapshot) {
+        if combat.completion_revision <= self.observed_physical_completion {
+            return;
+        }
+        self.observed_physical_completion = combat.completion_revision;
+        // Result text is read for two seconds past this point.
+        self.physical_completed_at = self.now;
+        // A swing still charging has not gone out: this is the late end of
+        // one given up on before it.
+        if self.physical_swing_armed_at == f64::NEG_INFINITY {
+            self.pending_physical_target = 0;
         }
     }
 
@@ -520,7 +546,9 @@ impl CombatController {
         );
     }
 
-    /// A monster engaged a while whose health never moved is a ghost.
+    /// A monster attacked a while whose health never moved is a ghost. Only
+    /// time with an attack at it under way counts: buffing, healing or a
+    /// held macro says nothing about the monster.
     pub(super) fn check_stalled_health_ghost(&mut self, cx: &mut Ctx<'_>) {
         let name = self.health.target_name().to_owned();
         if !self.enabled
@@ -532,14 +560,19 @@ impl CombatController {
             return;
         }
         let stale = cx.settings.ghost_delete_health_tracker_seconds.max(0.0);
-        let since_change = self
-            .health
-            .last_health_change_at()
-            .map_or(f64::INFINITY, |changed| self.now - changed);
-        if self.now - self.health.acquired_at() < stale || since_change < stale {
+        if self.health.stalled_attack_seconds() < stale {
             return;
         }
+        // The last attack's health report may be newer than the last scan.
         let id = self.health.target_object_id();
+        #[allow(clippy::cast_possible_truncation)]
+        let range = self.acquisition_range as f32;
+        for target in cx.automation.hostile_targets(range) {
+            self.observe_health(&target, &cx.settings.monster_facts);
+        }
+        if self.health.stalled_attack_seconds() < stale {
+            return;
+        }
         self.delete_ghost_monster(cx.automation, id, true, "due to HP tracker notification");
     }
 
@@ -704,7 +737,10 @@ impl CombatController {
         {
             return;
         }
-        self.advance_clock_from_frame(elapsed_seconds);
+        // A swing still armed has moved the clock on this same frame.
+        if !self.swing_driver_runs(cx.automation) {
+            self.advance_clock_from_frame(elapsed_seconds);
+        }
         self.observe_item_transaction(cx);
         let combat = cx.automation.combat_snapshot();
         self.tick_pending_item_debuff(cx.automation, cx.settings, &combat);
