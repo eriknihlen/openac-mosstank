@@ -76,10 +76,6 @@ const PORTAL_TRANSITION_KIND_PORTAL: u8 = 2;
 const RECALL_UNANSWERED_TIMEOUT_SECONDS: f64 = 5.0 + RECALL_RESULT_TIMEOUT_SECONDS;
 const JUMP_LAUNCH_GRACE_SECONDS: f64 = 0.25;
 const JUMP_COMPLETION_TIMEOUT_SECONDS: f64 = 3.0;
-/// How long a jump point at most waits for the character to stand still
-/// first: it bounces and slides on after the landing of the jump before, and
-/// a charge begun in the air does not hold it on its spot.
-const JUMP_SETTLE_LIMIT_SECONDS: f64 = 1.0;
 const JUMP_CHARGE_CEILING_MILLISECONDS: i32 = 2000;
 
 /// A jump is aimed near-exactly, not to the walking band: the alignment
@@ -2966,7 +2962,7 @@ impl NavigationController {
                 // character: it is not a run for the jump to take along.
                 let walk_goes_on = self.client_walk_stopped == Some(automation.pass_unix_ms());
                 let settles = (snapshot.is_airborne || snapshot.is_moving)
-                    && self.action_elapsed < JUMP_SETTLE_LIMIT_SECONDS
+                    && self.action_elapsed < standing_jump::SETTLE_LIMIT_SECONDS
                     && !standing_jump::is_under_way(&automation.move_report());
                 if walk_goes_on || settles {
                     "Standing still for the jump.".clone_into(&mut self.voice.status);
@@ -3075,8 +3071,9 @@ impl NavigationController {
     /// the jump charges to `power` and leaves, and the waypoint's direction
     /// is pressed once the charge has begun, so the character stands on its
     /// spot until it leaves ([`standing_jump`]). The route has let go of its
-    /// own walk before, so its jump is a standing one; a character something
-    /// else still moves takes that along, its key pressed first. The key
+    /// own walk before, so its jump is a standing one; only a move the client
+    /// still carries out for someone else (`/motor`) is taken along, the
+    /// jump's key pressed first. The key
     /// stays held until the character is down again or the route lets go of
     /// the jump. A standing jump the client refuses presses nothing.
     fn begin_route_jump(

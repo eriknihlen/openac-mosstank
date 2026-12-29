@@ -226,6 +226,9 @@ pub struct FakeHost {
     pub intents: Vec<MovementIntent>,
     /// How many times the movement keys were let go.
     pub clear_movement_count: usize,
+    /// The held movement keys are what moves the character: it stands once
+    /// they are cleared.
+    pub moves_on_held_keys: bool,
     /// The selection.
     pub selection: SelectionState,
     /// The item state.
@@ -343,6 +346,7 @@ impl FakeHost {
             },
             intents: Vec::new(),
             clear_movement_count: 0,
+            moves_on_held_keys: false,
             selection: SelectionState::default(),
             item_state: ItemState::default(),
             owned_items: Vec::new(),
@@ -527,6 +531,9 @@ impl MetaHost for FakeHost {
 
     fn clear_movement_intent(&mut self) -> NavigationStatus {
         self.clear_movement_count += 1;
+        if self.moves_on_held_keys {
+            self.navigation.is_moving = false;
+        }
         NavigationStatus::Accepted
     }
 

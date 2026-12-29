@@ -13,7 +13,7 @@
 
 use ac_plugin_abi::TICK_SECONDS;
 use ac_plugin_abi::navigation::{MoveReport, MoveState, NavigationSnapshot};
-use ac_plugin_abi::world::Position;
+use ac_plugin_abi::world::{METRES_PER_MAP_UNIT, Position};
 
 /// The least power that lifts the character off the ground; the client
 /// gives a weaker jump no speed upward at all.
@@ -46,9 +46,14 @@ pub fn is_under_way(report: &MoveReport) -> bool {
     report.travel.state == MoveState::Moving || report.strafe.state == MoveState::Moving
 }
 
-/// How far from where it was asked for a jump may end and still count as on
-/// the spot, metres: a jump of the shortest standing charge goes further in
-/// every direction.
+/// How long a jump at most waits for the character to stand still first: it
+/// bounces and slides on after a landing, and a charge begun in the air does
+/// not hold it on its spot.
+pub const SETTLE_LIMIT_SECONDS: f64 = 1.0;
+
+/// How far from where it was asked for, over the ground or up and down, a
+/// jump may end and still count as on the spot, metres: a jump of the
+/// shortest standing charge goes further in every direction.
 const SPOT_METERS: f64 = 0.5;
 /// A stretch without a look this long may hide a whole jump, milliseconds:
 /// the lowest one the client makes stays up for longer.
@@ -144,9 +149,11 @@ impl JumpWatch {
         }
     }
 
-    /// Whether the character is still where the jump was asked for.
+    /// Whether the character is still where the jump was asked for: neither
+    /// beside it nor above or below it, as off a ledge.
     #[must_use]
     pub fn is_on_the_spot(&self, now: &Position) -> bool {
-        now.horizontal_distance_metres(&self.asked_at) <= SPOT_METERS
+        let height = (now.elevation - self.asked_at.elevation).abs() * METRES_PER_MAP_UNIT;
+        now.horizontal_distance_metres(&self.asked_at) <= SPOT_METERS && height <= SPOT_METERS
     }
 }

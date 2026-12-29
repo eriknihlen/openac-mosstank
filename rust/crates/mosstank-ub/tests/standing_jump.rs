@@ -339,3 +339,91 @@ fn a_tap_is_over_without_leaving_the_ground() {
     assert_eq!(client.jumps_begun(), 1);
     assert!(rig.messages().is_empty(), "{:?}", rig.messages());
 }
+
+/// The client's own running standing jump at 300 ms.
+fn own_jump(pass: f32) -> BodyClient {
+    let mut own = BodyClient::new();
+    own.jump_leaving_at(0.3, motor::MovePace::Run);
+    for _ in 0..(5.0 / pass) as usize {
+        own.pass(pass, |_, _| {});
+    }
+    own
+}
+
+/// Autorun cannot be told from coming to a stop, so its jump is a standing
+/// one: it ends the run and leaves from there, as far as any other.
+#[test]
+fn a_jump_on_autorun_is_a_standing_one() {
+    for pass in [0.010, 0.016, 0.033] {
+        let mut client = BodyClient::new();
+        let mut rig = Rig::new();
+        client.auto_run = true;
+        run(&mut rig, &mut client, pass, 1.0);
+        assert!(client.distance() > 5.0, "at {pass}: runs");
+        assert!(!client.snapshot().is_moving, "the client does not say so");
+        rig.ub("jumpw 300");
+        while !client.is_charging() {
+            run(&mut rig, &mut client, pass, pass);
+        }
+        client.mark();
+        run(&mut rig, &mut client, pass, 5.0);
+        assert!(client.ground_covered() < 0.01, "at {pass}");
+        assert_near(client.flight(), own_jump(pass).flight(), "autorun");
+    }
+}
+
+#[test]
+fn a_jump_right_after_a_landing_stands_too() {
+    for pass in PASSES {
+        let mut client = BodyClient::new();
+        let mut rig = Rig::new();
+        rig.host.meta.navigation = client.snapshot();
+        rig.ub("jumpw 300");
+        while client.landed.is_none() {
+            run(&mut rig, &mut client, pass, pass);
+        }
+        rig.ub("jumpw 300");
+        while client.jumps_begun() < 2 {
+            run(&mut rig, &mut client, pass, pass);
+        }
+        client.mark();
+        run(&mut rig, &mut client, pass, 5.0);
+        // The last of the slide; the charge walked through is over 2 m.
+        let ground = client.ground_covered();
+        assert!(ground < 0.5, "at {pass}: {ground}");
+        assert!(client.flight().y > 10.0, "at {pass}");
+        assert_eq!(client.jumps_begun(), 2, "at {pass}");
+    }
+}
+
+/// On keys the plugin holds the jump is on the run, its keys down with it.
+#[test]
+fn a_jump_on_held_keys_is_a_running_one() {
+    let mut rig = Rig::new().at_heading(0.0);
+    rig.host.meta.navigation.is_moving = true;
+    rig.host.meta.moves_on_held_keys = true;
+    rig.ub("jumpw 300");
+    rig.tick(0.015);
+    assert_eq!(rig.host.jumps, [0.3]);
+    assert_eq!(rig.host.moves.len(), 1);
+}
+
+/// Off a ledge a jump can come down right below where it was asked for.
+#[test]
+fn an_unseen_jump_that_came_down_lower_is_not_made_again() {
+    for (drop_meters, jumps) in [(0.0, 2), (3.0, 1)] {
+        let mut rig = Rig::new().at_heading(0.0);
+        rig.ub("jumpw 100");
+        rig.tick(0.015);
+        rig.tick(0.015);
+        // One long pass, and the character is down again.
+        rig.services.passed_ms += 1_500;
+        rig.host.meta.navigation.position.north_south += 0.3 / 240.0;
+        rig.host.meta.navigation.position.elevation -= drop_meters / 240.0;
+        rig.host.move_report.jump_sequence = 1;
+        for _ in 0..40 {
+            rig.tick(0.015);
+        }
+        assert_eq!(rig.host.jumps.len(), jumps, "{drop_meters} m lower");
+    }
+}

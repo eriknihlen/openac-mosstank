@@ -445,3 +445,27 @@ fn a_route_jump_the_client_refuses_presses_no_key() {
     assert!(route.automation.moves.is_empty());
     assert_eq!(route.automation.posted_system_messages.len(), 1);
 }
+
+/// Off a ledge a jump can come down right below its point.
+#[test]
+fn an_unseen_route_jump_that_came_down_lower_is_not_made_again() {
+    for (rise_meters, jumps) in [(0.0, 2), (-3.0, 1), (2.0, 1)] {
+        let mut jump = waypoint(RouteWaypointType::Jump, position(0.0, 0.0));
+        jump.jump_charge_milliseconds = 100;
+        let client = FakeAutomation::at(common::snapshot(position(0.0, 0.0)));
+        let mut route = rig(client, RouteMode::Once, vec![jump]);
+        route.frame(0.05);
+        route.frame(0.05);
+        // One long pass, and the character is down again.
+        route.automation.pass_ms += 1_500;
+        let position = &mut route.automation.navigation_snapshot.position;
+        position.north_south += 0.3 / 240.0;
+        position.elevation += rise_meters / 240.0;
+        route.automation.move_report.jump_sequence = 1;
+        for _ in 0..12 {
+            route.frame(0.05);
+        }
+        assert_eq!(route.automation.jumps.len(), jumps, "{rise_meters} m up");
+        assert!(route.automation.posted_system_messages.is_empty());
+    }
+}
