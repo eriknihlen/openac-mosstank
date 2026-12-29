@@ -18,7 +18,7 @@ use common::{FakeAutomation, Rig, position, rig, waypoint};
 use mosstank_formats::route::{
     ClientPathing, RouteJumpDirection, RouteMode, RouteWaypoint, RouteWaypointType,
 };
-use mosstank_nav::standing_jump::{JumpWatch, Outcome};
+use mosstank_nav::standing_jump::{JumpWatch, KeylessJump, Outcome};
 
 const PASSES: [f32; 7] = [0.004, 0.010, 0.016, 0.033, 0.05, 0.1, 0.18];
 const RULE_PASS_SECONDS: f64 = 0.293;
@@ -155,6 +155,9 @@ impl Walk {
         if stopped {
             self.call(|rig| rig.stop_for_macro_stop());
         } else {
+            self.call(|rig| {
+                rig.anchor();
+            });
             // A macro that starts takes its first pass at once.
             self.since_rule_pass = RULE_PASS_SECONDS;
         }
@@ -330,20 +333,130 @@ fn a_turn_lost_in_the_air_does_not_jump_again() {
                         walk.lose_turn(true);
                     }
                     walk.run(pass, 3.0);
-                    // Lost as it leaves, the key can take the leap with it;
-                    // still on the spot, the character may then jump again.
-                    let leapt = walk.client.distance() > 0.5;
                     walk.blocked = false;
                     walk.lose_turn(false);
                     walk.run(pass, 5.0);
-                    // The body's own first step in the air is up to 33 ms off.
-                    assert!(leapt || after < 0.04, "{what}");
-                    let most = if leapt { 1 } else { 2 };
-                    assert!(walk.client.jumps_begun() <= most, "{what}");
+                    assert_one_leap(&walk, hold, pass, after < 0.04, &what);
                     assert!(walk.is_done(), "{what}");
-                    assert!(walk.said().is_empty(), "{what}: {:?}", walk.said());
                 }
             }
+        }
+    }
+}
+
+/// The character has made the route's leap, and made it once. Its key let go
+/// of right after take-off (`early`), before the body's own first step in the
+/// air, up to 33 ms later, takes the leap with it: that one comes down on the
+/// spot, and the leap is a second jump.
+fn assert_one_leap(walk: &Walk, hold: i32, pass: f32, early: bool, what: &str) {
+    let power = hold as f32 / 1000.0;
+    let own = own_jump(power, motor::MovePace::Run, pass).flight().y;
+    let went = walk.client.distance();
+    // The slide after the landing comes on top; a second leap would too.
+    assert!(
+        went > own * 0.75 && went < own * 1.7,
+        "{what}: went {went:.2} m for {own:.2}, {} jumps",
+        walk.client.jumps_begun()
+    );
+    let most = if early { 2 } else { 1 };
+    assert!(walk.client.jumps_begun() <= most, "{what}");
+    assert!(walk.said().is_empty(), "{what}: {:?}", walk.said());
+}
+
+/// The macro stopped once the jump has left, and started again: the jump
+/// point is done, and the route goes on from the far side.
+#[test]
+fn a_macro_stopped_in_the_leap_does_not_leap_again() {
+    let mut wrong = Vec::new();
+    for hold in [300, 600, 1000] {
+        // How long the character is in the air.
+        let mut air = Walk::jump(hold, false);
+        air.until(0.010, "take-off", |walk| walk.client.is_airborne());
+        let up = air.client.wall_ms;
+        air.until(0.010, "landing", |walk| walk.client.landed.is_some());
+        let air = (air.client.wall_ms - up) as f32 / 1000.0;
+        for pass in [0.004f32, 0.010, 0.016, 0.033, 0.1] {
+            for stop in [
+                0.0,
+                0.02,
+                0.05,
+                air / 2.0,
+                air - 0.05,
+                air + 0.03,
+                air + 0.1,
+            ] {
+                for gap in [0.03f32, 0.1, 0.5, 3.0] {
+                    let what =
+                        format!("{hold} ms, {pass}, stopped {stop:.2} s after take-off, gap {gap}");
+                    let mut walk = Walk::jump(hold, false);
+                    let mut far = walk.client.snapshot().position;
+                    far.north_south += 60.0 / 240.0;
+                    walk.rig
+                        .settings
+                        .waypoints
+                        .push(waypoint(RouteWaypointType::Point, far));
+                    walk.until(pass, "take-off", |walk| walk.client.is_airborne());
+                    walk.run(pass, stop);
+                    walk.stop_macro(true);
+                    walk.run(pass, gap);
+                    walk.stop_macro(false);
+                    walk.run(pass, 10.0);
+                    let own = own_jump(hold as f32 / 1000.0, motor::MovePace::Run, pass)
+                        .flight()
+                        .y;
+                    let went = walk.client.distance();
+                    let most = if stop < 0.04 { 2 } else { 1 };
+                    if went < own * 0.75
+                        || went > own * 1.7
+                        || walk.client.jumps_begun() > most
+                        || walk.rig.index() != 1
+                        || !walk.said().is_empty()
+                    {
+                        wrong.push(format!(
+                            "{what}: went {went:.2} m for {own:.2}, {} jumps, at waypoint {}, {:?}",
+                            walk.client.jumps_begun(),
+                            walk.rig.index(),
+                            walk.said()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of 420:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+/// A circular or back-and-forth route starts at its nearest point whatever
+/// it did before: a stop in the leap leaves its place and its way as they
+/// are.
+#[test]
+fn a_macro_stopped_in_the_leap_leaves_other_routes_where_they_are() {
+    for mode in [RouteMode::Circular, RouteMode::Linear] {
+        for stop in [0.0f32, 0.3, 1.5] {
+            let client = BodyClient::new();
+            let here = client.snapshot().position;
+            let route = vec![
+                waypoint(RouteWaypointType::Point, here),
+                jump_here(&client, 300, false),
+            ];
+            let mut walk = Walk::new(client, route);
+            walk.rig.settings.mode = mode;
+            walk.until(0.016, "take-off", |walk| walk.client.is_airborne());
+            assert_eq!(walk.rig.index(), 1);
+            walk.run(0.016, stop);
+            // Landed, the jump point is done before the stop.
+            let before = (walk.rig.index(), walk.rig.controller.reversing());
+            walk.stop_macro(true);
+            walk.run(0.016, 3.0);
+            let after = (walk.rig.index(), walk.rig.controller.reversing());
+            assert_eq!(before, after, "{mode:?}, stopped after {stop}");
+            walk.stop_macro(false);
+            assert_eq!(walk.rig.index(), 0, "{mode:?}: the nearest point");
         }
     }
 }
@@ -600,5 +713,30 @@ fn the_flight_of_another_jump_is_not_the_jumps_own() {
         let mut watch = watch.clone();
         watch.look(&air, &flight, 10, true);
         assert_eq!(watch.outcome(&here), outcome, "{flight:?}");
+    }
+}
+
+/// A leap well on its way when its key is let go of, and stopped by a wall
+/// then, has leapt all the same; only one that never got going has not.
+#[test]
+fn a_leap_that_hits_a_wall_is_not_taken_for_a_hop() {
+    let before = MoveReport::default();
+    let after = MoveReport {
+        jump_sequence: 1,
+        ..MoveReport::default()
+    };
+    for (meters, leapt) in [(3.0, true), (0.3, false)] {
+        let mut watch = JumpWatch::new(position(0.0, 0.0), &before, 0, false);
+        let mut there = common::snapshot(position(0.0, meters / 240.0));
+        there.is_airborne = true;
+        watch.look(&there, &after, 10, true);
+        let mut jump = KeylessJump::new(watch, &there.position, 10);
+        // The wall: it goes no further, and drops down.
+        let mut seen = None;
+        for pass in 1..60 {
+            there.is_airborne = pass < 50;
+            seen = seen.or(jump.leapt(&there, 10 + pass * 16));
+        }
+        assert_eq!(seen, Some(leapt), "{meters} m");
     }
 }

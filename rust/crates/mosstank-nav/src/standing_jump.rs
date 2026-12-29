@@ -245,7 +245,69 @@ impl JumpWatch {
     /// beside it nor above or below it, as off a ledge.
     #[must_use]
     pub fn is_on_the_spot(&self, now: &Position) -> bool {
-        let height = (now.elevation - self.asked_at.elevation).abs() * METRES_PER_MAP_UNIT;
-        now.horizontal_distance_metres(&self.asked_at) <= SPOT_METERS && height <= SPOT_METERS
+        now.horizontal_distance_metres(&self.asked_at) <= SPOT_METERS
+            && self.height_from(now) <= SPOT_METERS
+    }
+
+    /// How far above or below where the jump was asked for, metres.
+    fn height_from(&self, now: &Position) -> f64 {
+        (now.elevation - self.asked_at.elevation).abs() * METRES_PER_MAP_UNIT
+    }
+}
+
+/// How long after its key was let go of a jump in the air is first looked
+/// at, milliseconds. The body takes the key's end at its next step, which the
+/// client makes up to 67 ms later at full speed, or at its next pass.
+const KEY_GONE_MS: i64 = 100;
+/// How far a jump that takes the character along moves it after that, metres.
+const LEAP_METERS: f64 = 0.1;
+
+/// Watches a jump whose key was let go of in the air. Mostly it goes on as
+/// the leap it was; but with the key gone before the body's first step in the
+/// air, it only goes up and down.
+#[derive(Debug, Clone)]
+pub struct KeylessJump {
+    watch: JumpWatch,
+    let_go_ms: i64,
+    /// The jump had taken the character along before its key was let go of.
+    on_its_way: bool,
+    seen_at: Option<Position>,
+}
+
+impl KeylessJump {
+    /// `watch`'s jump, its key let go of in the pass `pass_ms` with the
+    /// character at `now`.
+    #[must_use]
+    pub fn new(watch: JumpWatch, now: &Position, pass_ms: i64) -> Self {
+        Self {
+            on_its_way: now.horizontal_distance_metres(&watch.asked_at) > SPOT_METERS,
+            watch,
+            let_go_ms: pass_ms,
+            seen_at: None,
+        }
+    }
+
+    /// One look: whether the jump leapt, or `None` while that cannot be told.
+    pub fn leapt(&mut self, snapshot: &NavigationSnapshot, pass_ms: i64) -> Option<bool> {
+        if self.on_its_way {
+            return Some(true);
+        }
+        let now = &snapshot.position;
+        if snapshot.is_airborne {
+            if self.seen_at.is_none() && pass_ms - self.let_go_ms >= KEY_GONE_MS {
+                self.seen_at = Some(now.clone());
+            }
+            let seen_at = self.seen_at.as_ref()?;
+            return (now.horizontal_distance_metres(seen_at) > LEAP_METERS).then_some(true);
+        }
+        Some(match &self.seen_at {
+            // It has come down, and in the air it went nowhere; off a ledge
+            // it is gone from its spot all the same.
+            Some(seen_at) => {
+                now.horizontal_distance_metres(seen_at) > LEAP_METERS
+                    || self.watch.height_from(now) > SPOT_METERS
+            }
+            None => !self.watch.is_on_the_spot(now),
+        })
     }
 }
