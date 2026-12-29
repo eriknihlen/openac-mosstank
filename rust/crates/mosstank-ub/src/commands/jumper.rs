@@ -11,7 +11,7 @@
 use mosstank_automation::heading::{normalize_heading, signed_heading_delta};
 use mosstank_automation::locks::ActionLockKind;
 use mosstank_formats::route::RouteJumpDirection;
-use mosstank_nav::standing_jump::{self, JumpWatch, Outcome};
+use mosstank_nav::standing_jump::{self, JumpWait, JumpWatch, Outcome, Ready};
 use openac_plugin_compat::number;
 
 use super::call::UbCall;
@@ -122,8 +122,8 @@ pub struct CommandJump {
     keys_wait_since: Option<i64>,
     /// The character runs on movement keys the plugin held.
     on_held_keys: bool,
-    /// How long the jump has waited for the character to stand still.
-    settle_elapsed: f64,
+    /// The wait before the jump is asked for.
+    wait: JumpWait,
     /// The keys went down before the charge: they move the character until
     /// the jump leaves.
     keys_walk: bool,
@@ -167,6 +167,10 @@ impl CommandJump {
             }
             return;
         }
+        // A jump or turn still under way is put aside, its keys with it.
+        if self.active {
+            self.release_keys(call);
+        }
         let resolved = request.direction.unwrap_or(RouteJumpDirection::Forward);
         self.heading = normalize_heading(request.heading);
         // A caller that names its keys outright holds exactly those;
@@ -202,7 +206,7 @@ impl CommandJump {
         self.keys_wait_since = None;
         self.keys_walk = false;
         self.on_held_keys = false;
-        self.settle_elapsed = 0.0;
+        self.wait = JumpWait::default();
         self.turn_landing = false;
         self.charge_seconds = if self.exact {
             mosstank_nav::jump_power::charge_seconds(request.milliseconds)
@@ -388,15 +392,27 @@ impl CommandJump {
                 }
             }
 
-            if self.waits_to_stand(call, &snapshot) {
-                self.settle_elapsed += elapsed_seconds.max(0.0);
-                return true;
+            match self.ready(call, &snapshot, elapsed_seconds) {
+                Ready::Ask => {}
+                Ready::Wait => {
+                    // Its own turn is over; the turn key would go on.
+                    if self.turn == JumpTurn::HeldKeys {
+                        call.host.clear_movement_intent();
+                    }
+                    return true;
+                }
+                Ready::Never => {
+                    self.release_keys(call);
+                    self.fail(call, "Jump command was refused by the host.");
+                    return false;
+                }
             }
-            self.watch = JumpWatch::new(
-                snapshot.position.clone(),
-                &call.host.move_report(),
-                call.services.now_utc_ms(),
-            );
+            let (asked_at, pass) = (snapshot.position.clone(), call.services.now_utc_ms());
+            self.watch = if self.exact {
+                JumpWatch::new(asked_at, &call.host.move_report(), pass, !self.leans())
+            } else {
+                JumpWatch::on_held_key(asked_at, pass)
+            };
             self.charging = if self.exact {
                 self.begin_exact(call)
             } else {
@@ -407,6 +423,7 @@ impl CommandJump {
                 self.fail(call, "Jump command was refused by the host.");
                 return false;
             }
+            self.wait = JumpWait::default();
             self.elapsed = 0.0;
             self.released = false;
             self.attempt += 1;
@@ -517,32 +534,43 @@ impl CommandJump {
         true
     }
 
-    /// Whether the jump waits for the character to stand still: it still
-    /// bounces or slides after a landing. A character on keys the plugin
-    /// held does not wait, and its keys are let go of for the jump's own.
-    fn waits_to_stand(&mut self, call: &mut UbCall<'_>, snapshot: &NavigationSnapshot) -> bool {
-        let leans = self.intent.forward
+    /// Whether a movement key goes with the jump.
+    fn leans(&self) -> bool {
+        self.intent.forward
             || self.intent.backward
             || self.intent.strafe_left
-            || self.intent.strafe_right;
+            || self.intent.strafe_right
+    }
+
+    /// Whether the jump can be asked for now: no other jump is charging or in
+    /// the air, and a character that is to stand has stopped sliding after a
+    /// landing. One on keys the plugin held does not stand, and its keys are
+    /// let go of for the jump's own.
+    fn ready(
+        &mut self,
+        call: &mut UbCall<'_>,
+        snapshot: &NavigationSnapshot,
+        elapsed: f64,
+    ) -> Ready {
+        let report = call.host.move_report();
         self.on_held_keys = false;
-        if !self.exact
-            || !leans
-            || !standing_jump::can_charge_first(self.power)
-            || standing_jump::is_under_way(&call.host.move_report())
+        let mut slides = false;
+        if snapshot.is_moving
+            && !snapshot.is_airborne
+            && !report.jump_charging
+            && self.exact
+            && self.leans()
+            && standing_jump::can_charge_first(self.power)
+            && !standing_jump::is_under_way(&report)
         {
-            return false;
-        }
-        let mut slides = snapshot.is_moving;
-        if slides {
             // The client says moving for held keys and for a body with a
             // speed of its own: without the keys only the slide is left.
             call.host.clear_movement_intent();
             slides = call.host.navigation().is_moving;
             self.on_held_keys = !slides && self.turn != JumpTurn::HeldKeys;
         }
-        (slides || (snapshot.is_airborne && !self.on_held_keys))
-            && self.settle_elapsed < standing_jump::SETTLE_LIMIT_SECONDS
+        self.wait
+            .look(&report, snapshot.is_airborne, slides, elapsed)
     }
 
     /// Asks the client for the jump at its exact power. A standing

@@ -46,10 +46,70 @@ pub fn is_under_way(report: &MoveReport) -> bool {
     report.travel.state == MoveState::Moving || report.strafe.state == MoveState::Moving
 }
 
-/// How long a jump at most waits for the character to stand still first: it
-/// bounces and slides on after a landing, and a charge begun in the air does
-/// not hold it on its spot.
-pub const SETTLE_LIMIT_SECONDS: f64 = 1.0;
+/// How long a jump at most waits for the client to end the charge of another
+/// one: a full charge takes a second, and the client's clock for it can stand
+/// still for good on a character that has been in the world for days.
+const CHARGE_LIMIT_SECONDS: f64 = 3.0;
+/// How long a jump at most waits for the character to come down.
+const AIR_LIMIT_SECONDS: f64 = 5.0;
+/// How long a jump at most waits for the character to stand still: it slides
+/// on after a landing.
+const SETTLE_LIMIT_SECONDS: f64 = 1.0;
+
+/// Whether a jump can be asked for now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ready {
+    /// Not yet.
+    Wait,
+    /// Now.
+    Ask,
+    /// The client has not taken it for as long as it is waited for.
+    Never,
+}
+
+/// The wait before a jump is asked for. The client charges one jump at a time
+/// and refuses another meanwhile, a charge begun in the air does not hold the
+/// character on its spot, and the flight under way is another jump's.
+#[derive(Debug, Clone, Default)]
+pub struct JumpWait {
+    refused: f64,
+    airborne: f64,
+    sliding: f64,
+}
+
+impl JumpWait {
+    /// One look, `elapsed` seconds after the one before. `slides` is whether
+    /// the character still moves by itself on the ground.
+    pub fn look(
+        &mut self,
+        report: &MoveReport,
+        is_airborne: bool,
+        slides: bool,
+        elapsed: f64,
+    ) -> Ready {
+        let elapsed = elapsed.max(0.0);
+        if self.refused >= CHARGE_LIMIT_SECONDS {
+            Ready::Never
+        } else if report.jump_charging {
+            self.refused += elapsed;
+            Ready::Wait
+        } else if is_airborne && self.airborne < AIR_LIMIT_SECONDS {
+            self.airborne += elapsed;
+            Ready::Wait
+        } else if slides && self.sliding < SETTLE_LIMIT_SECONDS {
+            self.sliding += elapsed;
+            Ready::Wait
+        } else {
+            Ready::Ask
+        }
+    }
+
+    /// The client refused the jump when it was asked: it is waited for as for
+    /// a charge.
+    pub fn refused(&mut self, elapsed: f64) {
+        self.refused += elapsed.max(0.0);
+    }
+}
 
 /// How far from where it was asked for, over the ground or up and down, a
 /// jump may end and still count as on the spot, metres: a jump of the
@@ -78,14 +138,19 @@ pub enum Outcome {
 /// Watches one jump from the moment it is asked for.
 ///
 /// The client counts a jump when it is asked for, so its count alone says
-/// nothing of the ground being left. The air is looked for instead; but the
+/// nothing of the ground being left; it says which jump is in the air, as one
+/// asked for by somebody else counts too. The air is looked for; but the
 /// looks can have a gap that a whole jump fits in (one long pass of the
 /// client, or a route that lost its turn), and a jump missed so must not be
 /// made again from where it came down.
 #[derive(Debug, Clone, Default)]
 pub struct JumpWatch {
     asked_at: Position,
-    sequence: i64,
+    /// The client's number for this jump; `None` for one charged on the held
+    /// jump key, which it does not count.
+    sequence: Option<i64>,
+    /// No movement key goes with it: it comes down where it left.
+    straight_up: bool,
     looked_ms: i64,
     let_go: bool,
     airborne: bool,
@@ -93,20 +158,40 @@ pub struct JumpWatch {
 }
 
 impl JumpWatch {
-    /// A jump about to be asked for from `asked_at` in the pass `pass_ms`.
+    /// A jump about to be asked for from `asked_at` in the pass `pass_ms`,
+    /// with the report as it was before.
     #[must_use]
-    pub fn new(asked_at: Position, report: &MoveReport, pass_ms: i64) -> Self {
+    pub fn new(asked_at: Position, before: &MoveReport, pass_ms: i64, straight_up: bool) -> Self {
         Self {
             asked_at,
-            sequence: report.jump_sequence,
+            sequence: Some(before.jump_sequence + 1),
+            looked_ms: pass_ms,
+            straight_up,
+            ..Self::default()
+        }
+    }
+
+    /// A jump about to be charged on the held jump key.
+    #[must_use]
+    pub fn on_held_key(asked_at: Position, pass_ms: i64) -> Self {
+        Self {
+            asked_at,
             looked_ms: pass_ms,
             ..Self::default()
         }
     }
 
-    /// One look. `released` is whether the charge is over by the plugin's
-    /// own count; before it, only the client's word makes the air the
-    /// jump's.
+    /// Whether the client has yet to let go of this jump.
+    #[must_use]
+    pub fn is_charging(&self, report: &MoveReport) -> bool {
+        !self.let_go
+            && self.sequence.is_none_or(|own| {
+                report.jump_sequence < own || (report.jump_sequence == own && report.jump_charging)
+            })
+    }
+
+    /// One look. `released` is whether the plugin has let go of the held jump
+    /// key, which makes the air the jump's when the client does not count it.
     pub fn look(
         &mut self,
         snapshot: &NavigationSnapshot,
@@ -114,8 +199,12 @@ impl JumpWatch {
         pass_ms: i64,
         released: bool,
     ) {
-        self.let_go = report.jump_sequence != self.sequence && !report.jump_charging;
-        self.airborne |= snapshot.is_airborne && (released || self.let_go);
+        self.let_go = !self.is_charging(report);
+        self.airborne |= snapshot.is_airborne
+            && match self.sequence {
+                Some(own) => self.let_go && report.jump_sequence == own,
+                None => released,
+            };
         self.gap |= self.let_go && pass_ms - self.looked_ms >= UNSEEN_JUMP_MS;
         self.looked_ms = pass_ms;
     }
@@ -140,6 +229,9 @@ impl JumpWatch {
             Outcome::Jumped
         } else if !self.let_go {
             Outcome::Charging
+        } else if self.gap && self.straight_up {
+            // Where it stands says nothing of a jump that goes nowhere.
+            Outcome::Jumped
         } else if self.is_on_the_spot(now) {
             Outcome::OnTheSpot
         } else if self.gap {

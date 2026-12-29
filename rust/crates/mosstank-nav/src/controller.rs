@@ -37,7 +37,7 @@ use openac_plugin_compat::number::{format_f32, format_f64};
 
 use crate::client::{self, NavigationAutomation, UbLine, UbLineState};
 use crate::jump_power;
-use crate::standing_jump::{self, JumpWatch, Outcome};
+use crate::standing_jump::{self, JumpWait, JumpWatch, Outcome, Ready};
 
 const CHAT_INITIAL_DELAY_SECONDS: f64 = 0.2;
 
@@ -308,6 +308,7 @@ pub struct NavigationController {
     jump_released: bool,
     jump_aligned: bool,
     jump_watch: JumpWatch,
+    jump_wait: JumpWait,
     jump_charge_elapsed: f64,
     jump_release_elapsed: f64,
     /// Whether the client has been asked for this waypoint's jump.
@@ -537,6 +538,7 @@ impl NavigationController {
             jump_released: false,
             jump_aligned: false,
             jump_watch: JumpWatch::default(),
+            jump_wait: JumpWait::default(),
             jump_charge_elapsed: 0.0,
             jump_release_elapsed: 0.0,
             jump_asked: false,
@@ -1059,7 +1061,7 @@ impl NavigationController {
         if self.follow_held {
             self.follow_next_ask = 0.0;
         }
-        self.stop_route_jump_move(automation);
+        self.let_go_of_jump(automation);
         self.mover.stop_for_lost_turn(automation);
     }
 
@@ -2961,16 +2963,45 @@ impl NavigationController {
                 // The route's own walk, stopped in this pass, still moves the
                 // character: it is not a run for the jump to take along.
                 let walk_goes_on = self.client_walk_stopped == Some(automation.pass_unix_ms());
-                let settles = (snapshot.is_airborne || snapshot.is_moving)
-                    && self.action_elapsed < standing_jump::SETTLE_LIMIT_SECONDS
-                    && !standing_jump::is_under_way(&automation.move_report());
-                if walk_goes_on || settles {
-                    "Standing still for the jump.".clone_into(&mut self.voice.status);
+                let report = automation.move_report();
+                let slides = snapshot.is_moving && !standing_jump::is_under_way(&report);
+                let ready =
+                    self.jump_wait
+                        .look(&report, snapshot.is_airborne, slides, elapsed_seconds);
+                if ready == Ready::Never {
+                    let why = if report.jump_charging {
+                        "the client still charges an earlier one"
+                    } else {
+                        "the client refused it"
+                    };
+                    client::post(
+                        automation,
+                        &format!(
+                            "{} The route's jump was not made: {why}; going on.",
+                            client::CHAT_TAG
+                        ),
+                    );
+                    self.complete_action(automation, settings);
+                    return true;
+                }
+                if walk_goes_on || ready == Ready::Wait {
+                    if report.jump_charging {
+                        "Waiting for an earlier jump."
+                    } else {
+                        "Standing still for the jump."
+                    }
+                    .clone_into(&mut self.voice.status);
                     return true;
                 }
                 let direction = waypoint.jump_direction;
                 let hold_shift = waypoint.jump_hold_shift;
-                self.begin_route_jump(automation, snapshot, direction, hold_shift, power);
+                if !self
+                    .begin_route_jump(automation, snapshot, &report, direction, hold_shift, power)
+                {
+                    self.jump_wait.refused(elapsed_seconds);
+                    "Waiting for the client to take the jump.".clone_into(&mut self.voice.status);
+                    return true;
+                }
             }
             self.jump_charge_elapsed += elapsed_seconds;
             if self.jump_charge_elapsed < jump_power::charge_seconds(effective_charge_milliseconds)
@@ -3073,19 +3104,18 @@ impl NavigationController {
     /// spot until it leaves ([`standing_jump`]). The route has let go of its
     /// own walk before, so its jump is a standing one; only a move the client
     /// still carries out for someone else (`/motor`) is taken along, the
-    /// jump's key pressed first. The key
-    /// stays held until the character is down again or the route lets go of
-    /// the jump. A standing jump the client refuses presses nothing.
+    /// jump's key pressed with it. The key stays held until the character is
+    /// down again or the route lets go of the jump. One the client refuses
+    /// (false) presses nothing and is no attempt.
     fn begin_route_jump(
         &mut self,
         automation: &mut dyn NavigationAutomation,
         snapshot: &NavigationSnapshot,
+        report: &MoveReport,
         direction: RouteJumpDirection,
         hold_shift: bool,
         power: f32,
-    ) {
-        self.jump_asked = true;
-        self.jump_attempt += 1;
+    ) -> bool {
         let _ = automation.clear_movement_intent();
         self.mover.note_movement_intent(false);
         let direction = match direction {
@@ -3099,18 +3129,32 @@ impl NavigationController {
         } else {
             MovePace::Run
         };
-        let report = automation.move_report();
+        if automation.jump(power) != NavigationStatus::Accepted {
+            return false;
+        }
         let pass = automation.pass_unix_ms();
-        self.jump_watch = JumpWatch::new(snapshot.position.clone(), &report, pass);
+        self.jump_watch = JumpWatch::new(snapshot.position.clone(), report, pass, false);
+        self.jump_wait = JumpWait::default();
+        self.jump_asked = true;
+        self.jump_attempt += 1;
         // The snapshot's own word of moving is not asked: with the route's
         // keys let go of it only tells of the slide after a landing.
-        let charge_first =
-            standing_jump::can_charge_first(power) && !standing_jump::is_under_way(&report);
-        if !charge_first {
+        if standing_jump::can_charge_first(power) && !standing_jump::is_under_way(report) {
+            self.jump_key_wait = Some((pass, direction, pace));
+        } else {
             self.press_jump_key(automation, direction, pace);
         }
-        if automation.jump(power) == NavigationStatus::Accepted && charge_first {
-            self.jump_key_wait = Some((pass, direction, pace));
+        true
+    }
+
+    /// Lets go of a jump the route has no turn for any more. One the client
+    /// still charges goes straight up without its key: it is no longer the
+    /// route's, which asks for its own when it has the turn again.
+    fn let_go_of_jump(&mut self, automation: &mut dyn NavigationAutomation) {
+        self.stop_route_jump_move(automation);
+        if self.jump_asked && self.jump_watch.is_charging(&automation.move_report()) {
+            self.jump_attempt -= 1;
+            self.reset_jump(automation);
         }
     }
 
@@ -3169,6 +3213,7 @@ impl NavigationController {
     fn clear_action(&mut self, automation: &mut dyn NavigationAutomation) {
         self.reset_jump(automation);
         self.jump_attempt = 0;
+        self.jump_wait = JumpWait::default();
         self.active_action = None;
         self.action_elapsed = 0.0;
         self.retry_elapsed = 0.0;
@@ -3201,7 +3246,7 @@ impl NavigationController {
     }
 
     fn stop_movement(&mut self, automation: &mut dyn NavigationAutomation) {
-        self.stop_route_jump_move(automation);
+        self.let_go_of_jump(automation);
         self.stop_walking(automation);
     }
 

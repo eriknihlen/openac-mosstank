@@ -21,6 +21,17 @@ const PASSES: [f32; 8] = [0.004, 0.010, 0.015, 0.016, 0.033, 0.05, 0.1, 0.18];
 /// One plugin tick: the rig's client answers for the body, and what the tick
 /// asked for goes to the body.
 fn tick(rig: &mut Rig, client: &mut BodyClient, seconds: f64) {
+    ask(rig, client, |rig| {
+        rig.tick(seconds);
+    });
+}
+
+/// `/ub <line>`, and what it asks for at once goes to the body.
+fn say(rig: &mut Rig, client: &mut BodyClient, line: &str) {
+    ask(rig, client, |rig| rig.ub(line));
+}
+
+fn ask(rig: &mut Rig, client: &mut BodyClient, call: impl FnOnce(&mut Rig)) {
     let refuses = client.is_charging();
     rig.host.meta.navigation = client.snapshot();
     rig.host.move_report = client.report();
@@ -35,7 +46,7 @@ fn tick(rig: &mut Rig, client: &mut BodyClient, seconds: f64) {
     rig.host.faced_headings.clear();
     // The rig's own tick adds the same to it every time.
     rig.services.passed_ms = client.wall_ms;
-    rig.tick(seconds);
+    call(rig);
     for heading in rig.host.faced_headings.clone() {
         client.face(heading);
     }
@@ -58,6 +69,24 @@ fn run(rig: &mut Rig, client: &mut BodyClient, pass: f32, seconds: f32) {
     for _ in 0..(seconds / pass).ceil() as usize {
         client.pass(pass, |client, seconds| tick(rig, client, seconds));
     }
+}
+
+/// Passes of `pass` seconds until `done`, and no more than twenty seconds of
+/// them.
+fn until(
+    rig: &mut Rig,
+    client: &mut BodyClient,
+    pass: f32,
+    what: &str,
+    done: impl Fn(&BodyClient) -> bool,
+) {
+    for _ in 0..(20.0 / pass) as usize {
+        if done(client) {
+            return;
+        }
+        run(rig, client, pass, pass);
+    }
+    panic!("at {pass}: no {what} within twenty seconds");
 }
 
 /// `/ub <line>` said to a standing character, until it is long over.
@@ -310,7 +339,7 @@ fn a_charge_the_client_never_ends_is_reported_and_not_counted_as_a_jump() {
     rig.clear_messages();
     rig.host.meta.navigation = client.snapshot();
     rig.ub("jumpsw 300");
-    run(&mut rig, &mut client, 0.010, 7.0);
+    run(&mut rig, &mut client, 0.010, 10.0);
 
     assert!(client.is_charging());
     assert!(client.took_off.is_none());
@@ -321,10 +350,11 @@ fn a_charge_the_client_never_ends_is_reported_and_not_counted_as_a_jump() {
     );
     assert!(!thought_it_jumped(&rig));
 
-    // The command itself is free again: the next one is asked for.
+    // The command itself is free again: the next one waits for the client as
+    // long, and says so too.
     rig.clear_messages();
     rig.ub("jump 300");
-    run(&mut rig, &mut client, 0.010, 0.1);
+    run(&mut rig, &mut client, 0.010, 4.0);
     assert_eq!(
         rig.messages(),
         ["[UB] Jump command was refused by the host."]
@@ -362,9 +392,13 @@ fn a_jump_on_autorun_is_a_standing_one() {
         assert!(client.distance() > 5.0, "at {pass}: runs");
         assert!(!client.snapshot().is_moving, "the client does not say so");
         rig.ub("jumpw 300");
-        while !client.is_charging() {
-            run(&mut rig, &mut client, pass, pass);
-        }
+        until(
+            &mut rig,
+            &mut client,
+            pass,
+            "charge",
+            BodyClient::is_charging,
+        );
         client.mark();
         run(&mut rig, &mut client, pass, 5.0);
         assert!(client.ground_covered() < 0.01, "at {pass}");
@@ -379,13 +413,13 @@ fn a_jump_right_after_a_landing_stands_too() {
         let mut rig = Rig::new();
         rig.host.meta.navigation = client.snapshot();
         rig.ub("jumpw 300");
-        while client.landed.is_none() {
-            run(&mut rig, &mut client, pass, pass);
-        }
+        until(&mut rig, &mut client, pass, "landing", |client| {
+            client.landed.is_some()
+        });
         rig.ub("jumpw 300");
-        while client.jumps_begun() < 2 {
-            run(&mut rig, &mut client, pass, pass);
-        }
+        until(&mut rig, &mut client, pass, "second jump", |client| {
+            client.jumps_begun() == 2
+        });
         client.mark();
         run(&mut rig, &mut client, pass, 5.0);
         // The last of the slide; the charge walked through is over 2 m.
@@ -425,5 +459,89 @@ fn an_unseen_jump_that_came_down_lower_is_not_made_again() {
             rig.tick(0.015);
         }
         assert_eq!(rig.host.jumps.len(), jumps, "{drop_meters} m lower");
+    }
+}
+
+/// The macro's own jump lets go of the plugin's movement keys to turn on its
+/// own, so it stands even then: its key goes down a pass after the jump.
+#[test]
+fn a_vt_jump_on_held_keys_is_a_standing_one() {
+    let mut rig = Rig::new().at_heading(0.0);
+    rig.host.meta.navigation.is_moving = true;
+    rig.host.meta.moves_on_held_keys = true;
+    rig.with_call(|call, commands| commands.jump_mut().start(call, &JumpRequest::new(0.0, 300)));
+    rig.tick(0.015);
+    assert_eq!(rig.host.jumps, [0.3]);
+    assert!(rig.host.moves.is_empty());
+    rig.tick(0.015);
+    assert_eq!(rig.host.moves.len(), 1);
+}
+
+/// `/ub face` puts a jump under way aside, and its keys with it.
+#[test]
+fn a_face_in_a_jump_lets_go_of_its_keys() {
+    // In the charge with the key down, and in the air.
+    for after in [0.1f32, 0.5] {
+        let mut client = BodyClient::new();
+        let mut rig = Rig::new();
+        rig.host.meta.navigation = client.snapshot();
+        rig.ub("jumpw 300");
+        run(&mut rig, &mut client, 0.016, after);
+        say(&mut rig, &mut client, "face 0");
+        run(&mut rig, &mut client, 0.016, 10.0);
+        let went = client.distance();
+        assert!(went < 16.0, "face after {after} s: ran on for {went:.1} m");
+    }
+}
+
+/// One long pass hides a whole jump straight up, which comes down where it
+/// left: it has jumped, and is not made again.
+#[test]
+fn a_straight_jump_hidden_in_a_long_pass_is_not_made_again() {
+    let mut hidden = 0;
+    let mut twice = Vec::new();
+    for (line, last) in [("jump 100", 14), ("jump 200", 20), ("jump 300", 26)] {
+        for hitch in [0.6f32, 0.7, 0.8, 0.9, 1.0, 1.05, 1.1, 1.15, 1.2] {
+            for before in 1..last {
+                let mut client = BodyClient::new();
+                let mut rig = Rig::new();
+                rig.host.meta.navigation = client.snapshot();
+                rig.ub(line);
+                let mut seen = false;
+                for pass in 0..250 {
+                    let seconds = if pass == before { hitch } else { 0.016 };
+                    client.pass(seconds, |client, seconds| {
+                        seen |= client.is_airborne();
+                        tick(&mut rig, client, seconds);
+                    });
+                }
+                hidden += i32::from(!seen);
+                if client.jumps_begun() != 1 {
+                    twice.push(format!("{line}, a pass of {hitch} s after {before}"));
+                }
+            }
+        }
+    }
+    assert!(twice.is_empty(), "made twice: {twice:?}");
+    assert!(hidden > 0, "no pass hid a jump");
+}
+
+/// The client still charges a jump somebody else asked for: the command waits
+/// for it to be over, and its flight is not the command's.
+#[test]
+fn a_jump_asked_for_in_another_jumps_charge_waits_for_it() {
+    for (line, leap) in [("jumpw 300", true), ("jump 300", false)] {
+        let mut client = BodyClient::new();
+        let mut rig = Rig::new();
+        rig.ub("opt set Jumper.ThinkComplete true");
+        rig.clear_messages();
+        assert!(client.jump(0.6));
+        run(&mut rig, &mut client, 0.016, 0.1);
+        rig.ub(line);
+        run(&mut rig, &mut client, 0.016, 8.0);
+        assert!(rig.messages().is_empty(), "{line}: {:?}", rig.messages());
+        assert_eq!(client.jumps_begun(), 2, "{line}");
+        assert_eq!(client.distance() > 10.0, leap, "{line}");
+        assert!(thought_it_jumped(&rig), "{line}");
     }
 }

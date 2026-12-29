@@ -399,10 +399,16 @@ impl NavigationAutomation for FakeAutomation {
 
     fn jump(&mut self, power: f32) -> NavigationStatus {
         self.jumps.push(power);
+        if self.jump_status == NavigationStatus::Accepted {
+            self.move_report.jump_sequence += 1;
+            self.move_report.jump_charging = true;
+        }
         self.jump_status
     }
 
+    /// The client lets go of a jump into the air.
     fn move_report(&mut self) -> MoveReport {
+        self.move_report.jump_charging &= !self.navigation_snapshot.is_airborne;
         self.move_report.clone()
     }
 
