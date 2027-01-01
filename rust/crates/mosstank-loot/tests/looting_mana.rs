@@ -871,3 +871,156 @@ fn a_stone_left_in_a_corpse_that_closed_does_not_count_as_carried() {
     assert!(controller.tick(&mut world, 0.1, true));
     assert_eq!(world.picked, [DRAIN_STONE]);
 }
+
+/// Opens `corpse` again and works it through, its items answering as asked.
+fn work_again(
+    world: &mut World,
+    controller: &mut LootController,
+    locks: &SharedActionLocks,
+    corpse: u32,
+    held: Vec<InventoryItem>,
+) {
+    let opened = world.opened.len();
+    world.corpses = vec![chain_corpse(corpse, 3.0)];
+    for _ in 0..40 {
+        locks.borrow_mut().advance(0.5);
+        controller.tick(world, 0.5, true);
+        if world.opened.len() > opened {
+            break;
+        }
+    }
+    assert_eq!(world.opened.last(), Some(&corpse));
+    world.requested = corpse;
+    world.current = corpse;
+    assert!(controller.observe_corpse_opened(world));
+    world.contents = held;
+    for _ in 0..30 {
+        drain_pass(world, controller, locks);
+    }
+}
+
+#[test]
+fn a_reopened_corpse_gives_no_more_stones_than_wanted() {
+    let mut world = World::default();
+    let (mut controller, locks, _log) = drain_controller(&mut world);
+
+    let stones = |from: u32, count: u32| -> Vec<InventoryItem> {
+        (from..from + count)
+            .map(|id| InventoryItem {
+                object_id: id,
+                ..empty_stone()
+            })
+            .collect()
+    };
+    let first = stones(DRAIN_STONE + 0x20, 4);
+
+    // Four are decided on; the corpse closes with all of them in it.
+    world.corpses = vec![chain_corpse(DRAIN_CORPSE, 3.0)];
+    assert!(controller.tick(&mut world, 1.0, true));
+    world.requested = DRAIN_CORPSE;
+    world.current = DRAIN_CORPSE;
+    assert!(controller.observe_corpse_opened(&mut world));
+    world.contents = first.clone();
+    for _ in 0..12 {
+        controller.tick_identification(&mut world, 0.5);
+        answer_description(&mut world);
+    }
+    close_early(&mut world);
+
+    work_again(
+        &mut world,
+        &mut controller,
+        &locks,
+        DRAIN_CORPSE + 1,
+        stones(DRAIN_STONE + 0x40, 3),
+    );
+    assert_eq!(world.owned.len(), 3);
+    close_early(&mut world);
+
+    work_again(&mut world, &mut controller, &locks, DRAIN_CORPSE, first);
+    assert_eq!(world.owned.len(), 4);
+}
+
+#[test]
+fn a_reopened_corpse_keeps_its_donor_when_no_stone_is_empty_any_more() {
+    let mut world = World {
+        owned: vec![empty_stone()],
+        ..World::default()
+    };
+    let (mut controller, locks, _log) = drain_controller(&mut world);
+    let left = donor_with(DRAIN_DONOR + 1, "Lost Wand", 1500);
+
+    open_and_describe(&mut world, &mut controller, &locks, DRAIN_CORPSE, &left);
+    close_early(&mut world);
+    work_again(
+        &mut world,
+        &mut controller,
+        &locks,
+        DRAIN_CORPSE + 1,
+        vec![donor()],
+    );
+    assert_eq!(world.applied, [(DRAIN_STONE, DRAIN_DONOR)]);
+    close_early(&mut world);
+
+    work_again(
+        &mut world,
+        &mut controller,
+        &locks,
+        DRAIN_CORPSE,
+        vec![left],
+    );
+    assert_eq!(world.picked, [DRAIN_DONOR]);
+}
+
+#[test]
+fn a_reopened_corpse_gives_its_donor_once_a_stone_is_empty() {
+    let mut world = World::default();
+    let (mut controller, locks, _log) = drain_controller(&mut world);
+
+    // No stone carried: the donor is left, and the corpse closes.
+    open_and_describe(&mut world, &mut controller, &locks, DRAIN_CORPSE, &donor());
+    close_early(&mut world);
+    assert!(world.picked.is_empty());
+
+    world.owned = vec![empty_stone()];
+    work_again(
+        &mut world,
+        &mut controller,
+        &locks,
+        DRAIN_CORPSE,
+        vec![donor()],
+    );
+    assert_eq!(world.picked, [DRAIN_DONOR]);
+}
+
+#[test]
+fn a_corpse_opened_again_by_hand_is_weighed_afresh() {
+    // The close is seen on the frame only, or by the rule's turn only.
+    for seen_by_the_turn in [false, true] {
+        let mut world = World {
+            owned: vec![empty_stone()],
+            ..World::default()
+        };
+        let (mut controller, locks, _log) = drain_controller(&mut world);
+        open_and_describe(&mut world, &mut controller, &locks, DRAIN_CORPSE, &donor());
+        let opened = world.opened.len();
+
+        // It closes, the stone leaves the pack, and the player opens it.
+        world.requested = 0;
+        world.current = 0;
+        if seen_by_the_turn {
+            controller.tick(&mut world, 0.1, false);
+        } else {
+            controller.tick_identification(&mut world, 0.1);
+        }
+        world.owned.clear();
+        world.requested = DRAIN_CORPSE;
+        world.current = DRAIN_CORPSE;
+        for _ in 0..8 {
+            drain_pass(&mut world, &mut controller, &locks);
+        }
+
+        assert_eq!(world.opened.len(), opened, "turn {seen_by_the_turn}");
+        assert!(world.picked.is_empty(), "turn {seen_by_the_turn}");
+    }
+}
