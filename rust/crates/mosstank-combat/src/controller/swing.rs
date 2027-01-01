@@ -11,8 +11,8 @@ use mosstank_settings::monster::MonsterActionFlags;
 use openac_plugin_compat::number::{format_f32, format_f64};
 
 use super::{
-    AttackPassOutcome, CombatController, Ctx, POWER_RELEASE_EPSILON, SWING_CLOSING_PROGRESS_METERS,
-    UNANSWERED_SWING_SECONDS,
+    AttackPassOutcome, CombatController, Ctx, FOCUS_REFUSAL_HOLD_SECONDS, POWER_RELEASE_EPSILON,
+    SWING_CLOSING_PROGRESS_METERS, UNANSWERED_SWING_SECONDS,
 };
 use crate::MacroLogChannel;
 use crate::gate::CombatModeGate;
@@ -229,6 +229,7 @@ impl CombatController {
     fn release_charged_swing(&mut self, automation: &mut dyn Automation) -> SwingExecutorOutcome {
         let release = automation.release_attack();
         if release.status == CombatStatus::Released {
+            self.swing_refused.remove(&self.swing_target_id);
             self.stamp_swing_sent();
             self.set_status(format!("Attacking {}", self.swing_target_name));
             return SwingExecutorOutcome::None;
@@ -254,6 +255,7 @@ impl CombatController {
             ),
         );
         let id = self.swing_target_id;
+        self.note_swing_refused(id);
         self.invalidate_for_pass(id);
         self.clear_target(automation);
         SwingExecutorOutcome::Retry
@@ -303,11 +305,13 @@ impl CombatController {
             // leaves the running, uncharged.
             automation.abort_attack();
             let id = self.swing_target_id;
+            self.note_swing_refused(id);
             self.invalidate_for_pass(id);
             self.clear_target(automation);
             return SwingExecutorOutcome::Retry;
         }
         if begin.status == CombatStatus::Started {
+            self.note_swing_taken(self.swing_target_id);
             // The floor starts where the swing is asked for.
             self.action_locks
                 .borrow_mut()
@@ -389,7 +393,33 @@ impl CombatController {
             self.health
                 .record_attack_time(self.physical_result_target_id, elapsed_seconds);
         }
+        if self.next_swing_is_for_another_monster(automation) {
+            return;
+        }
         let _ = self.pump_swing_executor(automation);
+    }
+
+    /// Whether the fight has moved on to another monster than the one the
+    /// executor swings at, with no swing under way. The next swing then waits
+    /// for the pass, which arms it for the new monster: asked for here, it
+    /// would go to the old one, and with one swing following the other at
+    /// once the pass would never find the room to change over. A monster the
+    /// pass just failed to attack (behind cover, say) is not waited for.
+    fn next_swing_is_for_another_monster(&self, automation: &mut dyn Automation) -> bool {
+        if self.target_id == 0
+            || self.swing_target_id == 0
+            || self.swing_target_id == self.target_id
+            || self
+                .focus_refused
+                .get(&self.target_id)
+                .is_some_and(|at| self.now - at < FOCUS_REFUSAL_HOLD_SECONDS)
+        {
+            return false;
+        }
+        let combat = automation.combat_snapshot();
+        !(combat.request_in_progress
+            || combat.server_response_pending
+            || combat.repeat_attack_in_progress)
     }
 
     /// Whether the swing executor steps on this host frame (and so moves

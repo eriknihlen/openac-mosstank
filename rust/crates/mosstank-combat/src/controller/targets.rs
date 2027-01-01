@@ -11,7 +11,7 @@ use openac_plugin_compat::number::{format_f32, format_f64};
 use super::equip::wielded_pair;
 use super::{
     BREAKABLE_TURN_TOLERANCE_DEGREES, CombatController, Ctx, FOCUS_REFUSAL_HOLD_SECONDS,
-    is_known_dead,
+    SWING_REFUSAL_HOLD_SECONDS, is_known_dead,
 };
 use crate::MacroLogChannel;
 use crate::failure::CombatSuppressionReason;
@@ -74,6 +74,7 @@ impl CombatController {
             }
             candidates.push(candidate);
         }
+        self.leave_out_refused(&mut candidates);
         self.prefer_sought(&mut candidates);
 
         let order = |candidates: &[CombatTargetCandidate]| {
@@ -141,6 +142,22 @@ impl CombatController {
         // The stored rule is the authored one.
         let rule = cx.settings.resolve_rule(&chosen.target);
         self.set_target(&chosen.target, rule, &cx.settings.monster_facts);
+    }
+
+    /// Leaves out the monsters the client just refused to swing at, unless
+    /// there is nothing else to fight.
+    fn leave_out_refused(&mut self, candidates: &mut Vec<CombatTargetCandidate>) {
+        let now = self.now;
+        self.swing_refused
+            .retain(|_, refusal| now - refusal.at < SWING_REFUSAL_HOLD_SECONDS);
+        let refused = |candidate: &CombatTargetCandidate| {
+            self.swing_refused
+                .get(&candidate.object_id())
+                .is_some_and(|refusal| refusal.leaves_out())
+        };
+        if !candidates.iter().all(refused) {
+            candidates.retain(|candidate| !refused(candidate));
+        }
     }
 
     fn trace_target_selection(

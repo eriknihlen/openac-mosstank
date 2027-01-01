@@ -73,7 +73,7 @@ fn a_refused_swing_lets_the_target_go_and_the_pass_chooses_again() {
 
 // Source: tests/AcDream.Plugins.MossTank.Tests/CombatControllerTests.cs :: OnlyTheRefusedMonsterLeavesTheRunningAndOnlyForThatPass
 #[test]
-fn only_the_refused_monster_leaves_the_running_and_only_for_that_pass() {
+fn a_refused_monster_is_attacked_again_when_it_is_the_only_one_left() {
     let mut surface = swinging(three_monsters(1.0));
     surface.unattackable_targets.insert(10);
     let mut fight = Fight::new(surface, melee_settings(8.0));

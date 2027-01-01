@@ -1767,3 +1767,58 @@ fn attack_plus_streak_uses_the_streak_only_as_a_finishing_blow() {
     // so the finishing move can never be chosen for it.
     assert_eq!(cast_against_health(&known, 0.01, "Drudge").0, 100);
 }
+
+#[test]
+fn a_weapon_debuff_on_a_better_monster_sends_no_swing_back_to_the_old_one() {
+    const FRAME: f64 = 1.0 / 60.0;
+    for answer in [Answer::Lands, Answer::Resisted, Answer::NothingCame] {
+        let mut fight = weapon_fight();
+        fight.settings.rules = vec![
+            common::rule_with(
+                "name#^Better",
+                mosstank_settings::monster::MonsterRuleActions {
+                    flags: MonsterActionFlags::ATTACK | MonsterActionFlags::IMPERIL,
+                    priority: 4,
+                    ..mosstank_settings::monster::MonsterRuleActions::default()
+                },
+            ),
+            single_rule(MonsterActionFlags::ATTACK, MonsterDamageType::Auto),
+        ];
+        fight.set_paused(false);
+        fight.tick(1.0);
+        assert_eq!(fight.surface.last_begin_target, 10);
+        fight
+            .surface
+            .targets
+            .push(target(20, "Better Slasher", 2.0, 0.0));
+        fight.surface.begin_targets.clear();
+
+        let (mut charged, mut waited) = (0, 0);
+        for frame in 1..=25 * 60 {
+            let combat = &fight.surface.combat_snapshot;
+            if combat.request_in_progress {
+                charged += 1;
+                if charged >= 43 {
+                    charged = 0;
+                    fight.surface.fill_power_bar();
+                }
+            } else if combat.server_response_pending {
+                waited += 1;
+                if waited >= 37 {
+                    waited = 0;
+                    answer_debuff(&mut fight, Source::Weapon, answer);
+                }
+            }
+            fight
+                .controller
+                .drive_swing_executor(&mut fight.surface, FRAME);
+            if frame % 18 == 0 {
+                fight.tick(18.0 * FRAME);
+            }
+        }
+
+        let asked = &fight.surface.begin_targets;
+        assert!(asked.len() > 1, "{answer:?}: {asked:?}");
+        assert!(asked.iter().all(|&id| id == 20), "{answer:?}: {asked:?}");
+    }
+}

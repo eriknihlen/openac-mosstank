@@ -1720,3 +1720,69 @@ fn a_cast_under_way_is_not_abandoned_when_the_flight_becomes_blocked() {
     assert_eq!(fight.surface.projectile_path_checks, checks);
     assert_eq!(fight.surface.cast_spell_ids.len(), 1);
 }
+
+// The fight asks for the better monster on every pass; while it is behind
+// cover, the shots at the other one go on.
+#[test]
+fn a_better_monster_behind_cover_costs_few_shots() {
+    for (charge, answer) in [(1, 90), (43, 37)] {
+        let shots = |blocked_one_there: bool| {
+            let mut fight = two_bows_fight(&[20]);
+            let row = |name: &str, priority: i32| {
+                rule_with(
+                    name,
+                    MonsterRuleActions {
+                        damage_type: MonsterDamageType::Fire,
+                        priority,
+                        ..MonsterActionFlags::ATTACK.with_weapon(700)
+                    },
+                )
+            };
+            fight.settings.rules = vec![row("Mosswart", 4), row("DEFAULT", 1)];
+            fight.surface.tracks_attack_requests = true;
+            if !blocked_one_there {
+                fight.surface.targets.truncate(1);
+            }
+            run_with_equipment_clock(&mut fight, 1);
+            let (mut charged, mut waited) = (0, 0);
+            for frame in 1..=60 * 60 {
+                let combat = &mut fight.surface.combat_snapshot;
+                if combat.request_in_progress {
+                    charged += 1;
+                    if charged >= charge {
+                        charged = 0;
+                        fight.surface.fill_power_bar();
+                    }
+                } else if combat.server_response_pending {
+                    waited += 1;
+                    if waited >= answer {
+                        waited = 0;
+                        combat.server_response_pending = false;
+                        combat.completion_revision += 1;
+                    }
+                }
+                fight
+                    .controller
+                    .drive_swing_executor(&mut fight.surface, 1.0 / 60.0);
+                if frame % 18 == 0 {
+                    fight
+                        .controller
+                        .gate()
+                        .borrow_mut()
+                        .advance_pass(&mut fight.surface, 0.3);
+                    fight.tick(0.3);
+                }
+            }
+            assert!(fight.surface.begin_targets.iter().all(|&id| id == 10));
+            fight.surface.begin_count
+        };
+
+        let (alone, beside) = (shots(false), shots(true));
+
+        assert!(alone > 20, "{charge}/{answer}: {alone}");
+        assert!(
+            beside * 10 >= alone * 9,
+            "{charge}/{answer}: {beside} of {alone}"
+        );
+    }
+}

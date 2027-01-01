@@ -14,6 +14,7 @@ use common::{
     profile_fixture_weapon, rule, spell, target, wielded_caster, wielded_planned_weapon,
 };
 use mosstank_automation::locks::{ActionLockKind, ActionLockTable, SharedActionLocks};
+use mosstank_combat::hunt::HuntScope;
 use mosstank_settings::model::{CombatSettings, MeleeAttackHeight, TargetSelectionMethod};
 
 /// `ChatLine`: a line the client logged; the log type names the log it
@@ -1038,5 +1039,224 @@ fn a_swings_end_keeps_its_results_readable_for_two_seconds() {
         two_misses(&mut fight);
         fight.tick(wait);
         assert_eq!(said(&fight, "Cannot hit Drudge"), read, "{wait} s");
+    }
+}
+
+/// A fight on a low-priority monster, its first swing asked for.
+fn fight_with_a_better_monster_to_come() -> Fight {
+    let mut settings = CombatSettings {
+        maximum_range: 20.0,
+        scan_interval_seconds: 0.05,
+        ..CombatSettings::default()
+    };
+    settings.rules.insert(0, rule("name#^Olthoi", 4));
+    profile_fixture_weapon(&mut settings);
+    let mut fight = Fight::new(
+        FakeAutomation {
+            combat_snapshot: selected(10),
+            targets: vec![target(10, "Drudge", 2.0, 0.0)],
+            equipment_items: vec![wielded_planned_weapon(991)],
+            tracks_attack_requests: true,
+            ..FakeAutomation::default()
+        },
+        settings,
+    );
+    fight.controller.bind_action_locks(
+        Rc::new(RefCell::new(ActionLockTable::new())),
+        Box::new(|| true),
+    );
+    fight.toggle();
+    fight.tick(0.25);
+    fight
+}
+
+/// Steps the swing on every frame and the pass every `pass` frames, with
+/// swings that take `charge` frames to charge and `answer` to be answered;
+/// the monsters a swing was asked for at, in order.
+fn swings_asked(fight: &mut Fight, rhythm: (u32, u32), pass: u32, seconds: u32) -> Vec<u32> {
+    swings_asked_while(fight, rhythm, pass, seconds, |_| {})
+}
+
+/// [`swings_asked`], with `each` called after every frame.
+fn swings_asked_while(
+    fight: &mut Fight,
+    (charge, answer): (u32, u32),
+    pass: u32,
+    seconds: u32,
+    mut each: impl FnMut(&mut FakeAutomation),
+) -> Vec<u32> {
+    const FRAMES: u32 = 60;
+    let mut asked = Vec::new();
+    let (mut charged, mut waited) = (0, 0);
+    for frame in 1..=seconds * FRAMES {
+        let begun = fight.surface.begin_count;
+        if fight.surface.combat_snapshot.request_in_progress {
+            charged += 1;
+            if charged >= charge {
+                charged = 0;
+                fight.surface.fill_power_bar();
+            }
+        } else if fight.surface.combat_snapshot.server_response_pending {
+            waited += 1;
+            if waited >= answer {
+                waited = 0;
+                end_swing(fight);
+            }
+        }
+        drive_swing_executor(fight, 1.0 / f64::from(FRAMES));
+        if frame % pass == 0 {
+            fight.tick(f64::from(pass) / f64::from(FRAMES));
+        }
+        if fight.surface.begin_count > begun {
+            asked.push(fight.surface.last_begin_target);
+        }
+        each(&mut fight.surface);
+    }
+    asked
+}
+
+/// Short swings leave a rest between two of them; long ones are followed by
+/// the next at once.
+const RHYTHMS: [(u32, u32); 5] = [(1, 20), (1, 34), (43, 30), (43, 37), (50, 41)];
+
+#[test]
+fn a_higher_priority_arrival_gets_the_next_swing() {
+    for rhythm in RHYTHMS {
+        for pass in [18, 30] {
+            let mut fight = fight_with_a_better_monster_to_come();
+            assert_eq!(fight.surface.last_begin_target, 10);
+            fight
+                .surface
+                .targets
+                .push(target(20, "Olthoi Soldier", 4.0, 20.0));
+
+            let asked = swings_asked(&mut fight, rhythm, pass, 10);
+
+            assert!(asked.len() > 3, "{rhythm:?}, pass {pass}: {asked:?}");
+            assert!(
+                asked.iter().all(|&id| id == 20),
+                "{rhythm:?}, pass {pass}: {asked:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_higher_priority_monster_that_cannot_be_swung_at_costs_few_swings() {
+    for rhythm in RHYTHMS {
+        for awareness in [true, false] {
+            let swings = |refused_one_there: bool| {
+                let mut fight = fight_with_a_better_monster_to_come();
+                fight.settings.use_projectile_awareness = awareness;
+                if refused_one_there {
+                    fight
+                        .surface
+                        .targets
+                        .push(target(20, "Olthoi Soldier", 4.0, 20.0));
+                    fight.surface.unattackable_targets.insert(20);
+                }
+                let asked = swings_asked(&mut fight, rhythm, 18, 60);
+                assert!(asked.iter().all(|&id| id == 10));
+                asked.len()
+            };
+
+            let (alone, beside) = (swings(false), swings(true));
+
+            assert!(
+                beside * 10 >= alone * 8,
+                "{rhythm:?}, awareness {awareness}: {beside} of {alone}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_monster_that_was_refused_is_fought_once_it_can_be() {
+    let mut fight = fight_with_a_better_monster_to_come();
+    fight
+        .surface
+        .targets
+        .push(target(20, "Olthoi Soldier", 4.0, 20.0));
+    fight.surface.unattackable_targets.insert(20);
+    swings_asked(&mut fight, (43, 37), 18, 10);
+
+    fight.surface.unattackable_targets.clear();
+    let asked = swings_asked(&mut fight, (43, 37), 18, 12);
+
+    assert_eq!(asked.last(), Some(&20), "{asked:?}");
+}
+
+#[test]
+fn a_momentary_refusal_costs_at_most_one_swing() {
+    for rhythm in RHYTHMS {
+        for awareness in [true, false] {
+            let mut fight = fight_with_a_better_monster_to_come();
+            fight.settings.use_projectile_awareness = awareness;
+            fight
+                .surface
+                .targets
+                .push(target(20, "Olthoi Soldier", 4.0, 20.0));
+            fight.surface.unattackable_targets.insert(20);
+            fight.surface.begin_targets.clear();
+
+            // The better one is refused once, and then it can be fought.
+            let mut swung_before = 0;
+            let asked = swings_asked_while(&mut fight, rhythm, 18, 12, |surface| {
+                if surface.begin_targets.contains(&20) {
+                    surface.unattackable_targets.clear();
+                } else {
+                    swung_before = surface.begin_targets.len();
+                }
+            });
+            let asked = &asked[swung_before.min(asked.len())..];
+
+            let old = asked.iter().filter(|&&id| id == 10).count();
+            assert!(old <= 1, "{rhythm:?}, {awareness}: {asked:?}");
+            assert_eq!(asked.last(), Some(&20), "{rhythm:?}, {awareness}");
+        }
+    }
+}
+
+#[test]
+fn a_stopped_macro_forgets_what_was_refused() {
+    let mut fight = fight_with_a_better_monster_to_come();
+    fight
+        .surface
+        .targets
+        .push(target(20, "Olthoi Soldier", 4.0, 20.0));
+    fight.surface.unattackable_targets.insert(20);
+    swings_asked(&mut fight, (43, 37), 18, 10);
+
+    fight.toggle();
+    fight.surface.unattackable_targets.clear();
+    fight.surface.combat_snapshot = selected(10);
+    fight.toggle();
+    let asked = swings_asked(&mut fight, (43, 37), 18, 5);
+
+    assert!(asked.iter().all(|&id| id == 20), "{asked:?}");
+}
+
+#[test]
+fn a_hunt_defends_itself_while_what_it_seeks_cannot_be_swung_at() {
+    for rhythm in RHYTHMS {
+        for awareness in [true, false] {
+            let mut fight = fight_with_a_better_monster_to_come();
+            fight.settings.use_projectile_awareness = awareness;
+            fight.controller.set_hunt(Some(HuntScope::new(
+                &["olthoi".to_owned()],
+                None,
+                10.0,
+                true,
+            )));
+            fight
+                .surface
+                .targets
+                .push(target(20, "Olthoi Soldier", 4.0, 20.0));
+            fight.surface.unattackable_targets.insert(20);
+
+            let asked = swings_asked(&mut fight, rhythm, 18, 60);
+
+            assert!(asked.len() > 25, "{rhythm:?}, {awareness}: {}", asked.len());
+        }
     }
 }
