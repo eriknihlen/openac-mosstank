@@ -218,6 +218,11 @@ const POST_KILL_NAVIGATION_LOCK_SECONDS: f64 = 3.0;
 /// blocked on one pass in two cannot pull the fight back and forth, short
 /// enough that a monster which came clear is focused on again soon.
 pub(super) const FOCUS_REFUSAL_HOLD_SECONDS: f64 = 5.0;
+/// How long a monster the client refused to swing at twice, with a swing at
+/// another between, is left out of the choice while there is another to
+/// fight, seconds. Chosen again on every pass, it would take the fight off
+/// the other each time.
+pub(super) const SWING_REFUSAL_HOLD_SECONDS: f64 = 5.0;
 /// The power bar's release tolerance.
 const POWER_RELEASE_EPSILON: f32 = 0.005;
 /// The breakable turn's tolerance, degrees.
@@ -293,6 +298,8 @@ pub struct CombatController {
     focus_id: u32,
     /// When the fight last failed to attack each monster, for the focus.
     focus_refused: HashMap<u32, f64>,
+    /// The monsters the client refused to swing at.
+    swing_refused: HashMap<u32, SwingRefusal>,
     target_rule: Option<ResolvedMonsterRule>,
     target_name: String,
     target_distance: f32,
@@ -440,6 +447,7 @@ impl CombatController {
             last_focus_decision: None,
             focus_id: 0,
             focus_refused: HashMap::new(),
+            swing_refused: HashMap::new(),
             target_rule: None,
             target_name: String::new(),
             target_distance: 0.0,
@@ -1016,6 +1024,7 @@ impl CombatController {
         self.pending_attack_spell = 0;
         self.pending_attack_target = 0;
         self.last_target_id = 0;
+        self.swing_refused.clear();
         self.clear_pending_item_debuff();
         self.debuffs.clear_pending();
         self.gate.borrow_mut().reset();
@@ -1404,6 +1413,32 @@ impl CombatController {
         }
     }
 
+    /// The client refused a swing at a monster: refused for the first time it
+    /// is passed over for one swing at another, since a refusal may be over at
+    /// once; refused again after that, it is held back.
+    fn note_swing_refused(&mut self, object_id: u32) {
+        let now = self.now;
+        self.swing_refused
+            .entry(object_id)
+            .and_modify(|refusal| {
+                refusal.at = now;
+                refusal.held |= refusal.other_swung_at;
+            })
+            .or_insert(SwingRefusal {
+                at: now,
+                other_swung_at: false,
+                held: false,
+            });
+    }
+
+    /// A swing at a monster was asked for and taken: the others that were
+    /// refused may be tried again.
+    fn note_swing_taken(&mut self, object_id: u32) {
+        for (id, refusal) in &mut self.swing_refused {
+            refusal.other_swung_at |= *id != object_id;
+        }
+    }
+
     fn clear_target(&mut self, automation: &mut dyn Automation) {
         self.health.clear();
         self.disarm_physical_result_text();
@@ -1436,6 +1471,7 @@ impl CombatController {
         self.paused = false;
         self.combat_policy_suspended = false;
         self.targets.clear();
+        self.swing_refused.clear();
         self.combat_spell_snapshot = None;
         self.attack_spell_snapshot = None;
         self.attack_catalog = AttackSpellCatalog::build(&[]);
@@ -1472,6 +1508,25 @@ impl CombatController {
         let elapsed = elapsed_seconds.max(0.0);
         self.now += elapsed;
         self.frame_advanced_since_tick += elapsed;
+    }
+}
+
+/// A swing the client refused.
+#[derive(Debug, Clone, Copy)]
+struct SwingRefusal {
+    /// When it last did.
+    at: f64,
+    /// Whether a swing at another monster was taken since the first refusal.
+    other_swung_at: bool,
+    /// Whether it was refused again after that: it is then left out for
+    /// [`SWING_REFUSAL_HOLD_SECONDS`].
+    held: bool,
+}
+
+impl SwingRefusal {
+    /// Whether the monster stays out of the choice.
+    fn leaves_out(self) -> bool {
+        self.held || !self.other_swung_at
     }
 }
 
