@@ -585,6 +585,7 @@ impl LootController {
                 self.abandon_waiting_item("the corpse closed before it arrived");
             }
         }
+        self.forget_decisions_of_closed_corpse(current);
         if self.active_corpse != 0
             && current != self.active_corpse
             && self.is_corpse_finished(self.active_corpse)
@@ -733,6 +734,7 @@ impl LootController {
                 0
             };
             self.refused_items.clear();
+            self.decisions.clear();
             self.state_age = 0.0;
             self.active_corpse_requested = false;
             self.open_completion_revision = host.last_item_completion().revision;
@@ -786,10 +788,14 @@ impl LootController {
         let elapsed = elapsed_seconds.max(0.0);
         self.identify_age += elapsed;
         self.since_identify_request += elapsed;
-        if self.active_corpse != 0 && host.current_container_id() == self.active_corpse {
+        let current = host.current_container_id();
+        if self.active_corpse != 0 && current == self.active_corpse {
             self.tick_corpse_item_identification(host);
             return;
         }
+        // Seen on the frame as well: the player can open the corpse again
+        // before the rule's next turn.
+        self.forget_decisions_of_closed_corpse(current);
         // The item latch belongs to the corpse that is open: with none open
         // there is no item left to be waiting for.
         self.awaiting_appraisal = 0;
@@ -1299,6 +1305,17 @@ impl LootController {
                 self.active_corpse,
                 &format!("nothing left in it will fit: {reason}"),
             );
+        }
+    }
+
+    /// Forgets what was decided in the corpse being worked once it is not
+    /// open: that was weighed against the pack as it was then, and the corpse
+    /// is weighed afresh when it opens again, by this looter or by hand. The
+    /// item being pulled keeps its decision until the pull is settled.
+    fn forget_decisions_of_closed_corpse(&mut self, current: u32) {
+        if self.active_corpse != 0 && current != self.active_corpse {
+            let waiting = self.waiting_item;
+            self.decisions.retain(|id, _| *id == waiting);
         }
     }
 
