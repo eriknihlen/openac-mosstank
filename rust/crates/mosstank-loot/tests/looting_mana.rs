@@ -762,3 +762,112 @@ fn an_item_a_keep_rule_claimed_is_never_emptied_into_a_stone() {
 
     assert!(world.applied.is_empty());
 }
+
+/// Opens `corpse` with `held` in it and has the one item described.
+fn open_and_describe(
+    world: &mut World,
+    controller: &mut LootController,
+    locks: &SharedActionLocks,
+    corpse: u32,
+    held: &InventoryItem,
+) {
+    world.corpses = vec![chain_corpse(corpse, 3.0)];
+    for _ in 0..40 {
+        locks.borrow_mut().advance(0.5);
+        controller.tick(world, 0.5, true);
+        if world.opened.last() == Some(&corpse) {
+            break;
+        }
+    }
+    assert_eq!(world.opened.last(), Some(&corpse));
+    world.requested = corpse;
+    world.current = corpse;
+    assert!(controller.observe_corpse_opened(world));
+    world.contents = vec![held.clone()];
+    controller.tick_identification(world, 0.5);
+    world.set_appraisal(1, 0, held.object_id);
+    controller.tick_identification(world, 0.5);
+}
+
+/// The open corpse closes under the character, its item still in it.
+fn close_early(world: &mut World) {
+    world.corpses.clear();
+    world.contents.clear();
+    world.requested = 0;
+    world.current = 0;
+}
+
+#[test]
+fn a_donor_left_in_a_corpse_that_closed_holds_no_stone_back() {
+    let mut world = World {
+        owned: vec![empty_stone()],
+        ..World::default()
+    };
+    let (mut controller, locks, logged) = drain_controller(&mut world);
+
+    // Decided on, and the corpse closes before the pull.
+    for index in 0..3 {
+        let left = donor_with(DRAIN_DONOR + 1 + index, "Lost Wand", 1500);
+        open_and_describe(
+            &mut world,
+            &mut controller,
+            &locks,
+            DRAIN_CORPSE + index,
+            &left,
+        );
+        close_early(&mut world);
+    }
+    assert!(world.picked.is_empty());
+    assert_eq!(
+        logged
+            .borrow()
+            .iter()
+            .filter(|line| *line == "LootDecision: Lost Wand -> ManaTank (ManaTank)")
+            .count(),
+        3
+    );
+
+    open_and_describe(
+        &mut world,
+        &mut controller,
+        &locks,
+        DRAIN_CORPSE + 9,
+        &donor(),
+    );
+    assert!(controller.tick(&mut world, 0.1, true));
+    assert_eq!(world.picked, [DRAIN_DONOR]);
+}
+
+#[test]
+fn a_stone_left_in_a_corpse_that_closed_does_not_count_as_carried() {
+    let mut world = World::default();
+    let (mut controller, locks, _log) = drain_controller(&mut world);
+    let stone = |id: u32| InventoryItem {
+        object_id: id,
+        ..empty_stone()
+    };
+
+    // As many as the profile wants, all left behind.
+    for index in 0..4 {
+        let left = stone(DRAIN_STONE + 0x20 + index);
+        open_and_describe(
+            &mut world,
+            &mut controller,
+            &locks,
+            DRAIN_CORPSE + index,
+            &left,
+        );
+        close_early(&mut world);
+    }
+    assert!(world.picked.is_empty());
+
+    open_and_describe(
+        &mut world,
+        &mut controller,
+        &locks,
+        DRAIN_CORPSE + 9,
+        &stone(DRAIN_STONE),
+    );
+    assert!(controller.tick(&mut world, 0.1, true));
+    assert_eq!(world.picked, [DRAIN_STONE]);
+}

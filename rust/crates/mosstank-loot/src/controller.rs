@@ -1895,7 +1895,7 @@ impl LootController {
                 queued += 1;
             }
         }
-        queued += self.pending_decision_count(LootAction::ManaTank);
+        queued += self.pending_decision_count(host, LootAction::ManaTank);
         (stones - queued).max(0)
     }
 
@@ -2032,7 +2032,7 @@ impl LootController {
                 .count(),
         )
         .unwrap_or(i32::MAX)
-            + self.pending_decision_count(LootAction::ManaStone);
+            + self.pending_decision_count(host, LootAction::ManaStone);
         if is_profiled_mana_stone(&self.configured_consumable_kinds, item) && stones < desired {
             return Some(LootAction::ManaStone);
         }
@@ -2044,16 +2044,32 @@ impl LootController {
         None
     }
 
-    fn pending_decision_count(&self, action: LootAction) -> i32 {
-        let count = self
-            .decisions
-            .values()
-            .filter(|decision| {
-                decision
-                    .as_ref()
-                    .is_some_and(|decision| decision.action == action)
-            })
+    /// How many items the open corpse still holds that were decided on as
+    /// `action`, with the one being pulled. A decision outlives a corpse that
+    /// closed before its items were taken; that item is no longer on its way
+    /// and may not hold anything back.
+    fn pending_decision_count(&self, host: &mut dyn LootHost, action: LootAction) -> i32 {
+        let decided = |id: u32| {
+            self.decisions
+                .get(&id)
+                .and_then(Option::as_ref)
+                .is_some_and(|decision| decision.action == action)
+        };
+        let corpse_is_open =
+            self.active_corpse != 0 && host.current_container_id() == self.active_corpse;
+        let contents = if corpse_is_open {
+            host.loot_contents()
+        } else {
+            Vec::new()
+        };
+        let waiting = self.waiting_item;
+        let mut count = contents
+            .iter()
+            .filter(|item| item.object_id != waiting && decided(item.object_id))
             .count();
+        if waiting != 0 && decided(waiting) {
+            count += 1;
+        }
         i32::try_from(count).unwrap_or(i32::MAX)
     }
 
